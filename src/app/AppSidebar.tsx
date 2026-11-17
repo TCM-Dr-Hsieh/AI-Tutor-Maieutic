@@ -1,11 +1,18 @@
-/** 左欄（檢查點 1）：學習總導師（M3）、我的專案、匯入學習包、設定。 */
+/** 左欄：學習總導師（M3）、我的專案（目前的專案底下展開章節樹）、匯入學習包、設定。 */
 import { t } from "../i18n";
 import type { ProjectInfo } from "../projects/projects";
+import type { NavTarget, TreeNode } from "./nav";
+import ProjectTree from "./ProjectTree";
 
 export default function AppSidebar(props: {
   projects: ProjectInfo[];
   currentId: string | null;
-  onSelect(id: string): void;
+  tree: TreeNode[] | null;
+  selectedKey: string;
+  expanded: Set<string>;
+  onToggle(key: string): void;
+  onNavigate(target: NavTarget): void;
+  onSelectProject(id: string): void;
   onImport(): void;
   onSettings(): void;
   onHome(): void;
@@ -39,14 +46,25 @@ export default function AppSidebar(props: {
         <h4>{t("side.projects")}</h4>
         {props.projects.length === 0 && <p className="muted small side-empty">{t("side.noProjects")}</p>}
         <ul className="project-list">
-          {props.projects.map((p) => (
-            <li key={p.id} className={p.id === props.currentId ? "on" : ""}>
-              <button type="button" className="project-btn" onClick={() => props.onSelect(p.id)} title={p.pack?.title ?? p.id}>
-                <span className="project-title">{p.pack?.title ?? p.id}</span>
-                <span className="project-meta">{p.problem ? "⚠ " + p.problem : `v${p.pack?.version} · ${p.pack?.audience ?? ""}`}</span>
-              </button>
-            </li>
-          ))}
+          {props.projects.map((p) => {
+            const current = p.id === props.currentId;
+            return (
+              <li key={p.id} className={current ? "on" : ""}>
+                <button
+                  type="button"
+                  className={`project-btn ${current && props.selectedKey === "project" ? "selected" : ""}`}
+                  onClick={() => (current ? props.onNavigate({ kind: "project" }) : props.onSelectProject(p.id))}
+                  title={p.pack?.title ?? p.id}
+                >
+                  <span className="project-title">{p.pack?.title ?? p.id}</span>
+                  <span className="project-meta">{p.problem ? "⚠ " + p.problem : `v${p.pack?.version} · ${p.pack?.audience ?? ""}`}</span>
+                </button>
+                {current && props.tree && (
+                  <ProjectTree nodes={props.tree} selectedKey={props.selectedKey} expanded={props.expanded} onToggle={props.onToggle} onSelect={props.onNavigate} />
+                )}
+              </li>
+            );
+          })}
         </ul>
         <button type="button" className="side-btn" onClick={props.onImport}>
           {t("side.import")}

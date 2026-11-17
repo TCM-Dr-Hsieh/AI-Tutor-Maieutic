@@ -27,6 +27,11 @@ export class TauriStore implements FileStore {
     return readFile(full, base);
   }
 
+  async readBlob(path: string, type = ""): Promise<Blob> {
+    // TODO（檢查點 5）：大型影片改用 asset protocol 串流，避免整檔讀進記憶體
+    return new Blob([(await this.readBytes(path)) as BlobPart], { type });
+  }
+
   async writeBytes(path: string, data: Uint8Array): Promise<void> {
     const full = this.full(path);
     const parent = this.full(dirname(path));

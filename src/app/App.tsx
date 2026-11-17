@@ -1,6 +1,7 @@
 /**
- * AI-Tutor-Maieutic 主程式（M2 檢查點 1）：專案清單、匯入學習包、專案封面、設定。
- * 章節樹、講義、session 等在後續檢查點加入。
+ * AI-Tutor-Maieutic 主程式。
+ * 檢查點 1：專案清單、匯入學習包、專案封面、設定。
+ * 檢查點 2：專案樹、麵包屑、講義、教學影片。
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import SettingsDialog from "../components/SettingsDialog";
@@ -8,20 +9,28 @@ import { t } from "../i18n";
 import { loadDevKey, loadSettings, saveSettings, type Settings } from "../lib/settings";
 import { filesFromZip } from "../pack/sources";
 import type { PackFiles } from "../pack/validate";
-import { deleteProject, listProjects, touchProject, type ProjectInfo } from "../projects/projects";
+import { loadProjectIndex } from "../projects/projectIndex";
+import { deleteProject, listProjects, setLastNav, touchProject, type ProjectInfo } from "../projects/projects";
 import { getStore } from "../storage";
 import AppSidebar from "./AppSidebar";
 import ConfirmDialog from "./ConfirmDialog";
 import ImportPackDialog from "./ImportPackDialog";
+import { ancestorKeys, buildTree, navKey, parseNavKey, targetExists, type NavTarget, type ProjectIndex } from "./nav";
 import ProjectCover from "./ProjectCover";
+import ProjectView from "./ProjectView";
 import "./app.css";
 
 type Dialog = null | { kind: "import"; files?: PackFiles } | { kind: "settings" } | { kind: "delete"; project: ProjectInfo };
+
+const HOME: NavTarget = { kind: "project" };
 
 export default function App() {
   const store = useMemo(() => getStore(), []);
   const [projects, setProjects] = useState<ProjectInfo[] | null>(null);
   const [currentId, setCurrentId] = useState<string | null>(null);
+  const [target, setTarget] = useState<NavTarget>(HOME);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [index, setIndex] = useState<ProjectIndex | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
   const [devKey, setDevKey] = useState("");
@@ -31,10 +40,13 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      setProjects(await listProjects(store));
+      const list = await listProjects(store);
+      setProjects(list);
+      return list;
     } catch (e) {
       setError((e as Error).message);
       setProjects([]);
+      return [];
     }
   }, [store]);
 
@@ -42,6 +54,24 @@ export default function App() {
     void refresh();
     void loadDevKey().then(setDevKey);
   }, [refresh]);
+
+  const current = projects?.find((p) => p.id === currentId) ?? null;
+  const pack = current?.pack ?? null;
+
+  // 換專案時讀取專案索引（哪些講有影片、題目標題）
+  useEffect(() => {
+    setIndex(null);
+    if (!currentId || !pack) return;
+    let cancelled = false;
+    loadProjectIndex(store, currentId, pack)
+      .then((ix) => !cancelled && setIndex(ix))
+      .catch((e: unknown) => !cancelled && setError((e as Error).message));
+    return () => {
+      cancelled = true;
+    };
+  }, [store, currentId, pack]);
+
+  const tree = useMemo(() => (pack && index ? buildTree(pack, index) : null), [pack, index]);
 
   // 開發模式的測試入口：在瀏覽器主控台或自動化測試中，直接用網址匯入學習包
   useEffect(() => {
@@ -56,24 +86,54 @@ export default function App() {
     };
   }, [store]);
 
-  const select = (id: string) => {
+  const closeDrawer = () => setDrawer(false);
+
+  /** 前往某個位置：只展開所在的路徑，並記住位置（「繼續上次的進度」）。 */
+  const navigate = useCallback(
+    (next: NavTarget) => {
+      setTarget(next);
+      const keys = new Set(ancestorKeys(next));
+      if (next.kind !== "project") keys.add(navKey(next));
+      setExpanded(keys);
+      closeDrawer();
+      if (currentId && next.kind !== "project") void setLastNav(store, currentId, navKey(next));
+    },
+    [currentId, store],
+  );
+
+  const selectProject = (id: string) => {
     setCurrentId(id);
+    setTarget(HOME);
+    setExpanded(new Set());
+    closeDrawer();
     void touchProject(store, id);
   };
 
-  const current = projects?.find((p) => p.id === currentId) ?? null;
-  // 窄螢幕：左欄是抽屜，選了東西就收起來
-  const closeDrawer = () => setDrawer(false);
+  const start = () => {
+    if (!pack) return;
+    const last = current?.meta?.lastNav ? parseNavKey(current.meta.lastNav) : null;
+    navigate(last && targetExists(pack, last) ? last : { kind: "lecture", node: "overview" });
+  };
+
+  const toggle = (key: string) =>
+    setExpanded((s) => {
+      const n = new Set(s);
+      if (n.has(key)) n.delete(key);
+      else n.add(key);
+      return n;
+    });
 
   return (
     <div className={`app app-shell ${drawer ? "drawer-menu" : ""}`}>
       <AppSidebar
         projects={projects ?? []}
         currentId={currentId}
-        onSelect={(id) => {
-          select(id);
-          closeDrawer();
-        }}
+        tree={tree}
+        selectedKey={navKey(target)}
+        expanded={expanded}
+        onToggle={toggle}
+        onNavigate={navigate}
+        onSelectProject={selectProject}
         onImport={() => {
           setDialog({ kind: "import" });
           closeDrawer();
@@ -84,6 +144,7 @@ export default function App() {
         }}
         onHome={() => {
           setCurrentId(null);
+          setTarget(HOME);
           closeDrawer();
         }}
         onClose={closeDrawer}
@@ -94,14 +155,27 @@ export default function App() {
           <button type="button" className="icon-btn" onClick={() => setDrawer(true)} aria-label={t("app.menu")}>
             ☰
           </button>
-          <span className="mobile-title">{current?.pack?.title ?? t("app.name")}</span>
+          <span className="mobile-title">{pack?.title ?? t("app.name")}</span>
         </div>
         {store.kind === "memory" && <div className="storage-banner notice">{t("app.storageMemory")}</div>}
         {error && <div className="storage-banner error">{error}</div>}
         {projects === null ? (
           <p className="loading">{t("app.loading")}</p>
+        ) : current && pack ? (
+          <ProjectView
+            key={current.id}
+            store={store}
+            project={current}
+            pack={pack}
+            index={index}
+            target={target}
+            onNavigate={navigate}
+            onStart={start}
+            onDelete={() => setDialog({ kind: "delete", project: current })}
+          />
         ) : current ? (
-          <ProjectCover key={current.id} store={store} project={current} onDelete={() => setDialog({ kind: "delete", project: current })} />
+          // 學習包讀不到（匯入未完成、檔案損壞）：封面頁會顯示原因與刪除按鈕
+          <ProjectCover store={store} project={current} onStart={() => undefined} onDelete={() => setDialog({ kind: "delete", project: current })} />
         ) : (
           <div className="page home">
             <h1 className="page-title">{t("home.title")}</h1>
@@ -120,7 +194,7 @@ export default function App() {
           onClose={() => setDialog(null)}
           onDone={(p) => {
             setDialog(null);
-            void refresh().then(() => select(p.id));
+            void refresh().then(() => selectProject(p.id));
           }}
         />
       )}
@@ -149,6 +223,7 @@ export default function App() {
             try {
               await deleteProject(store, dialog.project.id);
               setCurrentId(null);
+              setTarget(HOME);
               await refresh();
               setDialog(null);
             } catch (e) {

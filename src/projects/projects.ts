@@ -19,6 +19,8 @@ export interface ProjectMeta {
   importedAt: string;
   updatedAt: string;
   lastOpenedAt?: string;
+  /** 上次看到的位置（導覽鍵，例如 lecture:ch01/s01） */
+  lastNav?: string;
   /** 匯入進行中；匯入中途中斷時保留為 true，畫面提示重新匯入 */
   importing?: boolean;
 }
@@ -94,7 +96,7 @@ export async function importPack(store: FileStore, files: PackFiles, plan: Impor
   const id = plan.pack.id;
   const now = new Date().toISOString();
   const old = await tryReadJson<ProjectMeta>(store, metaPath(id));
-  const meta: ProjectMeta = { id, packVersion: plan.pack.version, importedAt: old?.importedAt ?? now, updatedAt: now, lastOpenedAt: old?.lastOpenedAt, importing: true };
+  const meta: ProjectMeta = { id, packVersion: plan.pack.version, importedAt: old?.importedAt ?? now, updatedAt: now, lastOpenedAt: old?.lastOpenedAt, lastNav: old?.lastNav, importing: true };
   await writeJson(store, metaPath(id), meta);
   await store.remove(packPath(id));
   const entries = [...files];
@@ -116,6 +118,13 @@ export async function touchProject(store: FileStore, id: string): Promise<void> 
   const meta = await tryReadJson<ProjectMeta>(store, metaPath(id));
   if (!meta || meta.importing) return;
   await writeJson(store, metaPath(id), { ...meta, lastOpenedAt: new Date().toISOString() });
+}
+
+/** 記住上次看到的位置（「開始學習」從這裡接著看）。 */
+export async function setLastNav(store: FileStore, id: string, navKey: string): Promise<void> {
+  const meta = await tryReadJson<ProjectMeta>(store, metaPath(id));
+  if (!meta || meta.importing || meta.lastNav === navKey) return;
+  await writeJson(store, metaPath(id), { ...meta, lastNav: navKey });
 }
 
 export async function readPackJson(store: FileStore, id: string): Promise<PackJson> {

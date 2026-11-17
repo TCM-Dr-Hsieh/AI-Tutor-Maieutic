@@ -17,6 +17,8 @@ export interface DirEntry {
 export interface FileStore {
   readonly kind: "tauri" | "opfs" | "memory";
   readBytes(path: string): Promise<Uint8Array>;
+  /** 讀成 Blob（影片、音檔等大檔案用；OPFS 直接回傳磁碟上的 File，不複製進記憶體）。 */
+  readBlob(path: string, type?: string): Promise<Blob>;
   /** 寫入檔案（自動建立上層資料夾）。實作應盡量做到原子寫入（寫完才取代舊檔）。 */
   writeBytes(path: string, data: Uint8Array): Promise<void>;
   exists(path: string): Promise<boolean>;

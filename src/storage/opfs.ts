@@ -53,6 +53,20 @@ export class OpfsStore implements FileStore {
     }
   }
 
+  async readBlob(path: string, type = ""): Promise<Blob> {
+    const parts = normalizePath(path).split("/");
+    const name = parts.pop()!;
+    const d = await this.dir(parts, false);
+    if (!d) throw new NotFoundError(path);
+    try {
+      const file = await (await d.getFileHandle(name)).getFile();
+      return type && file.type !== type ? file.slice(0, file.size, type) : file;
+    } catch (e) {
+      if (isNotFound(e)) throw new NotFoundError(path);
+      throw e;
+    }
+  }
+
   async writeBytes(path: string, data: Uint8Array): Promise<void> {
     const parts = normalizePath(path).split("/");
     const name = parts.pop()!;

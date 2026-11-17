@@ -11,6 +11,10 @@ export class MemoryStore implements FileStore {
     return data.slice();
   }
 
+  async readBlob(path: string, type = ""): Promise<Blob> {
+    return new Blob([(await this.readBytes(path)) as BlobPart], { type });
+  }
+
   async writeBytes(path: string, data: Uint8Array): Promise<void> {
     const p = normalizePath(path);
     if (!p) throw new Error("不能寫入根目錄");

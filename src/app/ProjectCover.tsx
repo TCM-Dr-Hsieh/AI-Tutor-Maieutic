@@ -7,7 +7,7 @@ import type { ProjectInfo } from "../projects/projects";
 import type { FileStore } from "../storage/fs";
 import { usePackMarkdown } from "./usePackMarkdown";
 
-export default function ProjectCover(props: { store: FileStore; project: ProjectInfo; onDelete(): void }) {
+export default function ProjectCover(props: { store: FileStore; project: ProjectInfo; onDelete(): void; onStart(): void }) {
   const { project } = props;
   if (!project.pack) {
     return (
@@ -20,10 +20,10 @@ export default function ProjectCover(props: { store: FileStore; project: Project
       </div>
     );
   }
-  return <CoverBody store={props.store} project={project} pack={project.pack} onDelete={props.onDelete} />;
+  return <CoverBody store={props.store} project={project} pack={project.pack} onDelete={props.onDelete} onStart={props.onStart} />;
 }
 
-function CoverBody(props: { store: FileStore; project: ProjectInfo; pack: PackJson; onDelete(): void }) {
+function CoverBody(props: { store: FileStore; project: ProjectInfo; pack: PackJson; onDelete(): void; onStart(): void }) {
   const { pack } = props;
   const cover = usePackMarkdown(props.store, props.project.id, "cover.md");
   const ref = useRef<HTMLDivElement>(null);
@@ -46,10 +46,9 @@ function CoverBody(props: { store: FileStore; project: ProjectInfo; pack: PackJs
           {t("cover.audience")}：{pack.audience}　·　{t("cover.version")} {pack.version}
         </div>
         <div className="cover-actions">
-          <button type="button" className="btn primary" disabled title={t("cover.startSoon")}>
-            {t("cover.start")}
+          <button type="button" className="btn primary" onClick={props.onStart}>
+            {props.project.meta?.lastNav ? t("cover.continue") : t("cover.start")}
           </button>
-          <span className="muted small">{t("cover.startSoon")}</span>
         </div>
       </header>
 
