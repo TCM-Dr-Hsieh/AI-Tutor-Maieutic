@@ -11,7 +11,7 @@ import { LlmError, chatCompletion, ensureActive, modelCapabilities, type ChatMsg
 import { jsonProtocolAddendum, problemContextText, systemPrompt, turnMessageText, type ProblemContext } from "./prompt";
 import { executeTool, toolsForMode, type AgentMode, type ToolOutcome, type TurnState, type WhiteboardHost } from "./tools";
 import { numberLines } from "../lib/lineOps";
-import type { AgentTraceItem } from "../lib/workspace";
+import type { AgentTraceItem } from "../session/types";
 import type { ToolProtocol } from "../lib/settings";
 
 export interface HistoryTurn {
@@ -21,14 +21,27 @@ export interface HistoryTurn {
   actions: string[]; // 這一輪做過的事（摘要）
 }
 
+/** 這一輪的 system prompt 與上下文（教學筆記、經典題目各自組合，見 sessionPrompt.ts）。 */
+export interface TurnContext {
+  system: string;
+  /** 第一則上下文訊息（講義或題目） */
+  text: string;
+  /** agent 對上下文的確認回覆 */
+  ack: string;
+  /** 上下文附圖（data URL） */
+  images: Array<{ label: string; dataUrl: string }>;
+}
+
 export interface RunOptions {
   llm: LlmConfig;
   model: string;
   protocol: ToolProtocol;
   maxSteps: number;
-  problem: ProblemContext;
+  /** 新的通用上下文；有給時優先使用（problem、problemImages 為參考專案的舊介面） */
+  context?: TurnContext;
+  problem?: ProblemContext;
   /** 題目附圖（data URL），會放進第一則上下文訊息 */
-  problemImages: Array<{ label: string; dataUrl: string }>;
+  problemImages?: Array<{ label: string; dataUrl: string }>;
   history: HistoryTurn[];
   mode: AgentMode;
   userText: string;
@@ -56,15 +69,22 @@ function imageParts(images: Array<{ label: string; dataUrl: string }>): ContentP
   return parts;
 }
 
+function systemFor(opts: RunOptions): string {
+  return opts.context?.system ?? systemPrompt();
+}
+
 function baseMessages(opts: RunOptions, system: string, supportsImages: boolean): ChatMsg[] {
-  const ctx: ContentPart[] = [{ type: "text", text: problemContextText(opts.problem) }];
-  if (supportsImages && opts.problemImages.length) ctx.push(...imageParts(opts.problemImages));
-  else if (opts.problemImages.length) ctx.push({ type: "text", text: `（題目有 ${opts.problemImages.length} 張附圖，但目前的模型無法讀圖，請依文字描述解題。）` });
+  const text = opts.context ? opts.context.text : problemContextText(opts.problem!);
+  const images = opts.context ? opts.context.images : (opts.problemImages ?? []);
+  const ack = opts.context ? opts.context.ack : "我已經讀完題目與參考答案，會依照教學原則，一步一步引導學生。";
+  const ctx: ContentPart[] = [{ type: "text", text }];
+  if (supportsImages && images.length) ctx.push(...imageParts(images));
+  else if (images.length) ctx.push({ type: "text", text: `（上面的內容有 ${images.length} 張附圖，但目前的模型無法讀圖，請依文字描述。）` });
 
   const msgs: ChatMsg[] = [
     { role: "system", content: system },
     { role: "user", content: ctx },
-    { role: "assistant", content: "我已經讀完題目與參考答案，會依照教學原則，一步一步引導學生。" },
+    { role: "assistant", content: ack },
   ];
   for (const turn of opts.history.slice(-MAX_HISTORY_TURNS)) {
     msgs.push({ role: "user", content: `【模式】${turn.mode}\n${turn.user}` });
@@ -135,7 +155,7 @@ type Push = (item: AgentTraceItem) => void;
 
 async function runNative(opts: RunOptions, turn: TurnState, supportsImages: boolean, push: Push, actions: string[]): Promise<{ text: string; steps: number }> {
   const tools = toolsForMode(opts.mode);
-  const messages = baseMessages(opts, systemPrompt(), supportsImages);
+  const messages = baseMessages(opts, systemFor(opts), supportsImages);
   for (let step = 1; step <= opts.maxSteps; step++) {
     const last = step === opts.maxSteps;
     const res = await chatCompletion(opts.llm, {
@@ -193,7 +213,7 @@ function toolDocsForJson(mode: AgentMode): string {
 }
 
 async function runJson(opts: RunOptions, turn: TurnState, supportsImages: boolean, push: Push, actions: string[]): Promise<{ text: string; steps: number }> {
-  const messages = baseMessages(opts, systemPrompt() + jsonProtocolAddendum(toolDocsForJson(opts.mode)), supportsImages);
+  const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode)), supportsImages);
   for (let step = 1; step <= opts.maxSteps; step++) {
     if (step === opts.maxSteps) messages.push({ role: "user", content: "這是最後一步，請輸出 action = reply。" });
     const res = await chatCompletion(opts.llm, {

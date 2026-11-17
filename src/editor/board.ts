@@ -148,6 +148,16 @@ export class BoardController {
         ],
       }),
     });
+    // 點白板最後一行下面的空白：游標移到文末並開始輸入（CodeMirror 只在文字區內處理點擊）
+    this.view.dom.addEventListener("mousedown", (e) => {
+      const view = this.view;
+      if (e.button !== 0 || view.contentDOM.contains(e.target as Node)) return;
+      if (e.clientY <= view.contentDOM.getBoundingClientRect().bottom) return;
+      e.preventDefault();
+      const end = view.state.doc.length;
+      view.dispatch({ selection: { anchor: end }, scrollIntoView: true });
+      view.focus();
+    });
     this.refreshBlame(true);
   }
 

@@ -8,12 +8,16 @@ export const MODE_LABEL: Record<AgentMode, string> = {
   hint: "給我一點解題提示，但不要幫我自動更新白板",
   step: "幫我自動更新白板，並告訴我這一次步驟的思路",
   reveal: "看完整詳解",
+  teach: "教我下一段",
+  feynman: "我講完一段，請挑毛病",
 };
 
 export const QUICK_PROMPTS: Record<Exclude<AgentMode, "chat">, string> = {
   hint: "給我一點解題提示，但不要幫我自動更新白板",
   step: "幫我自動更新白板，並告訴我這一次步驟的思路",
   reveal: "我想看完整詳解",
+  teach: "教我下一段",
+  feynman: "我講完一段了，請你當一個什麼都不懂的同學，挑出我講不清楚的地方",
 };
 
 export function systemPrompt(): string {

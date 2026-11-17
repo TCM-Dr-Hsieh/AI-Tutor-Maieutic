@@ -7,6 +7,7 @@ import { BoardController, type BoardChange } from "../editor/board";
 import type { BlockKind } from "../editor/livePreview";
 import type { Checkpoint } from "../lib/history";
 import { hydrate, renderMarkdown } from "../lib/markdown";
+import { parseChemTex } from "../lib/chemEquation";
 import { figureMarkdown, newFigurePath } from "../figure/svgFile";
 import FigureEditor, { type FigureAi } from "../figure/FigureEditor";
 import MathDialog, { type MathResult } from "./MathDialog";
@@ -107,7 +108,7 @@ export default function Whiteboard(p: WhiteboardProps) {
     const range = { from, to };
     if (kind === "figure") setDialog({ type: "figure", range, initialSvg: propsRef.current.getFigure(extra ?? ""), caption: content });
     else if (kind === "math" || kind === "inline-math") {
-      const isChem = /^\\ce\{[\s\S]*\}$/.test(content.trim());
+      const isChem = parseChemTex(content) !== null;
       setDialog({ type: isChem ? "chem" : "math", range, initial: { tex: content.trim(), display: kind === "math" } });
     } else if (kind === "mermaid") setDialog({ type: "mermaid", range, initial: content });
     else if (kind === "table") setDialog({ type: "table", range, initial: content });

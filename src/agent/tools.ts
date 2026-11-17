@@ -9,7 +9,17 @@ import { FIGURE_DSL_GUIDE, renderFigure, type FigureElement, type FigureSpec } f
 import { FIGURE_LINE_RE, figureMarkdown, newFigurePath, readFigureMeta, stripFigureMeta, wrapFigure } from "../figure/svgFile";
 import type { ToolDef } from "./openrouter";
 
-export type AgentMode = "chat" | "hint" | "step" | "reveal";
+/**
+ * 家教的模式。經典題目：hint、step、reveal、chat；教學筆記（SPEC §8.1）：teach、feynman、hint、chat。
+ */
+export type AgentMode = "chat" | "hint" | "step" | "reveal" | "teach" | "feynman";
+
+/** 只能看、不能改白板的模式（給提示、費曼法追問） */
+export const READ_ONLY_MODES: readonly AgentMode[] = ["hint", "feynman"];
+/** 一輪只推進一步的模式（一個解題步驟、一個概念） */
+export const STEPWISE_MODES: readonly AgentMode[] = ["step", "teach"];
+/** 不能刪改學生寫的行的模式（自由對話時學生要求才可以改） */
+export const PROTECT_STUDENT_MODES: readonly AgentMode[] = ["step", "reveal", "teach"];
 
 export interface GeneratedImage {
   dataUrl: string;
@@ -219,8 +229,7 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
 };
 
 export function toolsForMode(mode: AgentMode): ToolDef[] {
-  const names =
-    mode === "hint"
+  const names = READ_ONLY_MODES.includes(mode)
       ? ["calculate", "view_figure", "reply"]
       : ["edit_whiteboard", "draw_figure", "generate_image", "annotate_image", "view_figure", "calculate", "reply"];
   return names.map((n) => TOOL_DEFS[n]);
@@ -296,7 +305,12 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
   const args = repairLatexEscapes(rawArgs);
   const allowed = toolsForMode(turn.mode).some((t) => t.function.name === name);
   if (!allowed) {
-    const why = turn.mode === "hint" ? "學生這一輪只要提示，不能修改白板。請直接 reply 給提示。" : `沒有這個工具：${name}`;
+    const why =
+      turn.mode === "hint"
+        ? "學生這一輪只要提示，不能修改白板。請直接 reply 給提示。"
+        : turn.mode === "feynman"
+          ? "費曼法模式下白板是學生自己的講解，你不能修改。請用 reply 追問與指出問題。"
+          : `沒有這個工具：${name}`;
     return { ok: false, content: `錯誤：${why}`, summary: `拒絕 ${name}` };
   }
   if (name === "draw_figure" || name === "generate_image" || name === "annotate_image") {
@@ -313,11 +327,14 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
     name === "edit_whiteboard" ||
     name === "annotate_image" || // 會用新版本取代白板上的圖
     ((name === "draw_figure" || name === "generate_image") && (args.insert_before_line != null || args.replace_path != null));
-  if (modifies && turn.mode === "step" && turn.boardEdits >= MAX_STEP_EDITS) {
+  if (modifies && STEPWISE_MODES.includes(turn.mode) && turn.boardEdits >= MAX_STEP_EDITS) {
     return {
       ok: false,
-      content: "錯誤：「一步一步」模式下，這一輪已經寫好一個步驟了。不要再往下解，請用 reply 說明這一步的思路，並請學生試著寫下一步。",
-      summary: "拒絕：本輪已寫完一步",
+      content:
+        turn.mode === "teach"
+          ? "錯誤：這一輪已經教完一個概念了。不要再往下教，請用 reply 說明重點，並問學生一個確認理解的問題。"
+          : "錯誤：「一步一步」模式下，這一輪已經寫好一個步驟了。不要再往下解，請用 reply 說明這一步的思路，並請學生試著寫下一步。",
+      summary: turn.mode === "teach" ? "拒絕：本輪已教完一個概念" : "拒絕：本輪已寫完一步",
     };
   }
   try {
@@ -358,7 +375,7 @@ function boardView(host: WhiteboardHost): string {
 
 /** 「一步」與「詳解」模式只能新增內容或改 AI 自己寫的行；學生寫的行要由學生自己改（自由對話時學生要求才可以改）。 */
 function studentLineViolations(ops: unknown[], host: WhiteboardHost, mode: AgentMode): string[] {
-  if (mode !== "step" && mode !== "reveal") return [];
+  if (!PROTECT_STUDENT_MODES.includes(mode)) return [];
   const sources = host.getLineSources?.();
   if (!sources) return [];
   const lines = splitLines(host.getMarkdown());
@@ -378,7 +395,7 @@ function studentLineViolations(ops: unknown[], host: WhiteboardHost, mode: Agent
 
 /** 「一步」與「詳解」模式下，白板第 idx 行（0-based）是不是學生的內容（不能取代） */
 function isStudentLine(host: WhiteboardHost, mode: AgentMode, idx: number): boolean {
-  if (mode !== "step" && mode !== "reveal") return false;
+  if (!PROTECT_STUDENT_MODES.includes(mode)) return false;
   const sources = host.getLineSources?.();
   return !!sources && sources[idx] !== undefined && sources[idx] !== "agent";
 }

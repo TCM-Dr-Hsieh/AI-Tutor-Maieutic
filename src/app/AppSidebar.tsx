@@ -1,6 +1,7 @@
 /** 左欄：學習總導師（M3）、我的專案（目前的專案底下展開章節樹）、匯入學習包、設定。 */
 import { t } from "../i18n";
 import type { ProjectInfo } from "../projects/projects";
+import type { SessionRef } from "../session/types";
 import type { NavTarget, TreeNode } from "./nav";
 import ProjectTree from "./ProjectTree";
 
@@ -10,9 +11,14 @@ export default function AppSidebar(props: {
   tree: TreeNode[] | null;
   selectedKey: string;
   expanded: Set<string>;
+  /** AI 家教工作中：不能切換 */
+  locked?: boolean;
   onToggle(key: string): void;
   onNavigate(target: NavTarget): void;
   onSelectProject(id: string): void;
+  onNewAttempt(session: SessionRef): void;
+  onRenameAttempt(session: SessionRef, id: string, name: string): void;
+  onDeleteAttempt(session: SessionRef, id: string, name: string): void;
   onImport(): void;
   onSettings(): void;
   onHome(): void;
@@ -53,6 +59,7 @@ export default function AppSidebar(props: {
                 <button
                   type="button"
                   className={`project-btn ${current && props.selectedKey === "project" ? "selected" : ""}`}
+                  disabled={props.locked}
                   onClick={() => (current ? props.onNavigate({ kind: "project" }) : props.onSelectProject(p.id))}
                   title={p.pack?.title ?? p.id}
                 >
@@ -60,7 +67,17 @@ export default function AppSidebar(props: {
                   <span className="project-meta">{p.problem ? "⚠ " + p.problem : `v${p.pack?.version} · ${p.pack?.audience ?? ""}`}</span>
                 </button>
                 {current && props.tree && (
-                  <ProjectTree nodes={props.tree} selectedKey={props.selectedKey} expanded={props.expanded} onToggle={props.onToggle} onSelect={props.onNavigate} />
+                  <ProjectTree
+                    nodes={props.tree}
+                    selectedKey={props.selectedKey}
+                    expanded={props.expanded}
+                    locked={props.locked}
+                    onToggle={props.onToggle}
+                    onSelect={props.onNavigate}
+                    onNewAttempt={props.onNewAttempt}
+                    onRenameAttempt={props.onRenameAttempt}
+                    onDeleteAttempt={props.onDeleteAttempt}
+                  />
                 )}
               </li>
             );

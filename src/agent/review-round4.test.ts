@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { executeTool, satisfies, type WhiteboardHost } from "./tools";
 import { ensureActive, LlmError } from "./openrouter";
 import { runAgentTurn } from "./loop";
-import { addSession, copyName, decideMigration, type LegacyWorkspace } from "../lib/workspace";
 
 const h = { getMarkdown: () => "" } as unknown as WhiteboardHost;
 const calc = async (equations: string[], variables: string[]) =>
@@ -29,42 +28,6 @@ describe("calculate: values that make the original equation undefined", () => {
   it("does the same check in systems", () => {
     expect(satisfies("y = x^2 / x", { x: 0, y: 0 })).toBe(false);
     expect(satisfies("y = x^2 / x", { x: 2, y: 2 })).toBe(true);
-  });
-});
-
-describe("names of rescued copies", () => {
-  const meta = (name: string) => ({ id: name, name, createdAt: "" });
-  it("numbers copies so the newer one can be told apart", () => {
-    expect(copyName([meta("第 1 刷")], "第 1 刷")).toBe("第 1 刷（另存）");
-    expect(copyName([meta("第 1 刷"), meta("第 1 刷（另存）")], "第 1 刷")).toBe("第 1 刷（另存 2）");
-    expect(copyName([meta("第 1 刷（另存）"), meta("第 1 刷（另存 2）")], "第 1 刷（另存）")).toBe("第 1 刷（另存 3）");
-  });
-});
-
-describe("legacy migration", () => {
-  const legacy: LegacyWorkspace = { problemId: "p", markdown: "舊筆記", figures: {}, checkpoints: [], chat: [], updatedAt: "2026-01-01T00:00:00Z", rev: 3 };
-  const fresh = addSession(null, "第 1 刷", "s1");
-
-  it("writes nothing once the problem has been deleted", () => {
-    const d = decideMigration("p", { deleted: true, deletedAt: "x" }, undefined, legacy, fresh);
-    expect(d.deleted).toBe(true);
-    expect(d.writes).toEqual([]);
-  });
-
-  it("uses the index another tab already wrote", () => {
-    const other = addSession(null, "第 1 刷", "other");
-    const d = decideMigration("p", undefined, other, legacy, fresh);
-    expect(d.index).toBe(other);
-    expect(d.writes).toEqual([]);
-  });
-
-  it("moves the old notes, writes the index and removes the old key together", () => {
-    const d = decideMigration("p", undefined, undefined, legacy, fresh);
-    expect(d.deleted).toBe(false);
-    expect(d.writes.map(([k]) => k)).toEqual(["ws.v2:p::s1", "sessions.v1:p", "ws.v1:p"]);
-    expect(d.writes[0][1]).toMatchObject({ markdown: "舊筆記", sessionId: "s1", rev: 1 });
-    expect(d.writes[2][1]).toBeNull();
-    expect(d.index.sessions[0].createdAt).toBe("2026-01-01T00:00:00Z");
   });
 });
 

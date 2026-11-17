@@ -2,25 +2,38 @@
  * AI-Tutor-Maieutic 主程式。
  * 檢查點 1：專案清單、匯入學習包、專案封面、設定。
  * 檢查點 2：專案樹、麵包屑、講義、教學影片。
+ * 檢查點 3：教學筆記與經典題目的 session（白板＋AI 家教、多刷）、評分與「已完成(n)」。
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ConsentDialog from "../components/ConsentDialog";
 import SettingsDialog from "../components/SettingsDialog";
+import { LlmError } from "../agent/openrouter";
 import { t } from "../i18n";
-import { loadDevKey, loadSettings, saveSettings, type Settings } from "../lib/settings";
+import { effectiveApiKey, hasAiConsent, loadDevKey, loadSettings, saveSettings, type Settings } from "../lib/settings";
 import { filesFromZip } from "../pack/sources";
 import type { PackFiles } from "../pack/validate";
 import { loadProjectIndex } from "../projects/projectIndex";
 import { deleteProject, listProjects, setLastNav, touchProject, type ProjectInfo } from "../projects/projects";
+import { latestScores, loadRecords, type AssessmentRecord } from "../session/analytics";
+import { createAttempt, deleteAttempt, listAttempts, renameAttempt, setLastAttempt } from "../session/attempts";
+import { sessionKey, type AttemptMeta, type SessionRef } from "../session/types";
 import { getStore } from "../storage";
+import { ConsentDeclinedError, type AiAccess, type AiConnection } from "./ai";
 import AppSidebar from "./AppSidebar";
 import ConfirmDialog from "./ConfirmDialog";
 import ImportPackDialog from "./ImportPackDialog";
-import { ancestorKeys, buildTree, navKey, parseNavKey, targetExists, type NavTarget, type ProjectIndex } from "./nav";
+import { ancestorKeys, buildTree, navKey, parseNavKey, sessionOfTarget, sessionTarget, targetExists, type NavTarget, type ProjectIndex } from "./nav";
 import ProjectCover from "./ProjectCover";
 import ProjectView from "./ProjectView";
+import type { SessionHandle } from "./SessionView";
 import "./app.css";
 
-type Dialog = null | { kind: "import"; files?: PackFiles } | { kind: "settings" } | { kind: "delete"; project: ProjectInfo };
+type Dialog =
+  | null
+  | { kind: "import"; files?: PackFiles }
+  | { kind: "settings" }
+  | { kind: "delete"; project: ProjectInfo }
+  | { kind: "deleteAttempt"; session: SessionRef; id: string; name: string };
 
 const HOME: NavTarget = { kind: "project" };
 
@@ -37,6 +50,23 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  /** 目前 session 的各刷 */
+  const [attempts, setAttempts] = useState<{ key: string; list: AttemptMeta[] } | null>(null);
+  const [records, setRecords] = useState<AssessmentRecord[]>([]);
+  /** AI 家教工作中：鎖定切換 */
+  const [aiBusy, setAiBusy] = useState(false);
+  const aiBusyRef = useRef(false);
+  const [sessionNonce, setSessionNonce] = useState(0);
+  const sessionHandle = useRef<SessionHandle | null>(null);
+  /** 等待使用者回覆的「使用 AI 前同意」 */
+  const [consentAsk, setConsentAsk] = useState<null | ((ok: boolean) => void)>(null);
+  const consentPending = useRef<Promise<boolean> | null>(null);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const devKeyRef = useRef(devKey);
+  devKeyRef.current = devKey;
+  /** 同一個 session 同時只建立一次「第 1 刷」（開發模式的 StrictMode 會執行 effect 兩次） */
+  const creating = useRef(new Map<string, Promise<AttemptMeta>>());
 
   const refresh = useCallback(async () => {
     try {
@@ -58,20 +88,27 @@ export default function App() {
   const current = projects?.find((p) => p.id === currentId) ?? null;
   const pack = current?.pack ?? null;
 
-  // 換專案時讀取專案索引（哪些講有影片、題目標題）
+  // 換專案時讀取專案索引（哪些講有影片、題目標題）與評分紀錄
   useEffect(() => {
     setIndex(null);
+    setRecords([]);
     if (!currentId || !pack) return;
     let cancelled = false;
     loadProjectIndex(store, currentId, pack)
       .then((ix) => !cancelled && setIndex(ix))
+      .catch((e: unknown) => !cancelled && setError((e as Error).message));
+    loadRecords(store, currentId)
+      .then((r) => !cancelled && setRecords(r))
       .catch((e: unknown) => !cancelled && setError((e as Error).message));
     return () => {
       cancelled = true;
     };
   }, [store, currentId, pack]);
 
-  const tree = useMemo(() => (pack && index ? buildTree(pack, index) : null), [pack, index]);
+  const scores = useMemo(() => latestScores(records), [records]);
+  const currentSession = sessionOfTarget(target);
+  const treeAttempts = currentSession && attempts?.key === sessionKey(currentSession) ? { session: currentSession, list: attempts.list } : undefined;
+  const tree = useMemo(() => (pack && index ? buildTree(pack, index, { scores, attempts: treeAttempts }) : null), [pack, index, scores, treeAttempts?.session, treeAttempts?.list]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 開發模式的測試入口：在瀏覽器主控台或自動化測試中，直接用網址匯入學習包
   useEffect(() => {
@@ -88,9 +125,10 @@ export default function App() {
 
   const closeDrawer = () => setDrawer(false);
 
-  /** 前往某個位置：只展開所在的路徑，並記住位置（「繼續上次的進度」）。 */
+  /** 前往某個位置：只展開所在的路徑，並記住位置（「繼續上次的進度」）。AI 工作中不能切換。 */
   const navigate = useCallback(
     (next: NavTarget) => {
+      if (aiBusyRef.current) return;
       setTarget(next);
       const keys = new Set(ancestorKeys(next));
       if (next.kind !== "project") keys.add(navKey(next));
@@ -101,10 +139,50 @@ export default function App() {
     [currentId, store],
   );
 
+  // 選到 session（教學筆記、某一題）：讀各刷；沒有指定哪一刷就開上次那一刷，一刷都沒有就建立「第 1 刷」
+  const targetKey = navKey(target);
+  useEffect(() => {
+    const s = sessionOfTarget(target);
+    if (!currentId || !s) return;
+    const want = target.kind === "notes" || target.kind === "problem" ? target.attempt : undefined;
+    const key = sessionKey(s);
+    let cancelled = false;
+    (async () => {
+      let { attempts: list, lastId } = await listAttempts(store, currentId, s);
+      if (want && list.some((a) => a.id === want)) {
+        if (cancelled) return;
+        setAttempts({ key, list });
+        if (lastId !== want) await setLastAttempt(store, currentId, s, want);
+        return;
+      }
+      if (!list.length) {
+        const ck = `${currentId}/${key}`;
+        let p = creating.current.get(ck);
+        if (!p) {
+          p = createAttempt(store, currentId, s);
+          creating.current.set(ck, p);
+          void p.finally(() => creating.current.delete(ck));
+        }
+        const a = await p;
+        list = [a];
+        lastId = a.id;
+      }
+      if (cancelled) return;
+      setAttempts({ key, list });
+      navigate(sessionTarget(s, lastId ?? list[list.length - 1].id));
+    })().catch((e: unknown) => !cancelled && setError((e as Error).message));
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store, currentId, targetKey]);
+
   const selectProject = (id: string) => {
+    if (aiBusyRef.current) return;
     setCurrentId(id);
     setTarget(HOME);
     setExpanded(new Set());
+    setAttempts(null);
     closeDrawer();
     void touchProject(store, id);
   };
@@ -123,6 +201,119 @@ export default function App() {
       return n;
     });
 
+  // ---- 各刷：新增、改名、刪除 ----
+  const reloadAttempts = async (s: SessionRef) => {
+    if (!currentId) return [];
+    const { attempts: list } = await listAttempts(store, currentId, s);
+    setAttempts({ key: sessionKey(s), list });
+    return list;
+  };
+
+  const newAttempt = async (s: SessionRef) => {
+    if (!currentId || aiBusyRef.current) return;
+    try {
+      await sessionHandle.current?.flush();
+      const a = await createAttempt(store, currentId, s);
+      await reloadAttempts(s);
+      navigate(sessionTarget(s, a.id));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const renameAttemptIn = async (s: SessionRef, id: string, name: string) => {
+    if (!currentId) return;
+    try {
+      await renameAttempt(store, currentId, s, id, name);
+      await reloadAttempts(s);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const confirmDeleteAttempt = async (s: SessionRef, id: string) => {
+    if (!currentId) return;
+    const isCurrent = (target.kind === "notes" || target.kind === "problem") && target.attempt === id && sessionKey(s) === sessionKey(currentSession ?? s);
+    setBusy(true);
+    try {
+      if (isCurrent) await sessionHandle.current?.discard();
+      await deleteAttempt(store, currentId, s, id);
+      const list = await reloadAttempts(s);
+      if (isCurrent) {
+        // 刪掉的是正在看的那一刷：改開最後一刷；一刷都不剩就交給 effect 建立新的「第 1 刷」
+        navigate(list.length ? sessionTarget(s, list[list.length - 1].id) : sessionTarget(s));
+      }
+      setDialog(null);
+    } catch (e) {
+      setError((e as Error).message);
+      if (isCurrent) setSessionNonce((n) => n + 1); // 刪除失敗：重新載入這一刷（恢復儲存）
+      setDialog(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ---- AI：設定與同意 ----
+  const ensureConsent = useCallback((): Promise<boolean> => {
+    if (hasAiConsent(settingsRef.current)) return Promise.resolve(true);
+    consentPending.current ??= new Promise<boolean>((resolve) => setConsentAsk(() => resolve));
+    return consentPending.current;
+  }, []);
+
+  const answerConsent = (ok: boolean) => {
+    const resolve = consentAsk;
+    setConsentAsk(null);
+    consentPending.current = null;
+    if (ok) {
+      const s = { ...settingsRef.current, aiConsent: true, consentBaseUrl: settingsRef.current.baseUrl };
+      settingsRef.current = s;
+      setSettings(s);
+      saveSettings(s);
+    }
+    resolve?.(ok);
+  };
+
+  const connect = useCallback(
+    async (signal: AbortSignal, purpose: string): Promise<AiConnection> => {
+      if (!(await ensureConsent())) throw new ConsentDeclinedError(purpose);
+      if (signal.aborted) throw new DOMException("已取消", "AbortError");
+      const s = settingsRef.current;
+      const apiKey = effectiveApiKey(s, devKeyRef.current);
+      if (!hasAiConsent(s)) throw new ConsentDeclinedError(purpose);
+      if (!apiKey) throw new Error(t("chat.noKey"));
+      // 每一個請求送出前再檢查一次：撤回同意、換了網址或金鑰後，這一輪不會再送出下一個請求
+      const guard = () => {
+        const now = settingsRef.current;
+        if (!hasAiConsent(now) || now.baseUrl !== s.baseUrl || effectiveApiKey(now, devKeyRef.current) !== apiKey) {
+          throw new LlmError("AI 設定已變更或已撤回同意，已停止送出。");
+        }
+      };
+      return { settings: s, llm: { apiKey, baseUrl: s.baseUrl, signal, guard } };
+    },
+    [ensureConsent],
+  );
+
+  const hasKey = !!effectiveApiKey(settings, devKey);
+  const ai: AiAccess = useMemo(
+    () => ({ hasKey, settings, connect, openSettings: () => setDialog({ kind: "settings" }) }),
+    [hasKey, settings, connect],
+  );
+
+  const sessionSupport = {
+    attempts,
+    nonce: sessionNonce,
+    scores: scores.bySession,
+    ai,
+    onBusyChange: (b: boolean) => {
+      aiBusyRef.current = b;
+      setAiBusy(b);
+    },
+    onHandle: (h: SessionHandle | null) => {
+      sessionHandle.current = h;
+    },
+    onAssessed: (r: AssessmentRecord) => setRecords((cur) => [...cur, r]),
+  };
+
   return (
     <div className={`app app-shell ${drawer ? "drawer-menu" : ""}`}>
       <AppSidebar
@@ -131,9 +322,13 @@ export default function App() {
         tree={tree}
         selectedKey={navKey(target)}
         expanded={expanded}
+        locked={aiBusy}
         onToggle={toggle}
         onNavigate={navigate}
         onSelectProject={selectProject}
+        onNewAttempt={(s) => void newAttempt(s)}
+        onRenameAttempt={(s, id, name) => void renameAttemptIn(s, id, name)}
+        onDeleteAttempt={(s, id, name) => !aiBusyRef.current && setDialog({ kind: "deleteAttempt", session: s, id, name })}
         onImport={() => {
           setDialog({ kind: "import" });
           closeDrawer();
@@ -143,6 +338,7 @@ export default function App() {
           closeDrawer();
         }}
         onHome={() => {
+          if (aiBusyRef.current) return;
           setCurrentId(null);
           setTarget(HOME);
           closeDrawer();
@@ -158,7 +354,14 @@ export default function App() {
           <span className="mobile-title">{pack?.title ?? t("app.name")}</span>
         </div>
         {store.kind === "memory" && <div className="storage-banner notice">{t("app.storageMemory")}</div>}
-        {error && <div className="storage-banner error">{error}</div>}
+        {error && (
+          <div className="storage-banner error" role="alert">
+            <span>⚠ {error}</span>
+            <button type="button" className="btn small" onClick={() => setError(null)}>
+              {t("common.ok")}
+            </button>
+          </div>
+        )}
         {projects === null ? (
           <p className="loading">{t("app.loading")}</p>
         ) : current && pack ? (
@@ -169,6 +372,7 @@ export default function App() {
             pack={pack}
             index={index}
             target={target}
+            session={sessionSupport}
             onNavigate={navigate}
             onStart={start}
             onDelete={() => setDialog({ kind: "delete", project: current })}
@@ -203,6 +407,8 @@ export default function App() {
           settings={settings}
           hasDevKey={!!devKey}
           onSave={(s) => {
+            // 換了 API 網址、金鑰或撤回同意：進行中的 AI 請求在送出下一個請求前會停止（見 connect 的 guard）
+            settingsRef.current = s;
             saveSettings(s);
             setSettings(s);
             setDialog(null);
@@ -234,6 +440,18 @@ export default function App() {
           }}
         />
       )}
+      {dialog?.kind === "deleteAttempt" && (
+        <ConfirmDialog
+          title={t("tree.deleteTitle")}
+          message={t("tree.deleteBody", { name: dialog.name })}
+          confirmLabel={t("common.delete")}
+          danger
+          busy={busy}
+          onCancel={() => setDialog(null)}
+          onConfirm={() => void confirmDeleteAttempt(dialog.session, dialog.id)}
+        />
+      )}
+      {consentAsk && <ConsentDialog baseUrl={settings.baseUrl} onClose={() => answerConsent(false)} onAgree={() => answerConsent(true)} />}
     </div>
   );
 }

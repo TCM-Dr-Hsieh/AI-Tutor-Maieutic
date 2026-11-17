@@ -3,8 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { executeTool, fmtNum, satisfies, type WhiteboardHost } from "./tools";
 import { chatCompletion, LlmError } from "./openrouter";
 import { blameCheckpoints, makeCheckpoint, type Checkpoint } from "../lib/history";
-import { findAsset } from "../lib/problems";
-import { decideSave, emptyWorkspace } from "../lib/workspace";
 
 const h = { getMarkdown: () => "" } as unknown as WhiteboardHost;
 const calc = async (equations: string[], variables: string[]) =>
@@ -34,14 +32,6 @@ describe("calculate: what it labels as verified", () => {
   });
 });
 
-describe("whole-problem deletion", () => {
-  it("refuses to save even a never-saved blank session of a deleted problem", () => {
-    const ws = emptyWorkspace("imported/x", "s");
-    expect(decideSave(undefined, ws, 0, undefined, true).result).toEqual({ ok: false, reason: "problemDeleted" });
-    expect(decideSave(undefined, ws, 0).result.ok).toBe(true);
-  });
-});
-
 describe("restoring a chosen version", () => {
   function build(steps: Array<[string, Checkpoint["source"], number?]>): Checkpoint[] {
     const cps: Checkpoint[] = [];
@@ -63,14 +53,6 @@ describe("restoring a chosen version", () => {
     ];
     expect(blameCheckpoints(build([...steps, ["同一句話", "restore", 3]]))[0].source).toBe("agent");
     expect(blameCheckpoints(build([...steps, ["同一句話", "restore", 1]]))[0].source).toBe("typing");
-  });
-});
-
-describe("problem images with encoded paths", () => {
-  it("finds the image whether the path is written with %20 or a space", () => {
-    expect(findAsset({ "images/b c.png": "u1" }, "images/b%20c.png")).toBe("u1");
-    expect(findAsset({ "images/b%20c.png": "u2" }, "images/b c.png")).toBe("u2");
-    expect(findAsset({ "images/a.png": "u3" }, "images/a.png")).toBe("u3");
   });
 });
 

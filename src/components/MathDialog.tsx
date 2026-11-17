@@ -1,7 +1,7 @@
 /**
  * 數學式 / 化學方程式視窗。
  * - 數學式：MathLive（有虛擬數學鍵盤，平板上不用會 LaTeX 也能輸入），輸出 LaTeX。
- * - 化學方程式：mhchem 語法 \ce{...}，即時預覽。
+ * - 化學方程式：mhchem 語法 \ce{...}（箭頭種類、上下條件、常用符號、反應熱，見 ChemEquationPanel），即時預覽。
  * 完成並存檔 → 以 $...$（行內）或 $$...$$（獨立一行）寫進白板，算一個 diff 點。
  */
 import { useEffect, useRef, useState } from "react";
@@ -9,6 +9,8 @@ import { MathfieldElement } from "mathlive";
 import Modal from "./Modal";
 import { renderTex } from "../lib/markdown";
 import { patchMathfieldIme } from "../lib/mathfieldIme";
+import { buildChemTex, parseChemTex, type ChemEquation } from "../lib/chemEquation";
+import ChemEquationPanel from "./ChemEquationPanel";
 
 MathfieldElement.fontsDirectory = null; // 字型與 KaTeX 共用（已由 katex.css 載入）
 MathfieldElement.soundsDirectory = null;
@@ -22,9 +24,9 @@ export interface MathResult {
 export default function MathDialog(props: { kind: "math" | "chem"; initial?: { tex: string; display: boolean }; onSave(r: MathResult): void; onClose(): void }) {
   const [kind, setKind] = useState<"math" | "chem">(props.kind);
   const initTex = props.initial?.tex ?? "";
-  const initChem = /^\\ce\{([\s\S]*)\}$/.exec(initTex.trim())?.[1];
-  const [tex, setTex] = useState(initChem === undefined ? initTex : "");
-  const [chem, setChem] = useState(initChem ?? "");
+  const initChem = parseChemTex(initTex);
+  const [tex, setTex] = useState(initChem === null ? initTex : "");
+  const [chem, setChem] = useState<ChemEquation>(initChem ?? { equation: "", deltaH: "" });
   const [display, setDisplay] = useState(props.initial?.display ?? false);
   const hostRef = useRef<HTMLDivElement>(null);
   const mfRef = useRef<MathfieldElement | null>(null);
@@ -51,8 +53,7 @@ export default function MathDialog(props: { kind: "math" | "chem"; initial?: { t
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind]);
 
-  const finalTex = kind === "math" ? tex.trim() : chem.trim() ? `\\ce{${chem.trim()}}` : "";
-  const insertChem = (s: string) => setChem((c) => c + s);
+  const finalTex = kind === "math" ? tex.trim() : buildChemTex(chem);
 
   return (
     <Modal
@@ -96,29 +97,7 @@ export default function MathDialog(props: { kind: "math" | "chem"; initial?: { t
           />
         </>
       ) : (
-        <>
-          <input className="mono full big" value={chem} onChange={(e) => setChem(e.target.value)} placeholder="例如 CH4 + 2O2 -> CO2 + 2H2O" autoFocus />
-          <div className="chips">
-            {[
-              [" -> ", "→ 反應"],
-              [" <=> ", "⇌ 可逆"],
-              [" ^", "↑ 氣體"],
-              [" v", "↓ 沉澱"],
-              ["^{2+}", "離子 2+"],
-              ["^{-}", "離子 −"],
-              [" + ", "+"],
-              ["(aq)", "(aq)"],
-              ["(g)", "(g)"],
-              ["(s)", "(s)"],
-              [" ->[\\Delta] ", "加熱"],
-            ].map(([s, label]) => (
-              <button key={label} type="button" className="chip" onClick={() => insertChem(s)}>
-                {label}
-              </button>
-            ))}
-          </div>
-          <p className="muted small">寫法：數字直接接在元素後面會自動變下標（H2O → H₂O）；係數寫在最前面（2H2O）。</p>
-        </>
+        <ChemEquationPanel value={chem} onChange={setChem} />
       )}
       <div className="tex-preview" dangerouslySetInnerHTML={{ __html: finalTex ? renderTex(finalTex, true) : '<span class="muted">預覽</span>' }} />
     </Modal>

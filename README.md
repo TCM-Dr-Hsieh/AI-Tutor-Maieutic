@@ -11,7 +11,7 @@
 | 里程碑 | 內容 | 狀態 |
 |---|---|---|
 | M1 學習包 | 學習包格式 v1、檢查腳本、ai-tutor-skill | 完成（已用一份 12 頁掃描 PDF 試跑通過） |
-| M2 桌面版核心 | Tauri（Windows）、專案樹、講義與影片、筆記與題目 session、評分、化學模組、匯出 | 進行中：檢查點 1（基礎與匯入）、2（瀏覽與影片）完成 |
+| M2 桌面版核心 | Tauri（Windows）、專案樹、講義與影片、筆記與題目 session、評分、化學模組、匯出 | 進行中：檢查點 1（基礎與匯入）、2（瀏覽與影片）、3（兩種 session、評分、化學方程式）完成 |
 | M3 進階功能 | 圖片功能、紅筆、口試官、學習總導師 | 尚未開始 |
 | M4 跨裝置與上架 | Android 平板、Google Drive 同步、商店上架 | 尚未開始 |
 
@@ -20,13 +20,15 @@
 ```
 SPEC.md                    產品與技術規格
 src/
-  app/                     App 版面、匯入、專案封面
+  app/                     App 版面、專案樹、講義與影片、session 畫面（白板＋AI 家教）、評分卡片
+  session/                 每一刷的儲存、學習包內容讀取、評分（程式計算＋LLM 評分員）與評分紀錄
+  agent/                   AI 家教：ReAct 迴圈、工具、system prompt 模組（教學筆記／經典題目）
+  editor/ figure/          白板編輯器（逐行來源、diff 點）與圖案
   pack/                    學習包格式：型別、Markdown 解析、檢查器、匯入來源
   projects/                專案（匯入的學習包）
   storage/                 檔案儲存：Tauri（實際檔案）、OPFS（瀏覽器）、記憶體（測試）
   i18n/                    介面文字
-  agent/ editor/ figure/   白板與 AI 家教（移植自參考專案，檢查點 3 接上）
-  components/ lib/
+  components/ lib/         輸入視窗（數學式、化學方程式、表格…）與共用函式
 src-tauri/                 Tauri 2（Rust）外殼
 skills/ai-tutor-skill/     產生學習包的 skill（MIT）
 tests/skill/               skill 腳本的測試（pytest）

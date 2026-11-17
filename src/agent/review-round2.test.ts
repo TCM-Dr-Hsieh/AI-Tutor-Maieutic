@@ -2,18 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { executeTool, satisfies, substituteVar, type WhiteboardHost } from "./tools";
 import { blameCheckpoints, makeCheckpoint, type Checkpoint } from "../lib/history";
-import { renderMarkdown } from "../lib/markdown";
 import { effectiveApiKey, DEFAULT_SETTINGS } from "../lib/settings";
-import {
-  addSession,
-  contentSignature,
-  decideAppendChat,
-  decideSave,
-  emptyWorkspace,
-  repairIndex,
-  type ChatMessage,
-  type StoredWorkspace,
-} from "../lib/workspace";
 
 function host(board: string, sources?: string[]): WhiteboardHost & { board: string } {
   const h = {
@@ -60,46 +49,6 @@ describe("calculate: relative check and implicit multiplication", () => {
   it("adds the missing multiplication signs when substituting", () => {
     expect(substituteVar("2x+x(x+1)", "x", "5-y")).toBe("2*(5-y)+(5-y)*((5-y)+1)");
     expect(substituteVar("exp(x)+max", "x", "1")).toBe("exp((1))+max");
-  });
-});
-
-describe("storage rules", () => {
-  const ws = emptyWorkspace("p", "s");
-  const tomb: StoredWorkspace = { deleted: true, deletedAt: "" };
-  const msg: ChatMessage = { id: "m", role: "assistant", text: "hi", time: "" };
-
-  it("never writes a deleted session back", () => {
-    expect(decideSave(tomb, ws, 3).result).toEqual({ ok: false, reason: "deleted" });
-    expect(decideSave(undefined, ws, 3).result).toEqual({ ok: false, reason: "deleted" });
-    expect(decideSave(undefined, ws, 0).result).toEqual({ ok: true, rev: 1 });
-    expect(decideAppendChat(tomb, msg)).toBeUndefined();
-    expect(decideAppendChat(undefined, msg)).toBeUndefined();
-    expect(decideAppendChat({ ...ws, rev: 2 }, msg)?.rev).toBe(3);
-  });
-
-  it("reports a conflict when another tab saved first", () => {
-    expect(decideSave({ ...ws, rev: 5 }, ws, 4).result).toEqual({ ok: false, reason: "conflict", storedRev: 5 });
-    expect(decideSave({ ...ws, rev: 4 }, ws, 4).next?.rev).toBe(5);
-  });
-
-  it("drops sessions deleted elsewhere and only adopts real orphans", () => {
-    const idx = addSession(addSession(null, "A", "a"), "B", "b");
-    const stored = new Map<string, StoredWorkspace | undefined>([
-      ["a", { ...ws, sessionId: "a" }],
-      ["b", tomb],
-      ["c", { ...ws, sessionId: "c" }],
-      ["d", tomb],
-    ]);
-    const fixed = repairIndex(idx, stored);
-    expect(fixed.sessions.map((s) => s.id)).toEqual(["a", "c"]);
-    expect(fixed.activeId).toBe("c");
-  });
-
-  it("detects whether anything changed", () => {
-    const a = contentSignature(ws);
-    expect(contentSignature({ ...ws })).toBe(a);
-    expect(contentSignature({ ...ws, chat: [msg] })).not.toBe(a);
-    expect(contentSignature({ ...ws, markdown: "x" })).not.toBe(a);
   });
 });
 
@@ -160,12 +109,5 @@ describe("history: identical lines keep their own authors", () => {
       [["x = 2", "x = 2"].join("\n"), "undo"],
     ]);
     expect(blameCheckpoints(cps).map((b) => b.source)).toEqual(["typing", "agent"]);
-  });
-});
-
-describe("problem images", () => {
-  it("finds imported images whose path has spaces", () => {
-    const html = renderMarkdown("![圖](<images/b c.png>)", (p) => (p === "images/b c.png" ? "blob:ok" : undefined));
-    expect(html).toContain('src="blob:ok"');
   });
 });

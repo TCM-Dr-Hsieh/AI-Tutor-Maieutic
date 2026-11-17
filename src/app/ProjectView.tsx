@@ -3,13 +3,29 @@ import type { ReactNode } from "react";
 import { t } from "../i18n";
 import type { PackJson } from "../pack/types";
 import type { ProjectInfo } from "../projects/projects";
+import type { AssessmentRecord } from "../session/analytics";
+import { sessionKey, type AttemptMeta } from "../session/types";
 import type { FileStore } from "../storage/fs";
+import type { AiAccess } from "./ai";
 import ChapterPage from "./ChapterPage";
 import LecturePage from "./LecturePage";
-import { breadcrumb, navKey, sectionOf, type NavTarget, type ProjectIndex } from "./nav";
-import { NotesPage, ProblemPage, ProblemsPage } from "./ProblemPages";
+import { breadcrumb, navKey, sectionOf, sessionOfTarget, type NavTarget, type ProjectIndex } from "./nav";
+import { ProblemsPage } from "./ProblemPages";
 import ProjectCover from "./ProjectCover";
+import SessionView, { type SessionHandle } from "./SessionView";
 import VideoPage from "./VideoPage";
+
+export interface SessionSupport {
+  /** 目前 session 的各刷（key = sessionKey） */
+  attempts: { key: string; list: AttemptMeta[] } | null;
+  /** 換一個數字就重新載入這一刷（例如刪除失敗後） */
+  nonce: number;
+  scores: Map<string, number>;
+  ai: AiAccess;
+  onBusyChange(busy: boolean): void;
+  onHandle(h: SessionHandle | null): void;
+  onAssessed(record: AssessmentRecord): void;
+}
 
 export default function ProjectView(props: {
   store: FileStore;
@@ -17,6 +33,7 @@ export default function ProjectView(props: {
   pack: PackJson;
   index: ProjectIndex | null;
   target: NavTarget;
+  session: SessionSupport;
   onNavigate(target: NavTarget): void;
   onStart(): void;
   onDelete(): void;
@@ -25,7 +42,12 @@ export default function ProjectView(props: {
   if (target.kind === "project") return <ProjectCover store={store} project={project} onDelete={props.onDelete} onStart={props.onStart} />;
   if (!index) return <p className="loading">{t("app.loading")}</p>;
 
-  const crumbs = breadcrumb(pack, target, index);
+  const sref = sessionOfTarget(target);
+  const attempts = sref && props.session.attempts?.key === sessionKey(sref) ? props.session.attempts.list : null;
+  const attemptId = target.kind === "notes" || target.kind === "problem" ? target.attempt : undefined;
+  const attempt = attemptId ? attempts?.find((a) => a.id === attemptId) : undefined;
+
+  const crumbs = breadcrumb(pack, target, index, attempt?.name);
   let page: ReactNode;
   switch (target.kind) {
     case "chapter": {
@@ -50,9 +72,6 @@ export default function ProjectView(props: {
     case "video":
       page = <VideoPage key={target.node} store={store} projectId={project.id} lectureDir={target.node} language={pack.language} />;
       break;
-    case "notes":
-      page = <NotesPage />;
-      break;
     case "problems":
       page = (
         <ProblemsPage
@@ -62,17 +81,36 @@ export default function ProjectView(props: {
           node={target.node}
           lectureDir={target.node}
           problems={sectionOf(pack, target.node)?.problems ?? []}
+          scores={props.session.scores}
           onNavigate={props.onNavigate}
         />
       );
       break;
+    case "notes":
     case "problem":
-      page = <ProblemPage key={navKey(target)} store={store} projectId={project.id} lectureDir={target.node} pid={target.pid} />;
+      page =
+        sref && attempt ? (
+          <SessionView
+            key={`${sessionKey(sref)}@${attempt.id}#${props.session.nonce}`}
+            store={store}
+            projectId={project.id}
+            pack={pack}
+            session={sref}
+            attempt={attempt}
+            ai={props.session.ai}
+            onBusyChange={props.session.onBusyChange}
+            onHandle={props.session.onHandle}
+            onAssessed={props.session.onAssessed}
+          />
+        ) : (
+          <p className="loading">{t("app.loading")}</p>
+        );
       break;
   }
 
+  const isSession = target.kind === "notes" || target.kind === "problem";
   return (
-    <div className={`page ${target.kind === "video" ? "page-wide" : ""}`}>
+    <div className={`page ${target.kind === "video" ? "page-wide" : ""} ${isSession ? "page-session" : ""}`}>
       <nav className="crumbs" aria-label="麵包屑">
         {crumbs.map((c, i) => (
           <span key={navKey(c.target)} className="crumb">

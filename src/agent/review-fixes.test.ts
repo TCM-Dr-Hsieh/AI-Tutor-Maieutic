@@ -3,8 +3,6 @@ import { describe, expect, it } from "vitest";
 import { asSurd, executeTool, residual, type TurnState, type WhiteboardHost } from "./tools";
 import { advanceBlame, blameCheckpoints, blameStats, createOrigins, makeCheckpoint, unifiedDiff, type Checkpoint } from "../lib/history";
 import { renderFigure, safeStep } from "../figure/dsl";
-import { assetAliases, imagePaths } from "../lib/problems";
-import { adoptOrphans, addSession, referencedFigures } from "../lib/workspace";
 
 function host(board: string, sources?: string[]): WhiteboardHost & { board: string } {
   const h = {
@@ -116,35 +114,5 @@ describe("drawing guards", () => {
       elements: [{ type: "arc", center: [0, 0], radius: 1, start: 0, end: 1e9 }],
     });
     expect(Date.now() - t0).toBeLessThan(2000);
-  });
-});
-
-describe("problem images", () => {
-  it("finds image references that have a title", () => {
-    expect(imagePaths(`![圖一](images/a.png "圖一說明") 與 ![](<images/b c.png>)`)).toEqual(["images/a.png", "images/b c.png"]);
-    expect(imagePaths(`![圖](images/x.png)`)).toEqual(["images/x.png"]);
-  });
-
-  it("maps bare file names to images/ paths for multi-file imports", () => {
-    const a = assetAliases({ "fig1.png": "blob:1" });
-    expect(a["images/fig1.png"]).toBe("blob:1");
-    expect(a["fig1.png"]).toBe("blob:1");
-  });
-});
-
-describe("workspace recovery and export", () => {
-  it("adopts orphaned sessions into the index", () => {
-    const idx = addSession(null, undefined, "a");
-    const fixed = adoptOrphans(idx, [{ id: "a" }, { id: "lost" }]);
-    expect(fixed.sessions.map((s) => s.name)).toEqual(["第 1 刷", "復原的紀錄 1"]);
-  });
-
-  it("exports figures referenced by older versions too", () => {
-    const figs = referencedFigures({
-      markdown: "![新](figures/new.svg)",
-      checkpoints: [{ seq: 1, time: "", source: "figure", text: "![舊](figures/old.svg)" }],
-      figures: { "figures/new.svg": "<svg/>", "figures/old.svg": "<svg/>", "figures/unused.svg": "<svg/>" },
-    });
-    expect(figs.sort()).toEqual(["figures/new.svg", "figures/old.svg"]);
   });
 });

@@ -90,3 +90,41 @@ describe("目標是否存在（學習包更新後）", () => {
     expect(targetExists(pack, { kind: "problems", node: "ch01/s02" })).toBe(false);
   });
 });
+
+describe("刷題紀錄與分數", () => {
+  const notes = { kind: "notes" as const, node: "ch01/s01" };
+  const prob = { kind: "problem" as const, node: "ch01/s01", pid: "p01" };
+  it("含刷 id 的導覽鍵轉回來不變", () => {
+    const targets: NavTarget[] = [
+      { kind: "notes", node: "overview", attempt: "abc123" },
+      { kind: "problem", node: "ch01/s01", pid: "p02", attempt: "x9" },
+    ];
+    for (const tg of targets) expect(parseNavKey(navKey(tg))).toEqual(tg);
+    expect(navKey({ kind: "problem", node: "ch01/s01", pid: "p02", attempt: "x9" })).toBe("problem:ch01/s01/p02@x9");
+  });
+  it("選到的 session 底下展開各刷與「新的一刷」；分數標籤", () => {
+    const tree = buildTree(pack, index, {
+      attempts: { session: prob, list: [{ id: "a1", name: "第 1 刷", createdAt: "" }] },
+      scores: { byAttempt: new Map([["ch01/s01/problems/p01@a1", 7]]), bySession: new Map([["ch01/s01/problems/p01", 7], ["ch01/s01/notes", 9]]) },
+    });
+    const sec = tree[1].children![1];
+    const notesNode = sec.children!.find((c) => c.key === "notes:ch01/s01")!;
+    expect(notesNode.badge).toBe("已完成(9)");
+    expect(notesNode.children).toBeUndefined();
+    const p1 = sec.children!.find((c) => c.key === "problems:ch01/s01")!.children![0];
+    expect(p1.badge).toBe("已完成(7)");
+    expect(p1.children?.map((c) => [c.key, c.label, c.badge])).toEqual([
+      ["problem:ch01/s01/p01@a1", "第 1 刷", "已完成(7)"],
+      ["problem:ch01/s01/p01@+", "＋ 新的一刷", undefined],
+    ]);
+    expect(p1.children?.[1].newAttempt).toEqual(prob);
+    void notes;
+  });
+  it("某一刷：展開到 session，麵包屑最後是刷的名稱", () => {
+    expect(ancestorKeys({ ...notes, attempt: "a1" })).toEqual(["chapter:ch01", "lecture:ch01/s01", "notes:ch01/s01"]);
+    expect(ancestorKeys({ ...prob, attempt: "a1" })).toEqual(["chapter:ch01", "lecture:ch01/s01", "problems:ch01/s01", "problem:ch01/s01/p01"]);
+    const crumbs = breadcrumb(pack, { ...prob, attempt: "a1" }, index, "第 1 刷");
+    expect(crumbs.map((c) => c.label)).toEqual(["測試", "第 1 章", "1-1 第一節", "經典題目（2）", "題目一", "第 1 刷"]);
+    expect(crumbs[4].target).toEqual(prob);
+  });
+});

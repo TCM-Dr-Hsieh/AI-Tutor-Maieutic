@@ -23,7 +23,7 @@ export default function ConsentDialog(props: { baseUrl: string; onAgree(): void;
     >
       <p>使用 AI 家教時，下列內容會從這台裝置直接送到 <strong>{host}</strong>（以及它轉交的模型供應商）處理：</p>
       <ul>
-        <li>題目、參考答案與題目圖片</li>
+        <li>學習包的講義、題目、參考答案與圖片</li>
         <li>你的白板內容（含圖）與修改紀錄</li>
         <li>你在對話框輸入的文字</li>
       </ul>

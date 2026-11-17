@@ -1,0 +1,99 @@
+/**
+ * 評分紀錄（SPEC §13.5）：projects/<id>/analytics/<deviceId>.jsonl
+ * 只新增、不修改；每台裝置寫自己的檔案，同步時直接合併，不會衝突。刪除一刷時紀錄保留。
+ */
+import { joinPath, readText, tryReadJson, writeJson, writeText, type FileStore } from "../storage/fs";
+import { PROJECTS_DIR } from "../projects/projects";
+import { uid } from "./attempts";
+import { sessionKey } from "./types";
+
+export interface AssessmentItem {
+  /** 項目代碼：answer、reasoning、expression、independence、correctness、coverage、clarity、autonomy */
+  key: string;
+  label: string;
+  score: number;
+  max: number;
+  /** 判斷者：llm 或 program */
+  by: "llm" | "program";
+  note?: string;
+  /** 證據：白板行號 */
+  lines?: number[];
+}
+
+export interface AssessmentRecord {
+  id: string;
+  deviceId: string;
+  projectId: string;
+  packVersion: string;
+  nodePath: string;
+  sessionKind: "notes" | "problem";
+  problemId?: string;
+  attemptId: string;
+  attemptName: string;
+  time: string;
+  rubric: string;
+  score: number;
+  breakdown: AssessmentItem[];
+  strengths: string[];
+  weaknesses: string[];
+  suggestions: string[];
+  stats: Record<string, unknown>;
+  model: string;
+  checkpointSeq: number;
+}
+
+const analyticsDir = (projectId: string) => joinPath(PROJECTS_DIR, projectId, "analytics");
+
+let deviceIdPromise: Promise<string> | null = null;
+
+/** 這台裝置的 id（第一次使用時產生，存在 device.json）。 */
+export function getDeviceId(store: FileStore): Promise<string> {
+  deviceIdPromise ??= (async () => {
+    const saved = await tryReadJson<{ id?: string }>(store, "device.json");
+    if (saved?.id) return saved.id;
+    const id = `dev-${uid()}`;
+    await writeJson(store, "device.json", { id, createdAt: new Date().toISOString() });
+    return id;
+  })();
+  return deviceIdPromise;
+}
+
+/** 測試用：清掉快取的裝置 id。 */
+export function resetDeviceIdCache(): void {
+  deviceIdPromise = null;
+}
+
+export async function appendRecord(store: FileStore, record: AssessmentRecord): Promise<void> {
+  const path = joinPath(analyticsDir(record.projectId), `${record.deviceId}.jsonl`);
+  const old = (await store.exists(path)) ? await readText(store, path) : "";
+  await writeText(store, path, `${old}${JSON.stringify(record)}\n`);
+}
+
+/** 讀出專案的所有評分紀錄（合併所有裝置），依時間排序。壞掉的行略過。 */
+export async function loadRecords(store: FileStore, projectId: string): Promise<AssessmentRecord[]> {
+  const out: AssessmentRecord[] = [];
+  for (const e of await store.list(analyticsDir(projectId))) {
+    if (e.kind !== "file" || !e.name.endsWith(".jsonl")) continue;
+    for (const line of (await readText(store, joinPath(analyticsDir(projectId), e.name))).split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        out.push(JSON.parse(line) as AssessmentRecord);
+      } catch {
+        /* 壞掉的行略過 */
+      }
+    }
+  }
+  return out.sort((a, b) => a.time.localeCompare(b.time));
+}
+
+/** 每一刷最近一次的分數：「sessionKey@attemptId」→ 分數；以及每個 session 最近一次的分數。 */
+export function latestScores(records: AssessmentRecord[]): { byAttempt: Map<string, number>; bySession: Map<string, number> } {
+  const byAttempt = new Map<string, number>();
+  const bySession = new Map<string, number>();
+  for (const r of records) {
+    const key = sessionKey({ kind: r.sessionKind, node: r.nodePath, pid: r.problemId });
+    byAttempt.set(`${key}@${r.attemptId}`, r.score);
+    bySession.set(key, r.score);
+  }
+  return { byAttempt, bySession };
+}

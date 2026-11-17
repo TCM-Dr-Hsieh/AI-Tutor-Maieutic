@@ -578,3 +578,347 @@
     padding: 20px 16px 40px;
   }
 }
+
+/* ---------- 專案樹：分數、各刷 ---------- */
+.tree-badge {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #065f46;
+  background: #d1fae5;
+  white-space: nowrap;
+}
+.lecture-row-meta .tree-badge {
+  margin-left: 4px;
+}
+.tree-label:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.tree-dot {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #7d8db0;
+  align-self: center;
+}
+.tree-row.on .tree-dot {
+  background: #9fc0ff;
+}
+.tree-actions {
+  display: flex;
+  gap: 0;
+  flex: 0 0 auto;
+  opacity: 0;
+}
+.tree-row:hover .tree-actions,
+.tree-row.on .tree-actions,
+.tree-actions:focus-within {
+  opacity: 1;
+}
+.tree-actions .icon-btn.small {
+  color: #9fb0d0;
+  background: none;
+  border: none;
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+}
+.tree-actions .icon-btn.small:hover:not(:disabled) {
+  color: #fff;
+}
+.tree-new {
+  color: #9fc0ff;
+}
+.tree-rename {
+  flex: 1;
+  min-width: 0;
+  margin: 2px 4px 2px 0;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid #6b7fb0;
+  background: #1c2540;
+  color: #fff;
+  font-size: 13px;
+}
+@media (hover: none) {
+  .tree-actions {
+    opacity: 1;
+  }
+}
+
+/* ---------- session：白板＋AI 家教 ---------- */
+.page.page-session {
+  max-width: none;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 0 0 14px;
+}
+.page-session > .crumbs {
+  margin-bottom: 8px;
+  padding-right: 14px;
+}
+.session {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 380px;
+}
+.session-main {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 14px 12px 0;
+}
+.session-bar {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  flex-shrink: 0;
+  max-height: 45%;
+  min-height: 0;
+}
+.session-bar > .problem-card {
+  flex: 1;
+  min-width: 0;
+  max-height: 100%;
+}
+.session-chat-btn {
+  display: none;
+}
+.session .chat {
+  border-top: 1px solid var(--line);
+  border-top-left-radius: var(--radius);
+}
+.session .quick {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.session .quick button {
+  min-height: 36px;
+}
+.restart-btn.on {
+  background: var(--accent-soft);
+}
+.objectives-title {
+  margin-top: 8px;
+}
+.objectives {
+  margin: 4px 0 6px;
+  padding-left: 22px;
+  font-size: 14px;
+}
+.objectives li {
+  margin: 2px 0;
+}
+.lecture-inline {
+  border-top: 1px dashed var(--line);
+  margin-top: 8px;
+  padding-top: 8px;
+  font-size: 14px;
+}
+.guidance-box {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+  font-size: 13.5px;
+}
+.guidance-box summary {
+  cursor: pointer;
+  color: var(--accent);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.guidance-view,
+.guidance-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  margin-top: 6px;
+}
+.guidance-view p {
+  margin: 0;
+}
+.guidance-edit textarea {
+  width: 100%;
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  resize: vertical;
+}
+.guidance-actions {
+  display: flex;
+  gap: 6px;
+  align-self: flex-end;
+}
+
+/* ---------- 評分卡片 ---------- */
+.assess-card {
+  background: #fff;
+  border: 1px solid #c7d7fe;
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-size: 13.5px;
+  box-shadow: var(--shadow);
+  align-self: stretch;
+}
+.assess-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.assess-head > span:last-child {
+  display: flex;
+  flex-direction: column;
+}
+.assess-score {
+  font-size: 30px;
+  font-weight: 800;
+  color: var(--accent);
+  line-height: 1;
+}
+.assess-score small {
+  font-size: 14px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.assess-title {
+  font-weight: 700;
+}
+.assess-meaning {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.assess-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 4px 0 8px;
+}
+.assess-table th,
+.assess-table td {
+  border-top: 1px solid var(--line);
+  padding: 5px 4px;
+  vertical-align: top;
+  text-align: left;
+}
+.assess-table th {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.assess-by {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--faint);
+}
+.assess-num {
+  white-space: nowrap;
+  font-weight: 700;
+}
+.assess-note {
+  color: #374151;
+}
+.assess-lines {
+  color: var(--faint);
+  margin-left: 4px;
+}
+.assess-list-title {
+  font-weight: 700;
+  margin-top: 6px;
+}
+.assess-list ul {
+  margin: 2px 0 0;
+  padding-left: 20px;
+}
+.assess-foot {
+  margin-top: 8px;
+}
+
+@media (max-width: 1240px) {
+  .session {
+    grid-template-columns: minmax(0, 1fr) 320px;
+  }
+}
+/* 窄螢幕：AI 家教變成右側抽屜（沿用 styles.css 的 .chat 抽屜樣式） */
+@media (max-width: 900px) {
+  .page.page-session {
+    padding: 8px 0 0 8px;
+  }
+  .session {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .session-main {
+    padding: 0 8px 8px 0;
+  }
+  .session-chat-btn {
+    display: inline-flex;
+    flex: 0 0 auto;
+  }
+}
+
+/* ---------- 化學方程式視窗 ---------- */
+.chem-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chem-group {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px 10px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chem-group legend {
+  font-size: 12.5px;
+  color: var(--muted);
+  padding: 0 4px;
+}
+.chem-group .chips {
+  margin: 0;
+  align-items: center;
+}
+.chem-conds {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.chem-conds label,
+.chem-dh {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.chem-conds label {
+  flex: 1;
+  min-width: 140px;
+}
+.chem-conds input,
+.chem-dh input {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.chem-dh {
+  max-width: 320px;
+}

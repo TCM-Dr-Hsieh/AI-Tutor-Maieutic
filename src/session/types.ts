@@ -1,0 +1,70 @@
+/** Session（教學筆記、經典題目）與每一刷（attempt）的型別。 */
+import type { Checkpoint } from "../lib/history";
+import type { AssessmentRecord } from "./analytics";
+
+export type SessionKind = "notes" | "problem";
+
+/** 一個 session：某一講的教學筆記，或某一題。 */
+export interface SessionRef {
+  kind: SessionKind;
+  /** lecture 的節點路徑：overview、ch01/intro、ch01/s01 */
+  node: string;
+  /** 題目 id（kind = problem） */
+  pid?: string;
+}
+
+/**
+ * 存放位置：projects/<id>/sessions/<sessionKey>/
+ * 教學筆記 = <節點>/notes；題目 = <節點>/problems/<題目 id>（題目 id 剛好叫 notes 也不會撞名）
+ */
+export function sessionKey(s: SessionRef): string {
+  return s.kind === "notes" ? `${s.node}/notes` : `${s.node}/problems/${s.pid}`;
+}
+
+export interface AgentTraceItem {
+  kind: "thinking" | "tool" | "observation" | "error";
+  title: string;
+  detail?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  text: string;
+  time: string;
+  mode?: string;
+  /** agent 這一輪做了哪些事（給學生展開看） */
+  trace?: AgentTraceItem[];
+  /** agent 這一輪實際完成的動作摘要（下一輪給 agent 當記憶） */
+  actions?: string[];
+  error?: boolean;
+  /** 這一則是評分結果：在對話裡顯示成卡片（同一份也寫進評分紀錄） */
+  assessment?: AssessmentRecord;
+}
+
+export interface AttemptMeta {
+  id: string;
+  name: string;
+  createdAt: string;
+  /** 刪除標記：保留在清單裡（同步時避免被別台裝置的舊資料復活），畫面上不顯示 */
+  deleted?: boolean;
+  deletedAt?: string;
+}
+
+export interface AttemptIndex {
+  attempts: AttemptMeta[];
+  /** 上次開啟的那一刷 */
+  lastId?: string;
+}
+
+export interface Attempt {
+  id: string;
+  markdown: string;
+  /** 圖檔：白板裡的路徑（figures/xxx.svg）→ SVG 文字 */
+  figures: Record<string, string>;
+  checkpoints: Checkpoint[];
+  chat: ChatMessage[];
+  updatedAt: string;
+  /** 儲存版本號（同步時判斷衝突用） */
+  rev: number;
+}
