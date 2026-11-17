@@ -2,13 +2,14 @@
  * 中間：筆記白板。Markdown 原始碼 + 即時預覽，工具列開啟各種輸入視窗。
  * 每個視窗按「完成並存檔」= 一個 diff 點；手打停 3 秒、貼上、語音、agent 修改也各是一個 diff 點。
  */
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { BoardController, type BoardChange } from "../editor/board";
 import type { BlockKind } from "../editor/livePreview";
 import type { Checkpoint } from "../lib/history";
 import { hydrate, renderMarkdown } from "../lib/markdown";
 import { parseChemTex } from "../lib/chemEquation";
-import { figureMarkdown, newFigurePath } from "../figure/svgFile";
+import { figureMarkdown, newFigurePath, readFigureMeta } from "../figure/svgFile";
+import type { CompoundHit } from "../chem/pubchem";
 import FigureEditor, { type FigureAi } from "../figure/FigureEditor";
 import MathDialog, { type MathResult } from "./MathDialog";
 import MermaidDialog from "./MermaidDialog";
@@ -16,13 +17,17 @@ import TableDialog from "./TableDialog";
 import SmilesDialog from "./SmilesDialog";
 import Modal from "./Modal";
 
+/** 化學編輯視窗（含 RDKit、Ketcher）很大，用到時才載入 */
+const ChemEditor = lazy(() => import("../chem/ChemEditor"));
+
 type Range = { from: number; to: number };
 type DialogState =
   | { type: "math" | "chem"; range?: Range; initial?: { tex: string; display: boolean } }
   | { type: "mermaid"; range?: Range; initial?: string }
   | { type: "table"; range?: Range; initial?: string }
   | { type: "smiles"; range?: Range; initial?: string }
-  | { type: "figure"; range?: Range; initialSvg?: string; caption?: string };
+  | { type: "figure"; range?: Range; initialSvg?: string; caption?: string }
+  | { type: "chemfig"; range?: Range; initialSvg?: string; caption?: string };
 
 export interface WhiteboardProps {
   workspaceKey: string;
@@ -34,6 +39,8 @@ export interface WhiteboardProps {
   addFigure(path: string, svg: string): void;
   figureAi: FigureAi | null;
   subjectHint: string;
+  /** 化合物名稱查詢（PubChem）；設定中關閉時不提供 */
+  chemLookup?: (name: string) => Promise<CompoundHit>;
   onChange(c: BoardChange): void;
   onReady(b: BoardController | null): void;
 }
@@ -106,7 +113,12 @@ export default function Whiteboard(p: WhiteboardProps) {
   function openEditor(kind: BlockKind, from: number, to: number, content: string, extra?: string) {
     if (propsRef.current.locked) return; // AI 正在使用白板
     const range = { from, to };
-    if (kind === "figure") setDialog({ type: "figure", range, initialSvg: propsRef.current.getFigure(extra ?? ""), caption: content });
+    if (kind === "figure") {
+      const svg = propsRef.current.getFigure(extra ?? "");
+      // 化學圖用化學編輯視窗開啟，其他圖用圖案視窗
+      const type = svg && readFigureMeta(svg)?.origin === "chem" ? "chemfig" : "figure";
+      setDialog({ type, range, initialSvg: svg, caption: content });
+    }
     else if (kind === "math" || kind === "inline-math") {
       const isChem = parseChemTex(content) !== null;
       setDialog({ type: isChem ? "chem" : "math", range, initial: { tex: content.trim(), display: kind === "math" } });
@@ -239,6 +251,7 @@ export default function Whiteboard(p: WhiteboardProps) {
           {tb("∑ 數學式", "數學式（MathLive 數學鍵盤）", () => setDialog({ type: "math" }))}
           {tb("⚗ 化學式", "化學方程式（\\ce）", () => setDialog({ type: "chem" }))}
           {tb("⬡ 結構式", "有機分子結構式（SMILES）", () => setDialog({ type: "smiles" }))}
+          {tb("⚗ 化學圖", "反應式、反應機構（電子箭頭）、Newman／椅式／Fischer／Haworth 投影式", () => setDialog({ type: "chemfig" }))}
         </div>
         <div className="tb-group">
           {tb("✎ 圖案", "圖案編輯視窗：手繪、幾何形狀、坐標軸、圖片、AI 產圖", () => setDialog({ type: "figure" }))}
@@ -286,6 +299,25 @@ export default function Whiteboard(p: WhiteboardProps) {
             />
           </div>
         </div>
+      )}
+      {dialog?.type === "chemfig" && (
+        <Suspense
+          fallback={
+            <div className="modal-backdrop">
+              <div className="modal">
+                <div className="modal-body muted">化學編輯視窗載入中…</div>
+              </div>
+            </div>
+          }
+        >
+          <ChemEditor
+            initialSvg={dialog.initialSvg}
+            initialCaption={dialog.caption}
+            lookup={p.chemLookup}
+            onCancel={() => setDialog(null)}
+            onSave={(svg, caption) => saveFigure(svg, caption, dialog.range)}
+          />
+        </Suspense>
       )}
       {voiceHelp && (
         <Modal title="🎤 語音輸入" onClose={() => setVoiceHelp(false)}>

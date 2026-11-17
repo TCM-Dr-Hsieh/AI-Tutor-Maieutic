@@ -20,7 +20,7 @@ const focusField = StateField.define<boolean>({
 const focusTracker = EditorView.focusChangeEffect.of((_state, focusing) => focusEffect.of(focusing));
 import { FIGURE_LINE_RE } from "../figure/svgFile";
 
-export type BlockKind = "figure" | "mermaid" | "smiles" | "math" | "table" | "inline-math";
+export type BlockKind = "figure" | "mermaid" | "smiles" | "reaction" | "math" | "table" | "inline-math";
 
 export interface PreviewHandlers {
   resolveAsset(path: string): string | undefined;
@@ -46,6 +46,7 @@ const EDIT_LABEL: Record<BlockKind, string> = {
   figure: "✎ 編輯圖",
   mermaid: "✎ 編輯工具圖",
   smiles: "✎ 編輯結構式",
+  reaction: "",
   math: "✎ 編輯公式",
   table: "✎ 編輯表格",
   "inline-math": "",
@@ -84,7 +85,7 @@ class BlockWidget extends WidgetType {
     } else if (b.kind === "table") {
       body.innerHTML = renderMarkdown(b.content, handlers?.resolveAsset);
     } else {
-      const fence = b.kind === "mermaid" ? "mermaid" : "smiles";
+      const fence = b.kind;
       body.innerHTML = renderMarkdown("```" + fence + "\n" + b.content + "\n```", handlers?.resolveAsset);
       void hydrate(body);
     }
@@ -179,7 +180,7 @@ export function scanBlocks(state: EditorState): Block[] {
       let j = i + 1;
       while (j <= doc.lines && !doc.line(j).text.trim().startsWith(marker)) j++;
       if (j > doc.lines) break; // 沒有結尾：不預覽
-      if (lang === "mermaid" || lang === "smiles") {
+      if (lang === "mermaid" || lang === "smiles" || lang === "reaction") {
         const content = j > i + 1 ? doc.sliceString(doc.line(i + 1).from, doc.line(j - 1).to) : "";
         blocks.push({ kind: lang, from: line.from, to: doc.line(j).to, content });
       }

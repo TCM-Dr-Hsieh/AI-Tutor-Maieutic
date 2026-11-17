@@ -119,6 +119,9 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   if (lang === "smiles") {
     return `<div class="smiles-block" data-smiles="${escapeHtml(token.content.trim())}"><div class="placeholder">結構式載入中…</div></div>\n`;
   }
+  if (lang === "reaction") {
+    return `<div class="reaction-block" data-code="${escapeHtml(token.content)}"><div class="placeholder">反應式載入中…</div></div>\n`;
+  }
   return defaultFence(tokens, idx, options, env, self);
 };
 
@@ -229,7 +232,34 @@ export async function hydrate(root: HTMLElement): Promise<void> {
         }),
     );
   });
+  root.querySelectorAll<HTMLElement>(".reaction-block:not([data-done])").forEach((el) => {
+    el.dataset.done = "1";
+    jobs.push(
+      renderReactionBlock(el.dataset.code ?? "")
+        .then((html) => {
+          el.innerHTML = html;
+        })
+        .catch((e: unknown) => {
+          el.innerHTML = `<pre class="render-error">反應式畫不出來：${escapeHtml(String((e as Error).message ?? e)).slice(0, 300)}</pre>`;
+        }),
+    );
+  });
   await Promise.all(jobs);
+}
+
+/** ```reaction 區塊 → 反應式 SVG；語法錯誤與畫不出來的 SMILES 列在下方。化學模組只在第一次用到時載入。 */
+export async function renderReactionBlock(code: string): Promise<string> {
+  const [{ parseReaction, reactionToSpec }, { renderChem }] = await Promise.all([import("../chem/reaction"), import("../chem/render")]);
+  const parsed = parseReaction(code);
+  const problems = parsed.errors.map((e) => `第 ${e.line} 行：${e.message}`);
+  let svg = "";
+  if (parsed.rows.length) {
+    const r = await renderChem(reactionToSpec(parsed));
+    svg = r.svg;
+    problems.push(...r.warnings);
+  }
+  const list = problems.length ? `<ul class="render-error reaction-errors">${problems.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ul>` : "";
+  return `<div class="reaction-svg">${svg}</div>${list}`;
 }
 
 function safeDecodeUri(s: string): string {

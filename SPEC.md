@@ -76,7 +76,7 @@ M2 分成五個檢查點，每一個做完都能在瀏覽器裡實際操作：
 | 外殼 | Tauri 2 | Windows（WebView2）、Android（系統 WebView）；之後 macOS／iOS（WKWebView） |
 | 前端 | TypeScript、React 19、Vite | 沿用參考專案 |
 | 白板 | CodeMirror 6 + 自製即時預覽、KaTeX（mhchem）、MathLive、Fabric.js、MathJax 3、Mermaid、SmilesDrawer、markdown-it、mathjs、nerdamer | 沿用參考專案 |
-| 化學 | Ketcher、RDKit.js、3Dmol.js | §9.1；只在使用化學功能時載入 |
+| 化學 | Ketcher、RDKit.js、OpenChemLib、3Dmol.js | §9.1；只在使用化學功能時載入 |
 | 儲存 | 本機檔案（Tauri fs）；瀏覽器開發模式用 OPFS（Origin Private File System），目錄結構相同 | 取代參考專案的 IndexedDB（§15） |
 | AI | OpenAI 相容 Chat Completions（預設 OpenRouter），從使用者裝置直接呼叫 | §16 |
 | 單一執行個體 | `tauri-plugin-single-instance` | 同一台裝置只開一個 App 視窗，不再需要參考專案那套多分頁衝突保護；版本號與刪除標記保留給同步使用 |
@@ -290,7 +290,7 @@ guidance: |
 ```
 
 - `verified: false` 代表 skill 驗證時答案不一致或無法確認；App 會在題目卡上提醒。
-- `answerSmiles`（選填，字串或字串陣列）：答案是化學結構時的 SMILES，評分時由 RDKit 判斷學生的結構是否為同一分子（§9.1.6）。這是格式 v1 的向後相容擴充，在 M2 檢查點 4 加進格式規格與檢查腳本。
+- `answerSmiles`（選填，字串或字串陣列）：答案是化學結構時的 SMILES，評分時由 RDKit 判斷學生的結構是否為同一分子（§9.1.6、`docs/chem.md` §3）。這是格式 v1 的向後相容擴充（M2 檢查點 4）。
 - 題目的 `guidance` 會和專案的 `guidance.md` 一起放進 agent 的 prompt；App 在題目卡上提供「教學方針」欄位（預設收合），可以修改。
 
 ### 5.7 檢查規則（`validate_pack.py`）
@@ -492,11 +492,14 @@ guidance: |
 
 | 用途 | 套件 | 授權 |
 |---|---|---|
-| 學生畫結構、反應 | Ketcher（ketcher-react ＋ ketcher-standalone） | Apache-2.0 |
+| 學生畫結構 | Ketcher（ketcher-react ＋ ketcher-standalone） | Apache-2.0 |
 | 化學引擎：驗證、比對、性質、2D 座標、畫圖 | RDKit.js（MinimalLib） | BSD-3 |
+| 3D 構形（離線，任何分子） | OpenChemLib（ConformerGenerator） | BSD-3 |
 | 3D 分子模型 | 3Dmol.js | BSD-3 |
 
-這三個套件都很大，只在使用化學功能時才載入。觸控畫結構不是必要條件（Ketcher 以滑鼠操作為主，平板上可用即可）。
+這些套件都很大（Ketcher 約使安裝檔增加 15～20 MB），只在使用化學功能時才載入。觸控畫結構不是必要條件（Ketcher 以滑鼠操作為主，平板上可用即可）。RDKit.js 的 MinimalLib 不能產生 3D 構形（2026-11 確認），所以 3D 由 OpenChemLib 產生。
+
+格式（```` ```reaction ```` 語法、化學圖 JSON、`answerSmiles`）的唯一依據是 [`docs/chem.md`](docs/chem.md)（檢查點 4 定案）。
 
 #### 9.1.1 化學方程式（M2 檢查點 3）
 
@@ -510,7 +513,7 @@ guidance: |
 
 #### 9.1.2 有機反應式：文字區塊
 
-白板與講義新增 ```` ```reaction ```` 區塊：用 SMILES（或引號括起的名稱、文字）寫反應物與產物，箭頭上下寫試劑與條件，自動畫成反應式；多步合成一行一步。文字可以比較差異，agent 可以直接讀寫，也能用 RDKit 檢查。示例（語法在檢查點 4 定案，並寫進 `docs/chem.md` 與學習包格式）：
+白板與講義新增 ```` ```reaction ```` 區塊：用 SMILES（或引號括起的文字）寫反應物與產物，箭頭上下寫試劑與條件，自動畫成反應式；多步合成一行一步。文字可以比較差異，agent 可以直接讀寫，也能用 RDKit 檢查。名稱不會在畫圖時自動轉成結構（離線也畫得出來、結果固定），要轉換時用名稱查詢。完整語法見 `docs/chem.md` §1：
 
 ````
 ```reaction
@@ -521,31 +524,34 @@ C1=CCCCC1 --[Br2][CCl4]--> BrC1CCCCC1Br
 
 #### 9.1.3 機構圖：化學編輯視窗（學生）
 
-- 圖案選單新增「⚗ 化學結構／反應／機構」，開啟化學編輯視窗：Ketcher 畫結構、反應箭頭、加號、試劑文字，加上我們自製的**機構層**工具列。
+- 白板工具列新增「⚗ 化學圖」，開啟化學編輯視窗，分成兩個模式：
+  - **結構**：一張圖由多個項目依序排列（分子、加號、反應箭頭與條件、文字、投影式、換列）；分子用 Ketcher 畫（也可以輸入 SMILES 或名稱查詢）。
+  - **機構**：用 RDKit 把整張圖畫在我們自己的畫布上，點原子、鍵加上電子箭頭與標記。學生畫的機構圖與 agent 的 `draw_chem` 用同一套畫法，看起來一樣。
+  - 不直接疊在 Ketcher 的畫布上（要依賴 Ketcher 的內部程式，改版容易壞）。
 - **機構層**元素：
   - **電子箭頭**：成對電子（雙鉤）、單電子（魚鉤）；起點是原子（孤對電子）或鍵；終點是原子、鍵，或兩個原子之間（形成新鍵）。
   - 孤對電子、形式電荷 ⊕⊖、部分電荷 δ＋δ－、自由基、中間體方括號、過渡態 ‡、化合物編號、顏色（電子箭頭預設紅色）。
-- **箭頭附著在原子、鍵上**：以 Ketcher 的原子、鍵 id 參照；移動結構時箭頭跟著重算；參照的原子被刪除時箭頭標成失效並提示。因為附著，agent 讀得懂每個箭頭的意思（例如「從 O 的孤對電子指向羰基 C」），可以據此批改。
+- **箭頭附著在原子、鍵上**：以原子編號參照（`docs/chem.md` §2.2）；回到 Ketcher 修改結構後，依原子位置與元素重新對應編號，箭頭跟著走；參照的原子被刪除時箭頭標成失效並提示。因為附著，agent 讀得懂每個箭頭的意思（例如「從 O 的孤對電子指向羰基 C」），可以據此批改。
 - 多步驟機構可排成多列、轉折（如課本常見的排版）。
-- 存成圖檔（`figures/*.svg`，`origin: "chem"`），metadata 內嵌 Ketcher 的 KET 資料與機構層資料，可以重新開啟編輯（沿用圖檔格式）。
+- 存成圖檔（`figures/*.svg`，`origin: "chem"`），metadata 內嵌化學圖 JSON（分子存 molfile，保留學生畫的座標），可以重新開啟編輯（沿用圖檔格式）。
 
 #### 9.1.4 機構圖：agent 的描述格式
 
-- 工具 `draw_chem`：agent 用 JSON 描述步驟、物種（SMILES，以原子對應編號標記要參照的原子）、電子箭頭（起點、終點以原子編號或鍵表示）、試劑與條件、化合物編號、排版（單列、多列轉折）。
+- 工具 `draw_chem`：agent 用化學圖 JSON（`docs/chem.md` §2）描述步驟、物種（SMILES，以原子對應編號標記要參照的原子）、電子箭頭（起點、終點以原子編號或鍵表示）、試劑與條件、化合物編號、排版（單列、多列轉折）。
 - RDKit.js 算出 2D 座標並畫成 SVG，回傳渲染圖給 agent 檢查（與 `draw_figure` 相同的流程）。產生的圖可以在化學編輯視窗裡繼續修改。
 - ai-tutor-skill 端用 RDKit（Python）把反應式與機構畫成 SVG，給講義與投影片使用（投影片無法渲染 ```` ```reaction ```` 區塊）。
 
 #### 9.1.5 立體化學與 3D
 
 - 楔形鍵、虛線鍵（Ketcher 內建）；R/S、E/Z 標示由 RDKit 計算。
-- Newman 投影式、椅式構形、Fischer 投影式、Haworth 投影式：提供範本（化學編輯視窗）與描述格式的專用元素（agent）。
-- 3D 分子模型：3Dmol.js 檢視器，可旋轉、切換球棍／空間填充；3D 構形由 RDKit 產生（實作時確認 MinimalLib 是否支援；不支援時改由 PubChem 取得已知化合物的 3D 結構）。
+- Newman 投影式、椅式構形、Fischer 投影式、Haworth 投影式：**參數式範本**，填寫取代基的位置（`docs/chem.md` §2.5）；化學編輯視窗用表單填，agent 用同一個格式。第一版不從 SMILES 自動推導。
+- 3D 分子模型：3Dmol.js 檢視器，可旋轉、切換球棍／空間填充；3D 構形由 OpenChemLib 離線產生（任何分子都可以，包括學生畫的與中間體）。
 
 #### 9.1.6 化學引擎與結構答案
 
 - RDKit.js 用途：驗證 SMILES、正規化後比對是否為同一分子（含立體化學）、分子式、分子量、不飽和度、立體中心。
-- **名稱查詢**：用化合物名稱查結構（PubChem PUG REST，需要連網，只送出化合物名稱）。
-- **結構答案**：`answer.md` 可加 `answerSmiles`（字串或字串陣列），評分時由程式判斷學生畫的結構是否為同一分子，不靠 AI 目測（學習包格式的擴充見 §5.6）。
+- **名稱查詢**：用化合物名稱查結構（PubChem PUG REST，需要連網，只送出化合物名稱）。PubChem 只接受英文名稱：agent 會先翻成英文；學生查詢時介面提示輸入英文名稱。預設開啟，設定中可以關閉，隱私權政策中註明。
+- **結構答案**：`answer.md` 可加 `answerSmiles`（字串或字串陣列；陣列表示每一個都要畫出來），評分時由程式判斷學生最後畫的結構是否為同一分子，不靠 AI 目測：全部相同 →「答案」至少 2 分；有不同 → 最多 1 分。參考答案有標立體化學才比對立體（`docs/chem.md` §3）。
 - 光譜（IR、¹H NMR、MS）：只用現有的繪圖 DSL 畫示意圖，不做光譜預測。
 
 ---

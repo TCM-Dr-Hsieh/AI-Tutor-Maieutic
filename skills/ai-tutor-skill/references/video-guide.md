@@ -20,7 +20,7 @@
 - 第 1 頁：標題＋這支影片的學習目標。
 - 中間：一頁一個重點。投影片上只放關鍵字、短條列（最多 5 點）、一張圖或一個公式。
 - 最後一頁：重點整理，並提示「看完影片後，試著在教學筆記用自己的話講一次」。
-- 圖片引用 lecture 的 `images/`：`![](../images/fig1.svg)`。不要用 Mermaid（Marp 不支援），需要流程圖就畫成 SVG。
+- 圖片引用 lecture 的 `images/`：`![](../images/fig1.svg)`。不要用 Mermaid（Marp 不支援），需要流程圖就畫成 SVG。投影片也不能顯示 ```` ```reaction ```` 區塊：反應式與機構圖用 `render_chem.py` 畫成 SVG 再放上去。
 - 數學式可以用 `$...$`（front matter 設 `math: katex`）。
 
 ### 1.2 旁白

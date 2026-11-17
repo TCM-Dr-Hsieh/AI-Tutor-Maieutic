@@ -5,12 +5,14 @@
  * - origin = "dsl"：agent 用繪圖 DSL 畫的，metadata 存 spec，agent 之後可讀回來修改。
  * - origin = "editor"：圖案視窗（Fabric.js）畫的，metadata 存 Fabric 場景 JSON。
  * - origin = "ai-image"：AI 產圖，metadata 存產圖 prompt。
+ * - origin = "chem"：化學圖（反應式、機構、投影式），metadata 存化學圖 JSON（docs/chem.md §2），可以重新開啟編輯。
  *
  * Fabric 場景裡的圖片（data URL）在 SVG 本體已經有一份，metadata 只存指紋，讀回時再從 SVG 本體找回來，避免檔案變兩倍大。
  */
 import type { FigureSpec } from "./dsl";
+import type { ChemSpec } from "../chem/spec";
 
-export type FigureOrigin = "dsl" | "editor" | "ai-image";
+export type FigureOrigin = "dsl" | "editor" | "ai-image" | "chem";
 
 export interface FigureMeta {
   format: "wb-figure";
@@ -18,6 +20,8 @@ export interface FigureMeta {
   origin: FigureOrigin;
   caption?: string;
   spec?: FigureSpec;
+  /** origin = "chem"：化學圖 JSON */
+  chem?: ChemSpec;
   fabric?: unknown;
   prompt?: string;
   /** ai-image：底圖的原始尺寸與疊加的標籤（座標為 0~1，原點左上） */

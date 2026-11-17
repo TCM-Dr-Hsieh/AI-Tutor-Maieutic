@@ -9,6 +9,7 @@ import { chatCompletion, ensureActive, type LlmConfig } from "../agent/openroute
 import { NON_STUDENT_SOURCES, type Checkpoint, type EditSource, type LineBlame } from "../lib/history";
 import type { AssessmentItem } from "./analytics";
 import type { ChatMessage, SessionKind } from "./types";
+import type { StructureCheck } from "../chem/answer";
 
 export const RUBRIC = { notes: "notes-v1", problem: "problem-v1" } as const;
 
@@ -142,6 +143,15 @@ export interface AssessInput {
   blame: LineBlame[];
   chat: ChatMessage[];
   checkpoints: Checkpoint[];
+  /** 有結構答案（answerSmiles）的題目：程式比對的結果 */
+  structure?: StructureCheck;
+}
+
+/** 結構比對的說明（給評分員與評分卡片）。 */
+export function structureNote(s: StructureCheck): string {
+  if (s.matched === null) return "白板上沒有找到學生畫的結構，不做結構比對";
+  if (s.matched) return `結構比對（程式）：學生畫的結構與參考答案是同一分子 ✓`;
+  return `結構比對（程式）：缺少或不同 ✗（參考答案 ${s.missing.join("、")}）`;
 }
 
 export interface AssessOutput {
@@ -195,7 +205,11 @@ ${p.question.trim()}
 
 【參考答案與詳解】
 ${p.answer.trim() || "（沒有提供）"}
-${reveal !== null ? `\n【看詳解那一刻的白板】\n${reveal.trim() || "（空白）"}\n` : ""}`;
+${reveal !== null ? `\n【看詳解那一刻的白板】\n${reveal.trim() || "（空白）"}\n` : ""}${
+    input.structure
+      ? `\n【結構答案的程式比對】${structureNote(input.structure)}（這是 RDKit 的比對結果，請以此判斷結構是否正確，不要自己目測）\n`
+      : ""
+  }`;
 }
 
 function notesPrompt(input: AssessInput): string {
@@ -256,6 +270,12 @@ export function parseAssessorReply(input: AssessInput, stats: SessionStats, raw:
     const expression = scored(o.expression, 1, "表達");
     if (revealed && typeof o.answeredBeforeReveal !== "boolean") throw new Error("評分員沒有判斷看詳解前是否已寫出答案");
     const ind = independenceScore(stats, revealed && o.answeredBeforeReveal === false);
+    // 結構答案：程式比對相同 → 至少 2；不同 → 最多 1（docs/chem.md §3）
+    const st = input.structure;
+    if (st && st.matched !== null) {
+      answer.score = st.matched ? Math.max(2, answer.score) : Math.min(1, answer.score);
+      answer.note = `${structureNote(st)}。${answer.note}`;
+    }
     const breakdown: AssessmentItem[] = [
       item("answer", "答案", answer, 3),
       item("reasoning", "推理過程", reasoning, 3),

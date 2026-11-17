@@ -11,7 +11,7 @@
 | 里程碑 | 內容 | 狀態 |
 |---|---|---|
 | M1 學習包 | 學習包格式 v1、檢查腳本、ai-tutor-skill | 完成（已用一份 12 頁掃描 PDF 試跑通過） |
-| M2 桌面版核心 | Tauri（Windows）、專案樹、講義與影片、筆記與題目 session、評分、化學模組、匯出 | 進行中：檢查點 1（基礎與匯入）、2（瀏覽與影片）、3（兩種 session、評分、化學方程式）完成 |
+| M2 桌面版核心 | Tauri（Windows）、專案樹、講義與影片、筆記與題目 session、評分、化學模組、匯出 | 進行中：檢查點 1（基礎與匯入）、2（瀏覽與影片）、3（兩種 session、評分、化學方程式）、4（有機反應與機構）完成 |
 | M3 進階功能 | 圖片功能、紅筆、口試官、學習總導師 | 尚未開始 |
 | M4 跨裝置與上架 | Android 平板、Google Drive 同步、商店上架 | 尚未開始 |
 
@@ -19,9 +19,11 @@
 
 ```
 SPEC.md                    產品與技術規格
+docs/chem.md               化學格式：```reaction 語法、化學圖 JSON、answerSmiles（MIT）
 src/
   app/                     App 版面、專案樹、講義與影片、session 畫面（白板＋AI 家教）、評分卡片
   session/                 每一刷的儲存、學習包內容讀取、評分（程式計算＋LLM 評分員）與評分紀錄
+  chem/                    化學：RDKit 引擎、反應式與機構圖的畫法、化學編輯視窗（Ketcher）、3D 模型、PubChem 名稱查詢、結構答案
   agent/                   AI 家教：ReAct 迴圈、工具、system prompt 模組（教學筆記／經典題目）
   editor/ figure/          白板編輯器（逐行來源、diff 點）與圖案
   pack/                    學習包格式：型別、Markdown 解析、檢查器、匯入來源

@@ -96,6 +96,7 @@
    - 流程圖、心智圖、樹狀圖：優先用 lecture 內的 ```` ```mermaid ```` 區塊（App 會渲染）。投影片不能用 Mermaid，需要時改畫 SVG。
    - 比較表：直接用 Markdown 表格。
    - 示意圖、圖表、幾何圖：手寫 SVG（設定 `viewBox`；中文字型用 `font-family="Noto Sans TC, Microsoft JhengHei, PingFang TC, sans-serif"`；線條與文字都要在白底上清楚可讀），或用 matplotlib 輸出 SVG／PNG。
+   - 化學（`chem-format.md`）：反應式寫在講義的 ```` ```reaction ```` 區塊；**機構圖**（電子箭頭、孤對電子、δ±、中間體）與**投影式**（Newman、椅式、Fischer、Haworth）寫成化學圖 JSON 存在 `work/chem/`，用 `scripts/render_chem.py` 畫成 `images/*.svg`。原子對應編號要寫出氫數（`[CH3:1]`），畫完打開 SVG 檢查每個箭頭的起點與終點。不要用產圖模型畫化學結構。
 3. **AI 產圖**（`scripts/gen_image.py`，需要使用者同意並提供 OpenRouter 金鑰）：只用在照片感或插畫類的圖（器官、細胞、實驗器材、場景）。產圖 prompt 用英文，要求乾淨的教科書插圖風格、白底、**圖中不要有任何文字**；需要標註時，另外做一個 SVG 把產圖嵌進去，再疊上文字標籤與指引線。
 
 - 檔名用 ASCII（例如 `images/pathogenesis.svg`）。

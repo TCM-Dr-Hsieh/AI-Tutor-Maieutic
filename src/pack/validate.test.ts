@@ -1,7 +1,7 @@
 /** TypeScript 版學習包檢查器：與 tests/skill/test_validate.py 相同的案例。 */
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { filesFromZip } from "./sources";
 import { answer, lecture, makePack, question, setText } from "./testing";
@@ -195,5 +195,47 @@ describe.skipIf(!existsSync(ZIP) || !existsSync(PY))("與 Python 版一致", () 
     expect(ts.errors.map(key)).toEqual(py.errors.map(key));
     expect(ts.warnings.map(key)).toEqual(py.warnings.map(key));
     for (const k of ["chapters", "sections", "lectures", "problems", "verified", "videos", "slides"] as const) expect(ts.stats[k]).toBe(py.stats[k]);
+  });
+});
+
+/** 化學格式（docs/chem.md）：```reaction 語法與 answerSmiles。 */
+function chemPack(): PackFiles {
+  const f = makePack(4, false);
+  const body = `${"## 反應\n\n說明反應的內容。".repeat(1)}\n\n\`\`\`reaction\nOC1CCCCC1 --[H2SO4][Δ]--> C1=CCCCC1 + O\nCCO CCC\n--> CC\n\`\`\`\n`;
+  setText(f, "ch01/s01/lecture.md", lecture("1-1 第一節", undefined, `${body}\n${"課程內容。".repeat(60)}\n`));
+  setText(f, "ch01/s01/problems/p01/answer.md", answer({ answerSmiles: "C1=CCCCC1" }));
+  setText(f, "ch01/s01/problems/p02/answer.md", answer({ answerSmiles: ["CCO", ""] }));
+  setText(f, "ch01/s01/problems/p03/answer.md", answer({ answerSmiles: "環己烯" }));
+  return f;
+}
+
+describe("化學格式的檢查", () => {
+  it("reaction 語法錯誤是警告；answerSmiles 格式錯誤是錯誤", () => {
+    const r = validatePack(chemPack());
+    const msgs = [...r.errors, ...r.warnings].map((i) => `${i.path}：${i.message}`).filter((m) => /reaction|answerSmiles/.test(m));
+    expect(msgs).toEqual([
+      "ch01/s01/problems/p02/answer.md：answerSmiles 必須是非空字串或字串陣列（SMILES）",
+      "ch01/s01/problems/p03/answer.md：answerSmiles「環己烯」不是 SMILES 的寫法",
+      "ch01/s01/lecture.md：第 8 行（reaction 區塊）：兩個物種之間要有「 + 」或箭頭",
+    ]);
+  });
+});
+
+describe.skipIf(!existsSync(PY))("化學格式：與 Python 版一致", () => {
+  it("同一份學習包", () => {
+    const dir = resolve(ROOT, "playground/parity-chem");
+    rmSync(dir, { recursive: true, force: true });
+    const files = chemPack();
+    for (const [p, data] of files) {
+      mkdirSync(dirname(resolve(dir, p)), { recursive: true });
+      writeFileSync(resolve(dir, p), data);
+    }
+    const ts = validatePack(files);
+    // 有錯誤時 Python 版的結束碼是 1，照樣讀輸出
+    const out = spawnSync(PY, [resolve(ROOT, "skills/ai-tutor-skill/scripts/validate_pack.py"), dir, "--json"], { env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
+    const py = JSON.parse(out.stdout.toString("utf-8"));
+    const key = (i: { path: string; message: string }) => `${i.path}：${i.message}`;
+    expect(ts.errors.map(key)).toEqual(py.errors.map(key));
+    expect(ts.warnings.map(key)).toEqual(py.warnings.map(key));
   });
 });

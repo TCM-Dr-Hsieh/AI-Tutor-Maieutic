@@ -60,6 +60,19 @@ guidance: |
 - 「解題步驟」是給 App 的「幫我寫一步」模式用的：每一步是一個推論，不要一步跳到答案。
 - `guidance` 寫這一題特別的教學提醒（例如「學生常把 A 和 B 混淆，先問他兩者的差別」）；沒有就省略。
 
+### 4.1 結構答案（化學）
+
+答案是一個或幾個化學結構時（例如「寫出主要產物」「畫出 (R)-2-丁醇」），在 `answer.md` 加 `answerSmiles`：
+
+```yaml
+answer: "環己烯"
+answerSmiles: "C1=CCCCC1"
+```
+
+- 有立體化學要求時，SMILES 要標出（`C[C@@H](O)CC`）；沒有標就不比對立體。
+- 兩個以上的產物都要畫出來時用陣列：`answerSmiles: ["CCCBr", "CC(Br)C"]`。
+- 用 `check_chem.py` 確認 SMILES 正確；驗證時讓獨立作答的 subagent 也寫出 SMILES，用 RDKit 比對是否同一分子。
+
 ## 5. 驗證（必做）
 
 每一題寫完都要驗證，結果記在 `answer.md` 的 `verified` 與 `verifyNote`，並彙整到 `work/verification.json`。

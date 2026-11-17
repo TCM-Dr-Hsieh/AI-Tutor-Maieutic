@@ -26,6 +26,8 @@ export interface ProblemMaterial {
   answer: string;
   /** answer.md 的 guidance（學習包作者給 AI 家教的教學方針） */
   guidance: string;
+  /** answer.md 的 answerSmiles（結構答案；陣列表示每一個都要畫出來） */
+  answerSmiles: string[];
   /** 題目附圖：相對於學習包根目錄的路徑 */
   images: Array<{ label: string; path: string }>;
 }
@@ -60,6 +62,7 @@ export async function loadSessionMaterial(store: FileStore, projectId: string, s
   const qf = q.front ?? {};
   const af = a.front ?? {};
   const final = Array.isArray(af.answer) ? af.answer.map(String).join("；") : af.answer !== undefined ? String(af.answer) : "";
+  const answerSmiles = (Array.isArray(af.answerSmiles) ? af.answerSmiles : af.answerSmiles !== undefined ? [af.answerSmiles] : []).map(String).filter((x) => x.trim());
   const images: ProblemMaterial["images"] = [];
   for (const [, target] of findImages(q.body)) {
     if (isExternal(target)) continue;
@@ -76,8 +79,9 @@ export async function loadSessionMaterial(store: FileStore, projectId: string, s
       difficulty: typeof qf.difficulty === "number" ? qf.difficulty : null,
       verified: af.verified === true,
       question: q.body,
-      answer: `${final ? `【最終答案】${final}\n\n` : ""}${a.body.trim()}`,
+      answer: `${final ? `【最終答案】${final}\n\n` : ""}${answerSmiles.length ? `【結構答案（SMILES，${answerSmiles.length > 1 ? "每一個都要畫出來" : "評分時以程式比對"}）】${answerSmiles.join("、")}\n\n` : ""}${a.body.trim()}`,
       guidance: str(af.guidance).trim(),
+      answerSmiles,
       images,
     },
   };

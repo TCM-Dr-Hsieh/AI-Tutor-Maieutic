@@ -15,6 +15,8 @@ export interface Settings {
   aiConsent: boolean;
   /** 同意時的 API 網址；換了網址就要重新同意 */
   consentBaseUrl?: string;
+  /** 允許用化合物名稱查 PubChem（只送出名稱） */
+  pubchem: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -25,6 +27,7 @@ export const DEFAULT_SETTINGS: Settings = {
   protocol: "auto",
   maxSteps: 10,
   aiConsent: false,
+  pubchem: true,
 };
 
 const KEY = "wb.settings.v1";

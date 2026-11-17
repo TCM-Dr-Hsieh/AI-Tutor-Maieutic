@@ -7,5 +7,8 @@ yt-dlp>=2025.1.1
 edge-tts>=7.0
 sympy>=1.12
 
+# 化學內容（反應式、機構圖、結構答案）：render_chem.py、check_chem.py
+rdkit>=2025.3
+
 # 選配：本機 Whisper 轉錄
 #   pip install faster-whisper

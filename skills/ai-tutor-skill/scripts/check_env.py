@@ -22,6 +22,7 @@ PACKAGES = {
     "yt_dlp": "yt-dlp",
     "edge_tts": "edge-tts",
     "sympy": "sympy",
+    "rdkit": "rdkit",
     "faster_whisper": "faster-whisper（選配）",
 }
 
@@ -75,6 +76,7 @@ def main() -> None:
         ("合成 mp4", bool(tools["ffmpeg"] and tools["npx"] and browser)),
         ("OpenRouter 產圖／語音", key),
         ("數值驗算（sympy）", have["sympy"]),
+        ("化學反應式、機構圖、結構答案（RDKit）", have["rdkit"]),
     ]
     print("\n可用的功能")
     for name, avail in features:

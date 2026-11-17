@@ -8,6 +8,7 @@
  *   5. session：教學筆記（費曼學習法）或經典題目，各模式的做法
  *   6. 白板：寫作格式、行式更新規則、畫圖、工具使用
  */
+import { CHEM_PROMPT } from "../chem/guide";
 import type { SessionKind } from "../session/types";
 
 export interface PromptPack {
@@ -41,6 +42,8 @@ export interface SessionPromptInput {
   problem?: PromptProblem;
   /** 使用者自己加的教學方針（overrides.json） */
   userGuidance?: string;
+  /** 提供化學工具時加上化學模組 */
+  chem?: boolean;
 }
 
 const SUBJECT_MODULES: Record<string, string> = {
@@ -153,7 +156,7 @@ const BOARD_MODULE = `
 - 如果工具回傳錯誤，依照錯誤訊息修正後再試一次；連續失敗就在 reply 中老實說明。`;
 
 export function buildSystemPrompt(input: SessionPromptInput): string {
-  return baseModule(input) + guidanceModule(input) + (input.kind === "notes" ? NOTES_MODULE : PROBLEM_MODULE) + BOARD_MODULE;
+  return baseModule(input) + guidanceModule(input) + (input.kind === "notes" ? NOTES_MODULE : PROBLEM_MODULE) + BOARD_MODULE + (input.chem ? CHEM_PROMPT : "");
 }
 
 function objectivesText(objectives: string[]): string {

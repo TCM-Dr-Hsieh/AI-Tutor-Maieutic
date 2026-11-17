@@ -32,6 +32,8 @@ import { ConsentDeclinedError, type AiAccess } from "./ai";
 import ChatPanel, { type QuickAction } from "./ChatPanel";
 import ConfirmDialog from "./ConfirmDialog";
 import { usePackMarkdown } from "./usePackMarkdown";
+import { lookupCompound } from "../chem/pubchem";
+import { checkStructureAnswer, findStudentStructures } from "../chem/answer";
 
 export interface SessionHandle {
   /** 立刻存下目前的內容 */
@@ -214,6 +216,8 @@ export default function SessionView(props: SessionViewProps) {
   const getFigure = useCallback((path: string) => attRef.current?.figures[path], []);
 
   const subjectHint = tOr(`subject.${pack.subjectProfile}`, pack.subjectProfile);
+  /** 自然科學的學習包提供化學工具與化學模組 */
+  const chem = pack.subjectProfile === "science";
 
   const figureAi: FigureAi | null = useMemo(() => {
     if (!ai.hasKey) return null;
@@ -279,6 +283,8 @@ export default function SessionView(props: SessionViewProps) {
         return png;
       },
       getLineSources: () => guard().currentBlame().map((b) => b.source),
+      // 名稱查詢只送出化合物名稱；設定中關閉時不提供這個工具
+      lookupCompound: ai.settings.pubchem !== false ? (name) => lookupCompound(name, { signal: llm.signal }) : undefined,
     };
   };
 
@@ -289,6 +295,7 @@ export default function SessionView(props: SessionViewProps) {
     lecture: { title: m.lecture.title, objectives: m.lecture.objectives, body: session.kind === "notes" ? m.lecture.body : undefined },
     problem: m.problem && { title: m.problem.title, type: m.problem.type, source: m.problem.source, question: m.problem.question, answer: m.problem.answer, guidance: m.problem.guidance },
     userGuidance,
+    chem,
   });
 
   /** 開始一輪：確認金鑰與同意。回傳連線設定與這一輪的 AbortController；不能開始時回傳 null。 */
@@ -344,6 +351,7 @@ export default function SessionView(props: SessionViewProps) {
         userText: text,
         timeline: formatTimelineForAI(board.checkpoints),
         host: makeHost(conn.llm, conn.settings.imageModel),
+        chem,
         onTrace: (item) => setLiveTrace((cur) => [...cur, item]),
       });
       updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions }]);
@@ -371,6 +379,10 @@ export default function SessionView(props: SessionViewProps) {
     const m = material!;
     updateChat((c) => [...c, { id: uid(), role: "user", text: t("assess.request"), mode: "assess", time: new Date().toISOString() }]);
     try {
+      // 結構答案：找出學生最後畫的結構，用 RDKit 比對（不靠 AI 目測）
+      const structure = m.problem?.answerSmiles.length
+        ? await checkStructureAnswer(m.problem.answerSmiles, findStudentStructures(board.getText(), blame, attRef.current!.figures))
+        : undefined;
       const out = await runAssessment(conn.llm, conn.settings.agentModel, {
         kind: session.kind,
         lectureTitle: m.lecture.title,
@@ -380,6 +392,7 @@ export default function SessionView(props: SessionViewProps) {
         blame,
         chat: attRef.current!.chat,
         checkpoints: board.checkpoints,
+        structure,
       });
       const rec: AssessmentRecord = {
         id: uid(),
@@ -492,6 +505,7 @@ export default function SessionView(props: SessionViewProps) {
           addFigure={addFigure}
           figureAi={figureAi}
           subjectHint={subjectHint}
+          chemLookup={ai.settings.pubchem !== false ? (name) => lookupCompound(name) : undefined}
           onChange={onBoardChange}
           onReady={onBoardReady}
         />

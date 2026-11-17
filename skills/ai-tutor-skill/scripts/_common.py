@@ -118,6 +118,26 @@ def code_fence_mask(lines: list[str]) -> tuple[list[bool], bool]:
     return mask, fence is not None
 
 
+def fenced_blocks(lines: list[str]) -> list[tuple[str, int, list[str]]]:
+    """程式碼區塊：(語言, 內容第一行的行號（1 起算）, 內容)。沒有關閉的區塊不列。"""
+    out: list[tuple[str, int, list[str]]] = []
+    open_: tuple[str, str, int, list[str]] | None = None
+    for i, line in enumerate(lines):
+        m = _FENCE_RE.match(line)
+        if open_ is None:
+            if m:
+                lang = (m.group(3).strip().split() or [""])[0].lower()
+                open_ = (m.group(2), lang, i + 2, [])
+            continue
+        fence, lang, first, content = open_
+        if m and m.group(2)[0] == fence[0] and len(m.group(2)) >= len(fence) and not m.group(3).strip():
+            out.append((lang, first, content))
+            open_ = None
+        else:
+            content.append(line)
+    return out
+
+
 _INLINE_CODE_RE = re.compile(r"`+[^`]*`+")
 
 

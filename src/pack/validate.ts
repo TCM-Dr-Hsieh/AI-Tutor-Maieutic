@@ -23,7 +23,9 @@ import {
   iterLectures,
   type LectureRef,
 } from "./types";
-import { codeFenceMask, countDisplayMath, findImages, isExternal, parseSlides, resolveInside, splitFrontMatter, splitLines, textLength } from "./markdown";
+import { codeFenceMask, countDisplayMath, fencedBlocks, findImages, isExternal, parseSlides, resolveInside, splitFrontMatter, splitLines, textLength } from "./markdown";
+import { parseReaction } from "../chem/reaction";
+import { SMILES_CHARS } from "../chem/smiles";
 
 export type PackFiles = Map<string, Uint8Array>;
 
@@ -176,6 +178,11 @@ class Checker {
         this.warn(path, `第 ${i + 1} 行用了 HTML 標籤，App 不會顯示（請改用 Markdown）`);
         break;
       }
+    }
+    // ```reaction 區塊的語法（docs/chem.md §1）；SMILES 畫不畫得出來由 check_chem.py 檢查
+    for (const block of fencedBlocks(lines)) {
+      if (block.lang !== "reaction") continue;
+      for (const e of parseReaction(block.content.join("\n")).errors) this.warn(path, `第 ${block.firstLine + e.line - 1} 行（reaction 區塊）：${e.message}`);
     }
   }
 
@@ -365,6 +372,12 @@ class Checker {
       verified = v === true;
       for (const key of ["verifyNote", "guidance"]) {
         if (key in front && front[key] !== null && !isStr(front[key])) this.warn(apath, `${key} 應該是文字`);
+      }
+      if ("answerSmiles" in front) {
+        const sm = front.answerSmiles;
+        const list = Array.isArray(sm) ? sm : [sm];
+        if (!list.length || !list.every(nonEmpty)) this.error(apath, "answerSmiles 必須是非空字串或字串陣列（SMILES）");
+        else for (const s of list as string[]) if (!SMILES_CHARS.test(s.trim())) this.error(apath, `answerSmiles「${s}」不是 SMILES 的寫法`);
       }
       if (a.body.trim().length < 30) this.warn(apath, "詳解太短");
       this.checkMarkdown(apath, a.body);

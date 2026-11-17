@@ -16,6 +16,7 @@ license: MIT
 - `references/authoring-guide.md`：封面、教學方針、講義、圖片的寫法（必讀）
 - `references/problems-guide.md`：經典題目與驗證（要做題目時讀）
 - `references/video-guide.md`：教學影片（要做影片時讀）
+- `references/chem-format.md`：化學反應式、機構圖、投影式、結構答案的格式（素材有化學內容時讀）
 
 ## 工作資料夾
 
@@ -107,6 +108,7 @@ python <SKILL_DIR>/scripts/extract_sources.py <檔案…> --out work/sources
 
 - 能開 subagent 的話（例如 Claude Code 的 Agent 工具），每章交給一個 subagent 平行處理。給每個 subagent：`SKILL_DIR` 的位置與要讀的 references、`work/options.json`、`work/course-map.md`、`work/source-notes.md`、`pack/guidance.md`、負責的章，以及「只寫自己那一章的資料夾、圖片來源記在 `work/credits-<章>.md`」的要求。全部完成後把各章的 credits 合併進 `pack/credits.md`。
 - 每完成一章就檢查一次：`python <SKILL_DIR>/scripts/validate_pack.py pack`，有錯誤先修正。
+- **化學內容**（有機反應、機構、立體化學）依 `references/chem-format.md`：講義裡的反應式直接寫 ```` ```reaction ```` 區塊（App 會畫出來）；機構圖（電子箭頭）與投影式寫成化學圖 JSON，用 `render_chem.py` 畫成 `images/*.svg` 再插入。寫完跑 `check_chem.py pack` 確認 SMILES 都畫得出來。
 
 ## 步驟 6：經典題目（有要做時）
 
@@ -127,6 +129,7 @@ python <SKILL_DIR>/scripts/extract_sources.py <檔案…> --out work/sources
 
 ```bash
 python <SKILL_DIR>/scripts/validate_pack.py pack
+python <SKILL_DIR>/scripts/check_chem.py pack      # 有化學內容時
 python <SKILL_DIR>/scripts/pack_status.py pack
 python <SKILL_DIR>/scripts/package_pack.py pack --out dist
 ```
@@ -168,6 +171,8 @@ python <SKILL_DIR>/scripts/package_pack.py pack --out dist
 | `scaffold_pack.py` | 依 `pack.json` 建立資料夾 |
 | `validate_pack.py` | 依格式規格檢查學習包（`--json` 輸出機器可讀結果） |
 | `pack_status.py` | 每個節點的完成狀況（講義、學習目標、圖片、影片、題數、驗證） |
+| `render_chem.py` | 化學圖 JSON 或 ```` ```reaction ```` 文字畫成 SVG（機構圖、投影式、投影片用的反應式） |
+| `check_chem.py` | 用 RDKit 檢查學習包裡所有 SMILES（```` ```reaction ````、```` ```smiles ````、`answerSmiles`） |
 | `tts.py` | 投影片旁白轉語音，輸出 `audio/` 與 `timing.json` |
 | `render_video.py` | 選配：投影片＋語音合成 mp4 與字幕 |
 | `split_video.py` | 依切割計畫把長影片切成每節一支 |

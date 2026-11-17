@@ -36,6 +36,7 @@ from _common import (  # noqa: E402
     LectureRef,
     code_fence_mask,
     count_display_math,
+    fenced_blocks,
     find_images,
     find_pack_root,
     is_external,
@@ -47,6 +48,7 @@ from _common import (  # noqa: E402
     split_front_matter,
     text_length,
 )
+from _chem import SMILES_CHARS, parse_reaction  # noqa: E402
 
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_PACK_BYTES = 500 * 1024 * 1024
@@ -264,6 +266,12 @@ def check_markdown(path: Path, text: str, r: Report) -> None:
         if HTML_TAG_RE.search(INLINE_MATH_RE.sub("", line)):
             r.warn(path, f"第 {no} 行用了 HTML 標籤，App 不會顯示（請改用 Markdown）")
             break
+    # ```reaction 區塊的語法（docs/chem.md §1）；SMILES 畫不畫得出來由 check_chem.py 檢查
+    for lang, first, content in fenced_blocks(lines):
+        if lang != "reaction":
+            continue
+        for e in parse_reaction("\n".join(content)).errors:
+            r.warn(path, f"第 {first + e.line - 1} 行（reaction 區塊）：{e.message}")
 
 
 def load_md(path: Path, r: Report, kind: str) -> tuple[dict[str, Any] | None, str] | None:
@@ -400,6 +408,15 @@ def check_problem(pdir: Path, r: Report) -> bool:
         for key in ("verifyNote", "guidance"):
             if key in front and front[key] is not None and not isinstance(front[key], str):
                 r.warn(apath, f"{key} 應該是文字")
+        if "answerSmiles" in front:
+            sm = front["answerSmiles"]
+            items = sm if isinstance(sm, list) else [sm]
+            if not items or not all(_nonempty_str(x) for x in items):
+                r.error(apath, "answerSmiles 必須是非空字串或字串陣列（SMILES）")
+            else:
+                for x in items:
+                    if not SMILES_CHARS.match(x.strip()):
+                        r.error(apath, f"answerSmiles「{x}」不是 SMILES 的寫法")
         if len(body.strip()) < 30:
             r.warn(apath, "詳解太短")
         check_markdown(apath, body, r)

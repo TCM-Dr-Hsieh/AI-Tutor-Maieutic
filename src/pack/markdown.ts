@@ -48,6 +48,24 @@ export function codeFenceMask(lines: string[]): { mask: boolean[]; unclosed: boo
   return { mask, unclosed: fence !== null };
 }
 
+/** 程式碼區塊：語言、內容第一行的行號（1 起算）、內容。沒有關閉的區塊不列。 */
+export function fencedBlocks(lines: string[]): Array<{ lang: string; firstLine: number; content: string[] }> {
+  const out: Array<{ lang: string; firstLine: number; content: string[] }> = [];
+  let open: { fence: string; lang: string; firstLine: number; content: string[] } | null = null;
+  lines.forEach((line, i) => {
+    const m = FENCE_RE.exec(line);
+    if (!open) {
+      if (m) open = { fence: m[2], lang: m[3].trim().split(/\s+/)[0].toLowerCase(), firstLine: i + 2, content: [] };
+      return;
+    }
+    if (m && m[2][0] === open.fence[0] && m[2].length >= open.fence.length && !m[3].trim()) {
+      out.push({ lang: open.lang, firstLine: open.firstLine, content: open.content });
+      open = null;
+    } else open.content.push(line);
+  });
+  return out;
+}
+
 const INLINE_CODE_RE = /`+[^`]*`+/g;
 
 export function splitLines(text: string): string[] {

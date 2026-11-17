@@ -922,3 +922,263 @@
 .chem-dh {
   max-width: 320px;
 }
+
+/* ---------- ```reaction 區塊、化學圖 ---------- */
+.reaction-block {
+  overflow-x: auto;
+  margin: 8px 0;
+}
+.reaction-svg svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+.reaction-errors {
+  font-size: 12.5px;
+  color: var(--danger);
+  margin: 4px 0;
+  padding-left: 20px;
+}
+
+/* ---------- 化學編輯視窗 ---------- */
+.modal.chem-editor {
+  width: min(1200px, 100%);
+  height: min(860px, calc(100dvh - 32px));
+  display: flex;
+  flex-direction: column;
+}
+.chem-editor-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 290px minmax(0, 1fr);
+  gap: 14px;
+  padding: 10px 16px;
+}
+.chem-items {
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+  padding-right: 10px;
+}
+.chem-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.chem-item-list {
+  margin: 0;
+  padding-left: 22px;
+}
+.chem-item-list li {
+  padding: 3px 0;
+  border-bottom: 1px dashed var(--line);
+  font-size: 13.5px;
+}
+.chem-item-list li > span {
+  vertical-align: middle;
+}
+.chem-item-text {
+  display: inline-block;
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chem-item-actions {
+  float: right;
+}
+.chem-canvas {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+.chem-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.chem-preview {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  overflow: auto;
+  background: #fff;
+  min-height: 220px;
+  flex-shrink: 0;
+}
+.chem-stack {
+  position: relative;
+  display: inline-block;
+}
+.chem-stack svg {
+  display: block;
+}
+.chem-hit {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.hit-atom,
+.hit-bond {
+  fill: rgba(37, 99, 235, 0.08);
+  stroke: rgba(37, 99, 235, 0.4);
+  stroke-width: 1;
+  cursor: pointer;
+}
+.hit-atom:hover,
+.hit-bond:hover {
+  fill: rgba(37, 99, 235, 0.28);
+}
+.hit-atom.on,
+.hit-bond.on {
+  fill: rgba(221, 34, 34, 0.35);
+  stroke: #d22;
+}
+.chem-pending {
+  background: #fff7ed;
+  border-radius: 6px;
+  padding: 4px 8px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+}
+.chem-lists {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  font-size: 13px;
+}
+.chem-lists ol {
+  margin: 2px 0;
+  padding-left: 20px;
+}
+.chem-notice {
+  margin: 0 16px 6px;
+}
+.caption-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.caption-field input,
+.mol-options input,
+.mol-options select,
+.chem-arrow-form input,
+.chem-arrow-form select,
+.proj-label input,
+.proj-cell,
+.mol-smiles input:not(.big) {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  min-width: 0;
+}
+.caption-field input {
+  width: 280px;
+}
+.chem-sub {
+  z-index: 60;
+}
+.modal.mol-dialog {
+  width: min(1040px, 100%);
+}
+.ketcher-host {
+  position: relative;
+  width: 100%;
+  height: min(560px, calc(100dvh - 300px));
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.mol-options {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  margin-top: 10px;
+  font-size: 13px;
+}
+.mol-options label:not(.inline-check) {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.mol-smiles .row {
+  display: flex;
+  gap: 8px;
+}
+.viewer3d {
+  position: relative;
+  width: 100%;
+  height: min(480px, calc(100dvh - 220px));
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.viewer3d-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.proj-grid {
+  display: grid;
+  grid-template-columns: 96px repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+}
+.proj-grid.chair,
+.proj-grid.fischer {
+  grid-template-columns: 70px 1fr 1fr;
+}
+.proj-span {
+  grid-column: 1 / -1;
+}
+.proj-label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+  font-size: 13px;
+}
+.proj-preview {
+  margin-top: 8px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 6px;
+  overflow: auto;
+  background: #fff;
+}
+.chem-arrow-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chem-arrow-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13px;
+}
+@media (max-width: 900px) {
+  .chem-editor-body {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .chem-items {
+    border-right: none;
+    max-height: 30vh;
+  }
+  .chem-lists {
+    grid-template-columns: 1fr;
+  }
+}

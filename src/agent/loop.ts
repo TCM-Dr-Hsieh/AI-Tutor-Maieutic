@@ -39,6 +39,8 @@ export interface RunOptions {
   maxSteps: number;
   /** 新的通用上下文；有給時優先使用（problem、problemImages 為參考專案的舊介面） */
   context?: TurnContext;
+  /** 提供化學工具（draw_chem、chem_check、lookup_compound） */
+  chem?: boolean;
   problem?: ProblemContext;
   /** 題目附圖（data URL），會放進第一則上下文訊息 */
   problemImages?: Array<{ label: string; dataUrl: string }>;
@@ -131,7 +133,7 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
     trace.push(item);
     opts.onTrace?.(item);
   };
-  const turn: TurnState = { mode: opts.mode, boardEdits: 0 };
+  const turn: TurnState = { mode: opts.mode, boardEdits: 0, chem: !!opts.chem };
   if (protocol === "json") {
     const reply = await runJson(opts, turn, supportsImages, push, actions);
     return { reply: reply.text, trace, actions, steps: reply.steps, protocol };
@@ -154,7 +156,7 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
 type Push = (item: AgentTraceItem) => void;
 
 async function runNative(opts: RunOptions, turn: TurnState, supportsImages: boolean, push: Push, actions: string[]): Promise<{ text: string; steps: number }> {
-  const tools = toolsForMode(opts.mode);
+  const tools = toolsForMode(opts.mode, !!opts.chem);
   const messages = baseMessages(opts, systemFor(opts), supportsImages);
   for (let step = 1; step <= opts.maxSteps; step++) {
     const last = step === opts.maxSteps;
@@ -206,14 +208,14 @@ async function runNative(opts: RunOptions, turn: TurnState, supportsImages: bool
   return { text: "（這一輪的步驟用完了，我先停在這裡。你可以再問我一次。）", steps: opts.maxSteps };
 }
 
-function toolDocsForJson(mode: AgentMode): string {
-  return toolsForMode(mode)
+function toolDocsForJson(mode: AgentMode, chem = false): string {
+  return toolsForMode(mode, chem)
     .map((t) => `- ${t.function.name}：${t.function.description}\n  參數 schema：${JSON.stringify(t.function.parameters)}`)
     .join("\n");
 }
 
 async function runJson(opts: RunOptions, turn: TurnState, supportsImages: boolean, push: Push, actions: string[]): Promise<{ text: string; steps: number }> {
-  const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode)), supportsImages);
+  const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode, !!opts.chem)), supportsImages);
   for (let step = 1; step <= opts.maxSteps; step++) {
     if (step === opts.maxSteps) messages.push({ role: "user", content: "這是最後一步，請輸出 action = reply。" });
     const res = await chatCompletion(opts.llm, {

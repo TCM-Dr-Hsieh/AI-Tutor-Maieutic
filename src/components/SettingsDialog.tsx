@@ -78,6 +78,9 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
         <label className="inline-check">
           <input type="checkbox" checked={s.aiConsent} onChange={(e) => up("aiConsent", e.target.checked)} /> 我同意把題目、白板內容與對話送到上面的 AI 服務處理
         </label>
+        <label className="inline-check">
+          <input type="checkbox" checked={s.pubchem !== false} onChange={(e) => up("pubchem", e.target.checked)} /> 允許用化合物名稱查詢結構（PubChem，只送出化合物名稱）
+        </label>
       </div>
     </Modal>
   );

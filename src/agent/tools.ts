@@ -8,6 +8,8 @@ import { applyLineOps, numberLines, parseLineNumber, splitLines } from "../lib/l
 import { FIGURE_DSL_GUIDE, renderFigure, type FigureElement, type FigureSpec } from "../figure/dsl";
 import { FIGURE_LINE_RE, figureMarkdown, newFigurePath, readFigureMeta, stripFigureMeta, wrapFigure } from "../figure/svgFile";
 import type { ToolDef } from "./openrouter";
+import type { CompoundHit } from "../chem/pubchem";
+import { CHEM_TOOL_DEFS, chemCheck, drawChem, lookupTool } from "./chemTools";
 
 /**
  * 家教的模式。經典題目：hint、step、reveal、chat；教學筆記（SPEC §8.1）：teach、feynman、hint、chat。
@@ -39,6 +41,8 @@ export interface WhiteboardHost {
   generateImage(prompt: string, referencePng?: string): Promise<GeneratedImage>;
   /** 目前白板每一行是誰寫的（agent / 學生…）；提供時，「一步」模式不准改學生寫的行。 */
   getLineSources?(): string[];
+  /** 化合物名稱查詢（PubChem）；設定中關閉時不提供 */
+  lookupCompound?(name: string): Promise<CompoundHit>;
 }
 
 export interface ToolOutcome {
@@ -59,6 +63,8 @@ export interface TurnState {
   mode: AgentMode;
   boardEdits: number;
   drawCalls?: number;
+  /** 提供化學工具（自然科學的學習包） */
+  chem?: boolean;
 }
 
 const MAX_STEP_EDITS = 2;
@@ -228,11 +234,14 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
   },
 };
 
-export function toolsForMode(mode: AgentMode): ToolDef[] {
-  const names = READ_ONLY_MODES.includes(mode)
-      ? ["calculate", "view_figure", "reply"]
-      : ["edit_whiteboard", "draw_figure", "generate_image", "annotate_image", "view_figure", "calculate", "reply"];
-  return names.map((n) => TOOL_DEFS[n]);
+export function toolsForMode(mode: AgentMode, chem = false): ToolDef[] {
+  const readOnly = READ_ONLY_MODES.includes(mode);
+  const names = readOnly
+    ? ["calculate", "view_figure", "reply"]
+    : ["edit_whiteboard", "draw_figure", "generate_image", "annotate_image", "view_figure", "calculate", "reply"];
+  const chemNames = !chem ? [] : readOnly ? ["chem_check", "lookup_compound"] : ["draw_chem", "chem_check", "lookup_compound"];
+  // reply 放在最後
+  return [...names.slice(0, -1).map((n) => TOOL_DEFS[n]), ...chemNames.map((n) => CHEM_TOOL_DEFS[n]), TOOL_DEFS.reply];
 }
 
 // ---------------------------------------------------------------------------
@@ -303,7 +312,7 @@ export function latexWarnings(before: string, after: string): string[] {
 
 export async function executeTool(name: string, rawArgs: Record<string, unknown>, host: WhiteboardHost, turn: TurnState): Promise<ToolOutcome> {
   const args = repairLatexEscapes(rawArgs);
-  const allowed = toolsForMode(turn.mode).some((t) => t.function.name === name);
+  const allowed = toolsForMode(turn.mode, turn.chem).some((t) => t.function.name === name);
   if (!allowed) {
     const why =
       turn.mode === "hint"
@@ -313,7 +322,7 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
           : `沒有這個工具：${name}`;
     return { ok: false, content: `錯誤：${why}`, summary: `拒絕 ${name}` };
   }
-  if (name === "draw_figure" || name === "generate_image" || name === "annotate_image") {
+  if (name === "draw_figure" || name === "draw_chem" || name === "generate_image" || name === "annotate_image") {
     turn.drawCalls = (turn.drawCalls ?? 0) + 1;
     if (turn.drawCalls > MAX_DRAW_CALLS) {
       return {
@@ -326,7 +335,7 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
   const modifies =
     name === "edit_whiteboard" ||
     name === "annotate_image" || // 會用新版本取代白板上的圖
-    ((name === "draw_figure" || name === "generate_image") && (args.insert_before_line != null || args.replace_path != null));
+    ((name === "draw_figure" || name === "draw_chem" || name === "generate_image") && (args.insert_before_line != null || args.replace_path != null));
   if (modifies && STEPWISE_MODES.includes(turn.mode) && turn.boardEdits >= MAX_STEP_EDITS) {
     return {
       ok: false,
@@ -349,6 +358,12 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
         return countEdit(await annotateImage(args, host, turn.mode), turn);
       case "view_figure":
         return await viewFigure(args, host);
+      case "draw_chem":
+        return countEdit(await drawChem(args, host, turn.mode), turn);
+      case "chem_check":
+        return await chemCheck(args, host);
+      case "lookup_compound":
+        return await lookupTool(args, host);
       case "calculate":
         return await calculate(args);
       case "reply": {
@@ -369,7 +384,7 @@ function countEdit(o: ToolOutcome, turn: TurnState): ToolOutcome {
   return o;
 }
 
-function boardView(host: WhiteboardHost): string {
+export function boardView(host: WhiteboardHost): string {
   return `【更新後的白板（附行號）】\n${numberLines(host.getMarkdown())}`;
 }
 
@@ -429,7 +444,7 @@ function editWhiteboard(args: Record<string, unknown>, host: WhiteboardHost, tur
   };
 }
 
-function placeFigure(
+export function placeFigure(
   host: WhiteboardHost,
   path: string,
   caption: string,
@@ -611,6 +626,7 @@ async function viewFigure(args: Record<string, unknown>, host: WhiteboardHost): 
   let info = `圖檔 ${path}，由${who}建立（${meta?.origin ?? "未知來源"}）。`;
   if (meta?.origin === "dsl" && meta.spec) info += `\n繪圖 spec：\n${JSON.stringify(meta.spec)}`;
   if (meta?.origin === "ai-image" && meta.prompt) info += `\n產圖 prompt：${meta.prompt}`;
+  if (meta?.origin === "chem" && meta.chem) info += `\n化學圖 JSON（修改後用 draw_chem 並填 replace_path 重畫）：\n${JSON.stringify(meta.chem)}`;
   return { ok: true, content: info, images: png ? [{ label: `圖檔 ${path}`, dataUrl: png }] : undefined, summary: `查看圖 ${path}` };
 }
 
