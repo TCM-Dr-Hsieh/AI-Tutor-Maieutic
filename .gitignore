@@ -1,0 +1,26 @@
+# Node / 前端
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Tauri / Rust
+src-tauri/target/
+src-tauri/gen/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.pytest_tmp/
+
+# 本機設定與金鑰
+.env.local
+.env.*.local
+
+# 本機試做的學習包（素材可能有著作權，不進版本控制）
+playground/
+
+# 系統檔
+.DS_Store
+Thumbs.db
