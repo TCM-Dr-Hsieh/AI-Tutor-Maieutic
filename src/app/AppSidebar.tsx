@@ -1,0 +1,63 @@
+/** 左欄（檢查點 1）：學習總導師（M3）、我的專案、匯入學習包、設定。 */
+import { t } from "../i18n";
+import type { ProjectInfo } from "../projects/projects";
+
+export default function AppSidebar(props: {
+  projects: ProjectInfo[];
+  currentId: string | null;
+  onSelect(id: string): void;
+  onImport(): void;
+  onSettings(): void;
+  onHome(): void;
+  /** 窄螢幕的抽屜模式：關閉抽屜 */
+  onClose?(): void;
+}) {
+  return (
+    <nav className="sidebar" aria-label="選單">
+      <div className="brand">
+        <button type="button" className="brand-btn" onClick={props.onHome}>
+          <span className="brand-mark">◆</span>
+          <span>
+            <span className="brand-title">{t("app.name")}</span>
+            <span className="brand-sub">{t("app.tagline")}</span>
+          </span>
+        </button>
+        {props.onClose && (
+          <button type="button" className="icon-btn drawer-close" onClick={props.onClose} aria-label={t("common.close")}>
+            ✕
+          </button>
+        )}
+      </div>
+
+      <section>
+        <button type="button" className="side-btn" disabled title={t("side.tutorSoon")}>
+          {t("side.tutor")} <span className="badge">{t("side.tutorSoon")}</span>
+        </button>
+      </section>
+
+      <section>
+        <h4>{t("side.projects")}</h4>
+        {props.projects.length === 0 && <p className="muted small side-empty">{t("side.noProjects")}</p>}
+        <ul className="project-list">
+          {props.projects.map((p) => (
+            <li key={p.id} className={p.id === props.currentId ? "on" : ""}>
+              <button type="button" className="project-btn" onClick={() => props.onSelect(p.id)} title={p.pack?.title ?? p.id}>
+                <span className="project-title">{p.pack?.title ?? p.id}</span>
+                <span className="project-meta">{p.problem ? "⚠ " + p.problem : `v${p.pack?.version} · ${p.pack?.audience ?? ""}`}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <button type="button" className="side-btn" onClick={props.onImport}>
+          {t("side.import")}
+        </button>
+      </section>
+
+      <div className="sidebar-bottom">
+        <button type="button" className="side-btn" onClick={props.onSettings}>
+          {t("side.settings")}
+        </button>
+      </div>
+    </nav>
+  );
+}

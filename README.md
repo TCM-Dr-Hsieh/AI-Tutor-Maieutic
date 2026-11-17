@@ -11,7 +11,7 @@
 | 里程碑 | 內容 | 狀態 |
 |---|---|---|
 | M1 學習包 | 學習包格式 v1、檢查腳本、ai-tutor-skill | 完成（已用一份 12 頁掃描 PDF 試跑通過） |
-| M2 桌面版核心 | Tauri（Windows）、專案樹、講義與影片、筆記與題目 session、評分、匯出 | 尚未開始 |
+| M2 桌面版核心 | Tauri（Windows）、專案樹、講義與影片、筆記與題目 session、評分、化學模組、匯出 | 進行中：檢查點 1（基礎與匯入）完成 |
 | M3 進階功能 | 圖片功能、紅筆、口試官、學習總導師 | 尚未開始 |
 | M4 跨裝置與上架 | Android 平板、Google Drive 同步、商店上架 | 尚未開始 |
 
@@ -19,28 +19,38 @@
 
 ```
 SPEC.md                    產品與技術規格
+src/
+  app/                     App 版面、匯入、專案封面
+  pack/                    學習包格式：型別、Markdown 解析、檢查器、匯入來源
+  projects/                專案（匯入的學習包）
+  storage/                 檔案儲存：Tauri（實際檔案）、OPFS（瀏覽器）、記憶體（測試）
+  i18n/                    介面文字
+  agent/ editor/ figure/   白板與 AI 家教（移植自參考專案，檢查點 3 接上）
+  components/ lib/
+src-tauri/                 Tauri 2（Rust）外殼
 skills/ai-tutor-skill/     產生學習包的 skill（MIT）
-tests/skill/               skill 腳本的測試
+tests/skill/               skill 腳本的測試（pytest）
 playground/                本機試做的學習包（不進版本控制）
 ```
 
 ## 開發
 
-skill 腳本的測試：
+需要 Node.js 22 以上、Rust（MSVC 工具鏈）、Python 3.10 以上。
 
 ```bash
-python -m venv .venv
+npm install
 ```
 
-```bash
-.venv/Scripts/python -m pip install -r skills/ai-tutor-skill/requirements.txt pytest
-```
+把開發用的 OpenRouter 金鑰寫進 `.env.local`（格式見 `.env.example`；只交給本機開啟的頁面，不會進版本控制）。
 
-```bash
-.venv/Scripts/python -m pytest
-```
-
-部分測試需要 ffmpeg（沒有時會跳過）。
+| 指令 | 說明 |
+|---|---|
+| `npm run dev` | 瀏覽器開發模式（http://localhost:5183，資料存在瀏覽器的 OPFS） |
+| `npm run tauri:dev` | 桌面版開發模式（資料存在 app data 目錄） |
+| `npm run tauri:build` | 打包 Windows 安裝檔 |
+| `npm test` | App 單元測試（vitest） |
+| `npm run typecheck` | 型別檢查 |
+| `npm run test:skill` | skill 腳本的測試（pytest，需先建立 `.venv` 並安裝 `skills/ai-tutor-skill/requirements.txt` 與 pytest） |
 
 ## 授權
 

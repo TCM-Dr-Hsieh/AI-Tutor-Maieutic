@@ -1,0 +1,208 @@
+/* AI-Tutor-Maieutic 的版面（沿用 styles.css 的色彩變數與元件樣式） */
+
+.app.app-shell {
+  grid-template-columns: 272px minmax(0, 1fr);
+}
+
+.main-pane {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.brand-btn {
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+}
+.brand-btn > span:last-child {
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-bottom {
+  margin-top: auto;
+}
+
+.side-empty {
+  color: #9fb0d0;
+  margin: 2px 4px 6px;
+}
+
+.project-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.project-list li {
+  border-radius: 8px;
+}
+.project-list li.on {
+  background: rgba(255, 255, 255, 0.12);
+}
+.project-btn {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  color: #e6ebf6;
+  padding: 7px 8px;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.project-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.project-title {
+  font-size: 14px;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.project-meta {
+  font-size: 11px;
+  color: #93a3c4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 頁面 ---------- */
+.page {
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 32px 28px 48px;
+}
+.page-title {
+  font-size: 26px;
+  line-height: 1.35;
+  margin: 4px 0 8px;
+}
+.home {
+  max-width: 640px;
+  padding-top: 72px;
+}
+
+.cover-head {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 16px;
+  margin-bottom: 20px;
+}
+.cover-kicker {
+  font-size: 13px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.cover-actions {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.cover-body {
+  font-size: 16px;
+  line-height: 1.85;
+}
+.cover-section {
+  margin-top: 28px;
+}
+.cover-section h2 {
+  font-size: 17px;
+  margin: 0 0 8px;
+}
+.outline {
+  margin: 0;
+  padding-left: 22px;
+}
+.outline > li {
+  margin: 6px 0;
+}
+.outline-chapter {
+  font-weight: 600;
+}
+.outline ul {
+  margin: 2px 0 6px;
+  padding-left: 18px;
+}
+.sources {
+  margin: 0;
+  padding-left: 20px;
+}
+.cover-foot {
+  margin-top: 36px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+/* ---------- 匯入 ---------- */
+.import-buttons {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.import-review details {
+  margin-top: 10px;
+}
+.import-replace {
+  background: var(--accent-soft);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+}
+.import-replace p {
+  margin: 4px 0;
+}
+.issue-list {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  max-height: 320px;
+  overflow-y: auto;
+  font-size: 13px;
+}
+.issue-list code {
+  font-size: 12px;
+}
+.ok-text {
+  color: var(--ok);
+}
+
+@media (max-width: 1100px) {
+  .app.app-shell {
+    grid-template-columns: 236px minmax(0, 1fr);
+  }
+}
+/* 窄螢幕（平板直向、縮小的視窗）：左欄變成抽屜（沿用 styles.css 的 .sidebar 抽屜樣式） */
+@media (max-width: 900px) {
+  .app.app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .main-pane > .mobile-bar {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+    position: sticky;
+    top: 0;
+    z-index: 5;
+  }
+  .page {
+    padding: 20px 16px 40px;
+  }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "ai-tutor-maieutic"
+version = "0.1.0"
+description = "AI-Tutor-Maieutic：通用的 AI 個別指導學習 App"
+authors = ["TCM-Dr-Hsieh"]
+license = "GPL-3.0-only"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "ai_tutor_maieutic_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-fs = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"

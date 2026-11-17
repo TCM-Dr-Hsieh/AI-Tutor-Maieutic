@@ -1,0 +1,157 @@
+/**
+ * OpenAI 相容的 Chat Completions 客戶端（預設 OpenRouter）。瀏覽器與 Node 都能用。
+ * 玩家自備金鑰，請求直接從玩家裝置送出。
+ */
+export type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+
+export interface ToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+export interface ChatMsg {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | ContentPart[] | null;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+  name?: string;
+}
+
+export interface ToolDef {
+  type: "function";
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+}
+
+export interface LlmConfig {
+  apiKey: string;
+  baseUrl: string;
+  signal?: AbortSignal;
+  /** 每個請求送出前呼叫；丟出錯誤就不送（例如玩家已撤回同意、換了網址或金鑰） */
+  guard?: () => void;
+}
+
+/**
+ * 這一輪已被停止（按了停止、撤回同意、換了網址或金鑰）時丟出錯誤。
+ * 除了送出請求前，收到結果、要寫進白板前也要檢查：停止之後才回來的結果（例如還在壓縮的圖片）不能再用。
+ */
+export function ensureActive(cfg: LlmConfig): void {
+  if (cfg.signal?.aborted) throw new DOMException("已停止", "AbortError");
+  cfg.guard?.();
+}
+
+export interface CompletionResult {
+  message: { content: string | null; tool_calls?: ToolCall[]; reasoning?: string | null };
+  finishReason: string | null;
+  usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+}
+
+export class LlmError extends Error {
+  constructor(
+    message: string,
+    public status?: number,
+  ) {
+    super(message);
+  }
+}
+
+function headers(cfg: LlmConfig): Record<string, string> {
+  if (!cfg.apiKey) throw new LlmError("尚未設定 API 金鑰：請到「設定」輸入你的 OpenRouter（或相容服務）金鑰。");
+  return {
+    Authorization: `Bearer ${cfg.apiKey}`,
+    "Content-Type": "application/json",
+    "X-Title": "Study TD Whiteboard",
+  };
+}
+
+async function postJson(cfg: LlmConfig, path: string, body: unknown, attempt = 0): Promise<Record<string, unknown>> {
+  cfg.guard?.();
+  const url = `${cfg.baseUrl.replace(/\/$/, "")}${path}`;
+  let res: Response;
+  try {
+    res = await fetch(url, { method: "POST", headers: headers(cfg), body: JSON.stringify(body), signal: cfg.signal });
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    if (attempt < 1) return postJson(cfg, path, body, attempt + 1);
+    throw new LlmError(`連線失敗：${(e as Error).message}`);
+  }
+  const text = await res.text();
+  let json: Record<string, unknown> = {};
+  try {
+    json = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    /* 非 JSON */
+  }
+  if (!res.ok || json.error) {
+    const err = json.error as { message?: string; code?: number } | undefined;
+    const status = res.ok ? Number(err?.code ?? 500) : res.status;
+    if ((status === 429 || status >= 500) && attempt < 2) {
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+      return postJson(cfg, path, body, attempt + 1);
+    }
+    throw new LlmError(`API 錯誤 ${status}：${err?.message ?? text.slice(0, 300)}`, status);
+  }
+  return json;
+}
+
+export async function chatCompletion(cfg: LlmConfig, body: Record<string, unknown>): Promise<CompletionResult> {
+  const json = await postJson(cfg, "/chat/completions", body);
+  const choice = (json.choices as Array<Record<string, unknown>> | undefined)?.[0];
+  if (!choice) throw new LlmError("API 回傳沒有任何結果");
+  const message = (choice.message ?? {}) as CompletionResult["message"];
+  return { message, finishReason: (choice.finish_reason as string) ?? null, usage: json.usage as CompletionResult["usage"] };
+}
+
+/**
+ * 產圖（OpenRouter：chat/completions + modalities）。referenceImages 給 data URL，可用來「美化」草圖。
+ * 回傳 data URL。
+ */
+export async function generateImage(cfg: LlmConfig, model: string, prompt: string, referenceImages: string[] = []): Promise<string> {
+  const content: ContentPart[] = [{ type: "text", text: prompt }];
+  for (const url of referenceImages) content.push({ type: "image_url", image_url: { url } });
+  const json = await postJson(cfg, "/chat/completions", {
+    model,
+    messages: [{ role: "user", content: referenceImages.length ? content : prompt }],
+    modalities: ["image"],
+  });
+  const choice = (json.choices as Array<Record<string, unknown>> | undefined)?.[0];
+  const msg = (choice?.message ?? {}) as { images?: Array<{ image_url?: { url?: string } }>; content?: string };
+  const url = msg.images?.[0]?.image_url?.url;
+  if (!url) throw new LlmError(`產圖模型沒有回傳圖片${msg.content ? `：${String(msg.content).slice(0, 200)}` : ""}`);
+  if (url.startsWith("data:")) return url;
+  // 有些服務回傳網址：下載後轉 data URL
+  cfg.guard?.();
+  const res = await fetch(url, { signal: cfg.signal });
+  const buf = new Uint8Array(await res.arrayBuffer());
+  const type = res.headers.get("content-type") ?? "image/png";
+  return `data:${type};base64,${toBase64(buf)}`;
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+const capsCache = new Map<string, { tools: boolean; images: boolean }>();
+
+/** 查詢模型能力（是否支援 tools、是否能讀圖）。查不到時回傳 undefined。 */
+export async function modelCapabilities(cfg: LlmConfig, model: string): Promise<{ tools: boolean; images: boolean } | undefined> {
+  const key = `${cfg.baseUrl}|${model}`;
+  if (capsCache.has(key)) return capsCache.get(key);
+  cfg.guard?.();
+  try {
+    const res = await fetch(`${cfg.baseUrl.replace(/\/$/, "")}/models`, { signal: cfg.signal });
+    const json = (await res.json()) as { data?: Array<{ id: string; supported_parameters?: string[]; architecture?: { input_modalities?: string[] } }> };
+    const m = json.data?.find((d) => d.id === model);
+    if (!m) return undefined;
+    const caps = {
+      tools: (m.supported_parameters ?? []).includes("tools"),
+      images: (m.architecture?.input_modalities ?? []).includes("image"),
+    };
+    capsCache.set(key, caps);
+    return caps;
+  } catch {
+    return undefined;
+  }
+}

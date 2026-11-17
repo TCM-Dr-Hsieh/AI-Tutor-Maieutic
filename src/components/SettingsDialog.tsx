@@ -1,0 +1,84 @@
+import { useState } from "react";
+import Modal from "./Modal";
+import { DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, type Settings } from "../lib/settings";
+
+export default function SettingsDialog(props: { settings: Settings; hasDevKey?: boolean; onSave(s: Settings): void; onClose(): void }) {
+  // 勾選框顯示的是「對目前這個 API 網址」的同意
+  const [s, setS] = useState<Settings>({ ...props.settings, aiConsent: hasAiConsent(props.settings) });
+  const [show, setShow] = useState(false);
+  const up = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((x) => ({ ...x, [k]: v }));
+  // 換了 API 網址（資料會送到別的服務）就要重新同意
+  const setBaseUrl = (url: string) => setS((x) => ({ ...x, baseUrl: url, aiConsent: url === props.settings.baseUrl ? hasAiConsent(props.settings) : false }));
+  const save = () => props.onSave({ ...s, consentBaseUrl: s.aiConsent ? s.baseUrl : undefined });
+  return (
+    <Modal
+      title="⚙ 設定"
+      onClose={props.onClose}
+      footer={
+        <>
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => {
+              const keepConsent = s.aiConsent && s.baseUrl === DEFAULT_SETTINGS.baseUrl;
+              setS({ ...DEFAULT_SETTINGS, apiKey: s.apiKey, aiConsent: keepConsent });
+            }}
+          >
+            還原預設模型
+          </button>
+          <div className="spacer" />
+          <button type="button" className="btn" onClick={props.onClose}>取消</button>
+          <button type="button" className="btn primary" onClick={save}>儲存</button>
+        </>
+      }
+    >
+      <div className="form">
+        <label>
+          API 金鑰（OpenRouter 或相容服務）
+          <div className="row">
+            <input type={show ? "text" : "password"} value={s.apiKey} onChange={(e) => up("apiKey", e.target.value.trim())} placeholder="sk-or-..." autoComplete="off" />
+            <button type="button" className="btn small" onClick={() => setShow((v) => !v)}>{show ? "隱藏" : "顯示"}</button>
+          </div>
+          <span className="muted small">金鑰只存在這台裝置，請求直接從這台裝置送到下面的 API 網址，不會經過我們的伺服器。費用由金鑰的擁有者負擔。</span>
+          {props.hasDevKey && !s.apiKey && (
+            <span className="muted small">
+              {isDefaultEndpoint(s.baseUrl)
+                ? "開發模式：這裡留空時，會使用 .env.local 的開發金鑰（只送到 OpenRouter）。"
+                : "開發模式：開發金鑰只會送到 OpenRouter。改用其他 API 網址時，請在這裡填入那個服務的金鑰。"}
+            </span>
+          )}
+        </label>
+        <label>
+          API 網址
+          <input value={s.baseUrl} onChange={(e) => setBaseUrl(e.target.value.trim())} />
+          <span className="muted small">換成別的服務時，需要重新同意把內容送過去。</span>
+        </label>
+        <label>
+          白板 agent 模型（需要能讀圖，最好支援 tools）
+          <input value={s.agentModel} onChange={(e) => up("agentModel", e.target.value.trim())} />
+        </label>
+        <label>
+          產圖模型
+          <input value={s.imageModel} onChange={(e) => up("imageModel", e.target.value.trim())} />
+        </label>
+        <div className="row">
+          <label>
+            工具呼叫協定
+            <select value={s.protocol} onChange={(e) => up("protocol", e.target.value as Settings["protocol"])}>
+              <option value="auto">自動（依模型能力）</option>
+              <option value="native">原生 tool calling</option>
+              <option value="json">JSON 協定（相容模式）</option>
+            </select>
+          </label>
+          <label>
+            每輪最多步驟
+            <input type="number" min={3} max={20} value={s.maxSteps} onChange={(e) => up("maxSteps", Math.max(3, Math.min(20, Number(e.target.value) || 10)))} />
+          </label>
+        </div>
+        <label className="inline-check">
+          <input type="checkbox" checked={s.aiConsent} onChange={(e) => up("aiConsent", e.target.checked)} /> 我同意把題目、白板內容與對話送到上面的 AI 服務處理
+        </label>
+      </div>
+    </Modal>
+  );
+}

@@ -1,0 +1,104 @@
+/**
+ * 使用者設定（存在這台裝置的 localStorage）。
+ * 金鑰由玩家自己提供（BYOK），只存在本機，請求直接送到玩家設定的 API（預設 OpenRouter），不經過我們的伺服器。
+ */
+export type ToolProtocol = "auto" | "native" | "json";
+
+export interface Settings {
+  apiKey: string;
+  baseUrl: string;
+  agentModel: string;
+  imageModel: string;
+  protocol: ToolProtocol;
+  maxSteps: number;
+  /** 已同意把內容送給 consentBaseUrl 這個 AI 服務 */
+  aiConsent: boolean;
+  /** 同意時的 API 網址；換了網址就要重新同意 */
+  consentBaseUrl?: string;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  apiKey: "",
+  baseUrl: "https://openrouter.ai/api/v1",
+  agentModel: "deepseek/deepseek-v4.1-flash-1017",
+  imageModel: "bytedance-seed/seedream-5-0-flash",
+  protocol: "auto",
+  maxSteps: 10,
+  aiConsent: false,
+};
+
+const KEY = "wb.settings.v1";
+export const SETTINGS_KEY = KEY;
+
+export function loadSettings(): Settings {
+  let saved: Partial<Settings> = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<Settings>;
+  } catch {
+    saved = {};
+  }
+  return { ...DEFAULT_SETTINGS, ...saved };
+}
+
+/**
+ * 讀出這台裝置上存著的設定（別的分頁可能改過）。raw 不給時直接讀 localStorage。
+ * 沒有存過、或讀不到時回傳 null：這時不要拿預設值蓋掉記憶體裡的設定（私密模式等情況，設定只存在這個分頁）。
+ */
+export function readStoredSettings(raw?: string | null): Settings | null {
+  try {
+    const text = raw === undefined ? localStorage.getItem(KEY) : raw;
+    if (!text) return null;
+    return { ...DEFAULT_SETTINGS, ...(JSON.parse(text) as Partial<Settings>) };
+  } catch {
+    return null;
+  }
+}
+
+/** 兩份設定的內容是否相同（不管欄位順序） */
+export function sameSettings(a: Settings, b: Settings): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof Settings>;
+  for (const k of keys) if (a[k] !== b[k]) return false;
+  return true;
+}
+
+/** 是否已同意使用目前設定的 AI 服務（換了 API 網址就不算） */
+export function hasAiConsent(s: Settings): boolean {
+  return s.aiConsent && (s.consentBaseUrl ?? DEFAULT_SETTINGS.baseUrl) === s.baseUrl;
+}
+
+/** API 網址是不是預設的 OpenRouter（忽略結尾的斜線） */
+export function isDefaultEndpoint(baseUrl: string): boolean {
+  return baseUrl.trim().replace(/\/+$/, "") === DEFAULT_SETTINGS.baseUrl;
+}
+
+/**
+ * 實際使用的金鑰：玩家自己填的優先；沒填時，開發金鑰只用在預設的 OpenRouter 網址，
+ * 不會被帶到玩家自訂的其他 API。
+ */
+export function effectiveApiKey(s: Settings, devKey: string): string {
+  if (s.apiKey) return s.apiKey;
+  return devKey && isDefaultEndpoint(s.baseUrl) ? devKey : "";
+}
+
+/**
+ * 開發模式：向本機開發伺服器要 .env.local 的開發金鑰（只有 localhost 拿得到，見 vite.config.ts）。
+ * 正式版直接回傳空字串。開發金鑰只放在記憶體，不寫進設定。
+ */
+export async function loadDevKey(): Promise<string> {
+  if (!import.meta.env.DEV) return "";
+  try {
+    const res = await fetch("/__dev/openrouter-key", { cache: "no-store" });
+    if (!res.ok) return "";
+    return (await res.text()).trim();
+  } catch {
+    return "";
+  }
+}
+
+export function saveSettings(s: Settings): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(s));
+  } catch {
+    /* 私密模式等情況存不了，就只在這次使用 */
+  }
+}

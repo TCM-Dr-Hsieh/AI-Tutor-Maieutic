@@ -1,0 +1,302 @@
+/**
+ * 中間：筆記白板。Markdown 原始碼 + 即時預覽，工具列開啟各種輸入視窗。
+ * 每個視窗按「完成並存檔」= 一個 diff 點；手打停 3 秒、貼上、語音、agent 修改也各是一個 diff 點。
+ */
+import { useEffect, useRef, useState } from "react";
+import { BoardController, type BoardChange } from "../editor/board";
+import type { BlockKind } from "../editor/livePreview";
+import type { Checkpoint } from "../lib/history";
+import { hydrate, renderMarkdown } from "../lib/markdown";
+import { figureMarkdown, newFigurePath } from "../figure/svgFile";
+import FigureEditor, { type FigureAi } from "../figure/FigureEditor";
+import MathDialog, { type MathResult } from "./MathDialog";
+import MermaidDialog from "./MermaidDialog";
+import TableDialog from "./TableDialog";
+import SmilesDialog from "./SmilesDialog";
+import Modal from "./Modal";
+
+type Range = { from: number; to: number };
+type DialogState =
+  | { type: "math" | "chem"; range?: Range; initial?: { tex: string; display: boolean } }
+  | { type: "mermaid"; range?: Range; initial?: string }
+  | { type: "table"; range?: Range; initial?: string }
+  | { type: "smiles"; range?: Range; initial?: string }
+  | { type: "figure"; range?: Range; initialSvg?: string; caption?: string };
+
+export interface WhiteboardProps {
+  workspaceKey: string;
+  initialText: string;
+  initialCheckpoints: Checkpoint[];
+  locked: boolean;
+  resolveAsset(path: string): string | undefined;
+  getFigure(path: string): string | undefined;
+  addFigure(path: string, svg: string): void;
+  figureAi: FigureAi | null;
+  subjectHint: string;
+  onChange(c: BoardChange): void;
+  onReady(b: BoardController | null): void;
+}
+
+interface SpeechRec {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  start(): void;
+  stop(): void;
+  onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onend: (() => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+}
+
+export default function Whiteboard(p: WhiteboardProps) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const boardRef = useRef<BoardController | null>(null);
+  const readRef = useRef<HTMLDivElement>(null);
+  const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [readMode, setReadMode] = useState(false);
+  const [readHtml, setReadHtml] = useState("");
+  const [listening, setListening] = useState(false);
+  const [voiceHelp, setVoiceHelp] = useState(false);
+  const recRef = useRef<SpeechRec | null>(null);
+  const propsRef = useRef(p);
+  propsRef.current = p;
+
+  useEffect(() => {
+    const board = new BoardController({
+      parent: hostRef.current!,
+      initialText: p.initialText,
+      checkpoints: p.initialCheckpoints,
+      handlers: {
+        resolveAsset: (path) => propsRef.current.resolveAsset(path),
+        edit: (kind, from, to, content, extra) => openEditor(kind, from, to, content, extra),
+      },
+      onChange: (c) => propsRef.current.onChange(c),
+    });
+    boardRef.current = board;
+    p.onReady(board);
+    return () => {
+      stopVoice();
+      // 只看不改就不補 diff 點（補了會變成一次儲存、推進版本號，讓別的分頁誤判衝突）
+      if (board.editedSinceLoad) board.flushTyping();
+      board.destroy();
+      boardRef.current = null;
+      propsRef.current.onReady(null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.workspaceKey]);
+
+  // AI 使用白板時停止語音輸入（避免語音文字插進 AI 正在改的白板）
+  useEffect(() => {
+    if (p.locked) stopVoice();
+  }, [p.locked]);
+
+  useEffect(() => {
+    boardRef.current?.setLocked(p.locked);
+  }, [p.locked]);
+
+  useEffect(() => {
+    if (!readMode) return;
+    setReadHtml(renderMarkdown(boardRef.current?.getText() ?? "", p.resolveAsset));
+  }, [readMode, p]);
+  useEffect(() => {
+    if (readMode && readRef.current) void hydrate(readRef.current);
+  }, [readHtml, readMode]);
+
+  function openEditor(kind: BlockKind, from: number, to: number, content: string, extra?: string) {
+    if (propsRef.current.locked) return; // AI 正在使用白板
+    const range = { from, to };
+    if (kind === "figure") setDialog({ type: "figure", range, initialSvg: propsRef.current.getFigure(extra ?? ""), caption: content });
+    else if (kind === "math" || kind === "inline-math") {
+      const isChem = /^\\ce\{[\s\S]*\}$/.test(content.trim());
+      setDialog({ type: isChem ? "chem" : "math", range, initial: { tex: content.trim(), display: kind === "math" } });
+    } else if (kind === "mermaid") setDialog({ type: "mermaid", range, initial: content });
+    else if (kind === "table") setDialog({ type: "table", range, initial: content });
+    else if (kind === "smiles") setDialog({ type: "smiles", range, initial: content.trim() });
+  }
+
+  const board = () => boardRef.current!;
+  const put = (text: string, block: boolean, source: Parameters<BoardController["insertBlock"]>[1], note: string, range?: Range) => {
+    // 修改既有內容後不把焦點放回編輯器，剛改好的區塊才會顯示渲染結果而不是原始碼
+    if (range) board().replaceRange(range.from, range.to, text, source, note, { focus: false });
+    else if (block) board().insertBlock(text, source, note);
+    else board().insertInline(text, source, note);
+    setDialog(null);
+  };
+
+  const saveMath = (r: MathResult, range?: Range) => {
+    let text: string;
+    if (r.display) {
+      text = `$$\n${r.tex}\n$$`;
+      if (range) {
+        // 句中公式改成「獨立一行」：前後還有文字時要斷行，$$ 才會獨立成一行
+        const doc = board().view.state.doc;
+        const before = doc.sliceString(doc.lineAt(range.from).from, range.from);
+        const after = doc.sliceString(range.to, doc.lineAt(range.to).to);
+        if (before.trim()) text = `\n${text}`;
+        if (after.trim()) text = `${text}\n`;
+      }
+    } else {
+      // 句中公式只能是一行
+      text = `$${r.tex.replace(/\s*\n\s*/g, " ")}$`;
+    }
+    put(text, r.display, r.kind === "chem" ? "chem" : "math", r.kind === "chem" ? "化學式" : "數學式", range);
+  };
+
+  const saveFigure = (svg: string, caption: string, range?: Range) => {
+    const path = newFigurePath("fig");
+    p.addFigure(path, svg);
+    put(figureMarkdown(path, caption), true, "figure", `圖案：${caption}`, range);
+  };
+
+  // ---- 語音輸入 ----
+  function stopVoice() {
+    const rec = recRef.current;
+    if (!rec) return;
+    // 先拆掉回呼：辨識結果晚到時不要再寫進（可能已卸載的）白板
+    rec.onresult = null;
+    rec.onerror = null;
+    rec.onend = null;
+    try {
+      rec.stop();
+    } catch {
+      /* 已停止 */
+    }
+    recRef.current = null;
+    setListening(false);
+  }
+
+  const toggleVoice = () => {
+    if (listening) {
+      stopVoice();
+      return;
+    }
+    const Ctor = (window as unknown as { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec }).SpeechRecognition ??
+      (window as unknown as { webkitSpeechRecognition?: new () => SpeechRec }).webkitSpeechRecognition;
+    if (!Ctor) {
+      setVoiceHelp(true);
+      return;
+    }
+    const rec = new Ctor();
+    rec.lang = "zh-TW";
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.onresult = (e) => {
+      const b = boardRef.current;
+      if (!b || propsRef.current.locked) return;
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal && r[0].transcript.trim()) b.insertInline(r[0].transcript.trim(), "voice", "語音輸入");
+      }
+    };
+    rec.onend = () => {
+      recRef.current = null;
+      setListening(false);
+    };
+    rec.onerror = (e) => {
+      setListening(false);
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") setVoiceHelp(true);
+    };
+    recRef.current = rec;
+    rec.start();
+    setListening(true);
+  };
+
+  const wrapSel = (before: string, after = before) => {
+    const v = board().view;
+    const sel = v.state.selection.main;
+    const text = v.state.sliceDoc(sel.from, sel.to) || "文字";
+    v.dispatch({ changes: { from: sel.from, to: sel.to, insert: `${before}${text}${after}` }, selection: { anchor: sel.from + before.length, head: sel.from + before.length + text.length } });
+    v.focus();
+  };
+  const linePrefix = (prefix: string) => {
+    const v = board().view;
+    const line = v.state.doc.lineAt(v.state.selection.main.head);
+    const stripped = line.text.replace(/^(#{1,6}\s|[-*]\s|\d+\.\s)/, "");
+    v.dispatch({ changes: { from: line.from, to: line.to, insert: prefix + stripped } });
+    v.focus();
+  };
+
+  const tb = (label: string, title: string, onClick: () => void, cls = "") => (
+    <button type="button" className={`tb ${cls}`} title={title} onMouseDown={(e) => e.preventDefault()} onClick={onClick} disabled={p.locked}>
+      {label}
+    </button>
+  );
+
+  return (
+    <section className="whiteboard">
+      <div className="toolbar" role="toolbar" aria-label="白板工具列">
+        <div className="tb-group">
+          {tb("↶", "復原", () => board().undo())}
+          {tb("↷", "重做", () => board().redo())}
+        </div>
+        <div className="tb-group">
+          {tb("H", "標題", () => linePrefix("### "))}
+          {tb("B", "粗體", () => wrapSel("**"), "bold")}
+          {tb("•", "條列", () => linePrefix("- "))}
+        </div>
+        <div className="tb-group">
+          {tb("∑ 數學式", "數學式（MathLive 數學鍵盤）", () => setDialog({ type: "math" }))}
+          {tb("⚗ 化學式", "化學方程式（\\ce）", () => setDialog({ type: "chem" }))}
+          {tb("⬡ 結構式", "有機分子結構式（SMILES）", () => setDialog({ type: "smiles" }))}
+        </div>
+        <div className="tb-group">
+          {tb("✎ 圖案", "圖案編輯視窗：手繪、幾何形狀、坐標軸、圖片、AI 產圖", () => setDialog({ type: "figure" }))}
+          {tb("⧉ 工具圖", "流程圖、心智圖、樹狀圖…（Mermaid）", () => setDialog({ type: "mermaid" }))}
+          {tb("▦ 表格", "表格", () => setDialog({ type: "table" }))}
+        </div>
+        <div className="tb-group">
+          {tb(listening ? "⏺ 聆聽中…" : "🎤 語音", "語音輸入（中文）", toggleVoice, listening ? "rec" : "")}
+          <button type="button" className={`tb ${readMode ? "on" : ""}`} onClick={() => setReadMode((v) => !v)} title="閱讀模式：整份渲染後的筆記">
+            {readMode ? "✏️ 回到編輯" : "👁 閱讀模式"}
+          </button>
+        </div>
+      </div>
+
+      {p.locked && <div className="lock-banner">🤖 AI 正在使用白板，請稍候…</div>}
+
+      <div className="board-scroll">
+        <div ref={hostRef} className="board-host" style={{ display: readMode ? "none" : undefined }} />
+        {readMode && <div ref={readRef} className="read-view md" dangerouslySetInnerHTML={{ __html: readHtml || '<p class="muted">白板是空的。</p>' }} />}
+      </div>
+
+      {dialog?.type === "math" || dialog?.type === "chem" ? (
+        <MathDialog kind={dialog.type} initial={dialog.initial} onClose={() => setDialog(null)} onSave={(r) => saveMath(r, dialog.range)} />
+      ) : null}
+      {dialog?.type === "mermaid" && (
+        <MermaidDialog initial={dialog.initial} onClose={() => setDialog(null)} onSave={(code) => put("```mermaid\n" + code + "\n```", true, "mermaid", "工具圖", dialog.range)} />
+      )}
+      {dialog?.type === "table" && <TableDialog initial={dialog.initial} onClose={() => setDialog(null)} onSave={(md) => put(md, true, "table", "表格", dialog.range)} />}
+      {dialog?.type === "smiles" && (
+        <SmilesDialog initial={dialog.initial} onClose={() => setDialog(null)} onSave={(s) => put("```smiles\n" + s + "\n```", true, "smiles", "結構式", dialog.range)} />
+      )}
+      {dialog?.type === "figure" && (
+        <div className="modal-backdrop">
+          <div className="modal figure-modal" role="dialog" aria-label="圖案編輯">
+            <div className="modal-head">
+              <h3>✎ 圖案編輯</h3>
+            </div>
+            <FigureEditor
+              initialSvg={dialog.initialSvg}
+              initialCaption={dialog.caption}
+              ai={p.figureAi}
+              subjectHint={p.subjectHint}
+              onCancel={() => setDialog(null)}
+              onSave={(svg, caption) => saveFigure(svg, caption, dialog.range)}
+            />
+          </div>
+        </div>
+      )}
+      {voiceHelp && (
+        <Modal title="🎤 語音輸入" onClose={() => setVoiceHelp(false)}>
+          <p>這個瀏覽器（或 App 內嵌的網頁元件）不支援網頁語音辨識，或麥克風權限被拒絕。可以改用系統內建的聽寫：</p>
+          <ul>
+            <li>iPad：點白板後，按螢幕鍵盤上的 🎤 麥克風。</li>
+            <li>Windows：點白板後按 Win + H。</li>
+            <li>Mac：點白板後連按兩下 Fn（或 🌐）鍵。</li>
+          </ul>
+          <p className="muted small">系統聽寫打出來的字會被記成「手打」。</p>
+        </Modal>
+      )}
+    </section>
+  );
+}

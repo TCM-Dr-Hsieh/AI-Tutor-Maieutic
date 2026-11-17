@@ -1,0 +1,88 @@
+/**
+ * 白板圖檔格式：一般的 SVG，任何 Markdown 檢視器都能顯示；
+ * 另外在 <metadata id="wb-figure"> 裡嵌入可重新編輯的資料（跟 Excalidraw 把場景嵌進 SVG 的做法一樣）。
+ *
+ * - origin = "dsl"：agent 用繪圖 DSL 畫的，metadata 存 spec，agent 之後可讀回來修改。
+ * - origin = "editor"：圖案視窗（Fabric.js）畫的，metadata 存 Fabric 場景 JSON。
+ * - origin = "ai-image"：AI 產圖，metadata 存產圖 prompt。
+ *
+ * Fabric 場景裡的圖片（data URL）在 SVG 本體已經有一份，metadata 只存指紋，讀回時再從 SVG 本體找回來，避免檔案變兩倍大。
+ */
+import type { FigureSpec } from "./dsl";
+
+export type FigureOrigin = "dsl" | "editor" | "ai-image";
+
+export interface FigureMeta {
+  format: "wb-figure";
+  version: 1;
+  origin: FigureOrigin;
+  caption?: string;
+  spec?: FigureSpec;
+  fabric?: unknown;
+  prompt?: string;
+  /** ai-image：底圖的原始尺寸與疊加的標籤（座標為 0~1，原點左上） */
+  image?: { width: number; height: number };
+  labels?: Array<{ text: string; at: number[]; pointTo?: number[] }>;
+  createdBy: "student" | "agent";
+  createdAt: string;
+}
+
+const META_RE = /<metadata id="wb-figure">\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*<\/metadata>/;
+const DATA_URL_RE = /(?:xlink:)?href="(data:[^"]+)"/g;
+
+function fingerprint(dataUrl: string): string {
+  return `${dataUrl.length}:${dataUrl.slice(0, 48)}:${dataUrl.slice(-48)}`;
+}
+
+/** 把 metadata 嵌進 SVG（放在開頭的 <svg ...> 之後）。 */
+export function wrapFigure(svg: string, meta: FigureMeta): string {
+  const clean = stripFigureMeta(svg);
+  // Fabric 場景裡的 data URL 換成指紋
+  let metaJson = JSON.stringify(meta);
+  const bodyUrls = new Set<string>();
+  for (const m of clean.matchAll(DATA_URL_RE)) bodyUrls.add(m[1]);
+  for (const url of bodyUrls) {
+    const quoted = JSON.stringify(url).slice(1, -1);
+    if (metaJson.includes(quoted)) metaJson = metaJson.split(quoted).join(`@@img:${fingerprint(url)}@@`);
+  }
+  const safe = metaJson.replace(/]]>/g, "]]]]><![CDATA[>");
+  const block = `<metadata id="wb-figure"><![CDATA[${safe}]]></metadata>`;
+  return clean.replace(/<svg\b[^>]*>/, (open) => `${open}\n${block}`);
+}
+
+export function readFigureMeta(svg: string): FigureMeta | null {
+  const m = META_RE.exec(svg);
+  if (!m) return null;
+  let json = m[1].replace(/]]]]><!\[CDATA\[>/g, "]]>");
+  const byPrint = new Map<string, string>();
+  for (const d of svg.matchAll(DATA_URL_RE)) byPrint.set(fingerprint(d[1]), d[1]);
+  json = json.replace(/@@img:([^@]+)@@/g, (_all, fp: string) => {
+    const url = byPrint.get(fp);
+    return url ? JSON.stringify(url).slice(1, -1) : "";
+  });
+  try {
+    const meta = JSON.parse(json) as FigureMeta;
+    return meta.format === "wb-figure" ? meta : null;
+  } catch {
+    return null;
+  }
+}
+
+export function stripFigureMeta(svg: string): string {
+  return svg.replace(META_RE, "").replace(/\n\n+/g, "\n");
+}
+
+/** 圖檔在 Markdown 中的寫法：`![說明](figures/fig-xxxx.svg)` */
+export function figureMarkdown(path: string, caption: string): string {
+  const alt = caption.replace(/[[\]\n]/g, " ").trim() || "圖";
+  return `![${alt}](${path})`;
+}
+
+export const FIGURE_LINE_RE = /^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$/;
+
+let counter = 0;
+export function newFigurePath(kind: "fig" | "img" = "fig"): string {
+  counter = (counter + 1) % 1000;
+  const stamp = Date.now().toString(36);
+  return `figures/${kind}-${stamp}${counter.toString(36)}.svg`;
+}

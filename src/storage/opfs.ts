@@ -1,0 +1,116 @@
+/**
+ * 瀏覽器開發模式的 FileStore：Origin Private File System。
+ * createWritable() 寫完 close() 時才一次取代舊檔，等同原子寫入。
+ */
+import { NotFoundError, normalizePath, type DirEntry, type FileStore } from "./fs";
+
+type DirHandle = FileSystemDirectoryHandle & {
+  entries(): AsyncIterableIterator<[string, FileSystemHandle]>;
+};
+
+export class OpfsStore implements FileStore {
+  readonly kind = "opfs" as const;
+  private rootPromise: Promise<DirHandle> | null = null;
+
+  constructor(private readonly prefix = "ai-tutor") {}
+
+  static isSupported(): boolean {
+    return typeof navigator !== "undefined" && !!navigator.storage?.getDirectory;
+  }
+
+  private root(): Promise<DirHandle> {
+    this.rootPromise ??= (async () => {
+      const top = (await navigator.storage.getDirectory()) as DirHandle;
+      return (await top.getDirectoryHandle(this.prefix, { create: true })) as DirHandle;
+    })();
+    return this.rootPromise;
+  }
+
+  private async dir(parts: string[], create: boolean): Promise<DirHandle | null> {
+    let d = await this.root();
+    for (const p of parts) {
+      try {
+        d = (await d.getDirectoryHandle(p, { create })) as DirHandle;
+      } catch (e) {
+        if (!create && isNotFound(e)) return null;
+        throw e;
+      }
+    }
+    return d;
+  }
+
+  async readBytes(path: string): Promise<Uint8Array> {
+    const parts = normalizePath(path).split("/");
+    const name = parts.pop()!;
+    const d = await this.dir(parts, false);
+    if (!d) throw new NotFoundError(path);
+    try {
+      const fh = await d.getFileHandle(name);
+      return new Uint8Array(await (await fh.getFile()).arrayBuffer());
+    } catch (e) {
+      if (isNotFound(e)) throw new NotFoundError(path);
+      throw e;
+    }
+  }
+
+  async writeBytes(path: string, data: Uint8Array): Promise<void> {
+    const parts = normalizePath(path).split("/");
+    const name = parts.pop()!;
+    if (!name) throw new Error("不能寫入根目錄");
+    const d = (await this.dir(parts, true))!;
+    const fh = await d.getFileHandle(name, { create: true });
+    const w = await fh.createWritable();
+    try {
+      await w.write(data as unknown as BufferSource);
+      await w.close();
+    } catch (e) {
+      await w.abort().catch(() => undefined);
+      throw e;
+    }
+  }
+
+  async exists(path: string): Promise<boolean> {
+    const parts = normalizePath(path).split("/");
+    const name = parts.pop()!;
+    const d = await this.dir(parts, false);
+    if (!d) return false;
+    for (const get of [() => d.getFileHandle(name), () => d.getDirectoryHandle(name)]) {
+      try {
+        await get();
+        return true;
+      } catch (e) {
+        if (!isNotFound(e) && !isTypeMismatch(e)) throw e;
+      }
+    }
+    return false;
+  }
+
+  async list(dir: string): Promise<DirEntry[]> {
+    const p = normalizePath(dir);
+    const d = await this.dir(p ? p.split("/") : [], false);
+    if (!d) return [];
+    const out: DirEntry[] = [];
+    for await (const [name, handle] of d.entries()) out.push({ name, kind: handle.kind === "directory" ? "dir" : "file" });
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async remove(path: string): Promise<void> {
+    const parts = normalizePath(path).split("/");
+    const name = parts.pop()!;
+    const d = await this.dir(parts, false);
+    if (!d) return;
+    try {
+      await d.removeEntry(name, { recursive: true });
+    } catch (e) {
+      if (!isNotFound(e)) throw e;
+    }
+  }
+}
+
+function isNotFound(e: unknown): boolean {
+  return e instanceof DOMException && e.name === "NotFoundError";
+}
+
+function isTypeMismatch(e: unknown): boolean {
+  return e instanceof DOMException && e.name === "TypeMismatchError";
+}

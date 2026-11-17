@@ -1,0 +1,687 @@
+/**
+ * 圖案編輯視窗（Fabric.js）：類似小畫家，但支援科學繪圖。
+ * - 手繪筆、直線、箭頭、矩形、圓、三角形、文字
+ * - 公式標籤（LaTeX，MathJax 轉成向量）
+ * - 2D / 3D 坐標軸、函數圖形（用繪圖 DSL 產生精確向量圖，雙擊可重新設定）
+ * - 貼上 / 上傳圖片
+ * - AI 產圖（描述 → LLM 改寫成完整產圖 prompt → 產圖模型）、AI 美化（把目前畫面交給產圖模型重畫）
+ * - 視窗內 undo / redo；按「完成並存檔」才算一個 diff 點
+ */
+import { useEffect, useRef, useState } from "react";
+import { Canvas, Ellipse, FabricImage, FabricObject, Group, IText, Line, PencilBrush, Rect, Triangle, type TPointerEventInfo } from "fabric";
+import { renderFigure, type FigureSpec } from "./dsl";
+import { texToSvg } from "./tex";
+import { readFigureMeta, stripFigureMeta, wrapFigure, type FigureMeta } from "./svgFile";
+import { compressImage, readFileAsDataUrl, svgToPngDataUrl } from "./browser";
+
+FabricObject.customProperties = ["wbData"];
+
+type Tool = "select" | "pen" | "line" | "arrow" | "rect" | "ellipse" | "triangle" | "text";
+
+type WbData = { kind: "latex"; tex: string } | { kind: "dsl"; spec: FigureSpec; preset: "axes2d" | "axes3d" | "function" } | { kind: "ai"; prompt: string };
+
+export interface FigureAi {
+  /** 把玩家的簡短描述改寫成完整的英文產圖 prompt */
+  expandPrompt(description: string, subjectHint: string, signal?: AbortSignal): Promise<string>;
+  /** 產圖（可附參考圖），回傳壓縮後的 data URL 與尺寸。關閉視窗時 signal 會中止，草圖不會再送出 */
+  generate(prompt: string, referencePng?: string, signal?: AbortSignal): Promise<{ dataUrl: string; width: number; height: number }>;
+}
+
+export interface FigureEditorProps {
+  /** 既有圖檔（SVG 文字）；新圖則為 undefined */
+  initialSvg?: string;
+  initialCaption?: string;
+  ai: FigureAi | null;
+  subjectHint: string;
+  onSave(svg: string, caption: string): void;
+  onCancel(): void;
+}
+
+const W = 860;
+const H = 560;
+const COLORS = ["#1f2937", "#dc2626", "#2563eb", "#059669", "#d97706", "#7c3aed", "#ffffff"];
+
+function svgDataUrl(svg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+/** LaTeX → 帶像素尺寸的 SVG（給 Fabric 當圖片） */
+function texImageSvg(tex: string, fontPx = 22, color = "#1f2937"): { svg: string; w: number; h: number } {
+  const t = texToSvg(tex);
+  const ex = fontPx / 2;
+  const w = Math.max(4, t.widthEx * ex);
+  const h = Math.max(4, t.heightEx * ex);
+  const svg = t.svg
+    .replace(/width="[\d.]+ex"/, `width="${w}"`)
+    .replace(/height="[\d.]+ex"/, `height="${h}"`)
+    .replace(/style="[^"]*"/, `style="color:${color}"`)
+    .replace(/currentColor/g, color);
+  return { svg, w, h };
+}
+
+export default function FigureEditor(props: FigureEditorProps) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const canvasElRef = useRef<HTMLCanvasElement>(null);
+  const canvasRef = useRef<Canvas | null>(null);
+  const [tool, setTool] = useState<Tool>("pen");
+  const [color, setColor] = useState("#1f2937");
+  const [width, setWidth] = useState(3);
+  const [caption, setCaption] = useState(props.initialCaption ?? "");
+  const [panel, setPanel] = useState<null | "latex" | "axes2d" | "axes3d" | "function" | "ai" | "beautify">(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [historyInfo, setHistoryInfo] = useState({ canUndo: false, canRedo: false });
+  const editingRef = useRef<FabricObject | null>(null);
+  const undoStack = useRef<string[]>([]);
+  const redoStack = useRef<string[]>([]);
+  const restoring = useRef(false);
+  const aiAbort = useRef<AbortController | null>(null);
+  const toolRef = useRef<Tool>(tool);
+  const styleRef = useRef({ color, width });
+  toolRef.current = tool;
+  styleRef.current = { color, width };
+
+  // ---- 初始化 ----
+  useEffect(() => {
+    const el = canvasElRef.current!;
+    const canvas = new Canvas(el, { width: W, height: H, backgroundColor: "#ffffff", preserveObjectStacking: true, enableRetinaScaling: true });
+    canvasRef.current = canvas;
+    const fit = () => {
+      const avail = hostRef.current?.clientWidth ?? W;
+      const scale = Math.min(1, avail / W);
+      canvas.setDimensions({ width: `${W * scale}px`, height: `${H * scale}px` }, { cssOnly: true });
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    if (hostRef.current) ro.observe(hostRef.current);
+
+    const snapshot = () => {
+      if (restoring.current) return;
+      undoStack.current.push(JSON.stringify(canvas.toObject(["wbData"])));
+      if (undoStack.current.length > 60) undoStack.current.shift();
+      redoStack.current = [];
+      setHistoryInfo({ canUndo: undoStack.current.length > 1, canRedo: false });
+    };
+    canvas.on("object:added", snapshot);
+    canvas.on("object:modified", snapshot);
+    canvas.on("object:removed", snapshot);
+
+    // 載入既有圖
+    (async () => {
+      restoring.current = true;
+      try {
+        const meta = props.initialSvg ? readFigureMeta(props.initialSvg) : null;
+        if (meta?.origin === "editor" && meta.fabric) {
+          await canvas.loadFromJSON(meta.fabric as Record<string, unknown>);
+        } else if (props.initialSvg) {
+          // agent 畫的圖或 AI 產圖：整張當成一個可移動、縮放的底圖
+          const svg = stripFigureMeta(props.initialSvg);
+          const img = await FabricImage.fromURL(svgDataUrl(svg));
+          const scale = Math.min(1, (W - 40) / (img.width || W), (H - 40) / (img.height || H));
+          img.set({ left: W / 2, top: H / 2, originX: "center", originY: "center", scaleX: scale, scaleY: scale });
+          canvas.add(img);
+        }
+        canvas.backgroundColor = "#ffffff";
+        canvas.requestRenderAll();
+      } catch (e) {
+        setError(`載入圖檔失敗：${(e as Error).message}`);
+      } finally {
+        restoring.current = false;
+        undoStack.current = [JSON.stringify(canvas.toObject(["wbData"]))];
+        setHistoryInfo({ canUndo: false, canRedo: false });
+      }
+    })();
+
+    // ---- 畫形狀 ----
+    let drawing: { obj: FabricObject; x0: number; y0: number } | null = null;
+    const pt = (opt: TPointerEventInfo) => opt.scenePoint ?? canvas.getScenePoint(opt.e);
+    canvas.on("mouse:down", (opt) => {
+      const t = toolRef.current;
+      if (t === "select" || t === "pen") return;
+      if (opt.target && t === "text") return;
+      const p = pt(opt);
+      const { color: c, width: w } = styleRef.current;
+      let obj: FabricObject | null = null;
+      // Fabric 7 預設以中心為原點；拖曳畫形狀時用左上角比較直觀
+      const origin = { originX: "left" as const, originY: "top" as const };
+      if (t === "line" || t === "arrow") obj = new Line([p.x, p.y, p.x, p.y], { stroke: c, strokeWidth: w, strokeLineCap: "round", selectable: false });
+      if (t === "rect") obj = new Rect({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
+      if (t === "ellipse") obj = new Ellipse({ ...origin, left: p.x, top: p.y, rx: 1, ry: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
+      if (t === "triangle") obj = new Triangle({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
+      if (t === "text") {
+        const text = new IText("文字", { ...origin, left: p.x, top: p.y, fontSize: 24, fill: c, fontFamily: "'Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" });
+        canvas.add(text);
+        canvas.setActiveObject(text);
+        text.enterEditing();
+        text.selectAll();
+        setTool("select");
+        return;
+      }
+      if (!obj) return;
+      restoring.current = true; // 拖曳過程不要記 undo
+      canvas.add(obj);
+      restoring.current = false;
+      drawing = { obj, x0: p.x, y0: p.y };
+    });
+    canvas.on("mouse:move", (opt) => {
+      if (!drawing) return;
+      const p = pt(opt);
+      const { obj, x0, y0 } = drawing;
+      const t = toolRef.current;
+      if (obj instanceof Line) obj.set({ x2: p.x, y2: p.y });
+      else if (obj instanceof Ellipse) obj.set({ left: Math.min(x0, p.x), top: Math.min(y0, p.y), rx: Math.abs(p.x - x0) / 2, ry: Math.abs(p.y - y0) / 2 });
+      else obj.set({ left: Math.min(x0, p.x), top: Math.min(y0, p.y), width: Math.abs(p.x - x0), height: Math.abs(p.y - y0) });
+      void t;
+      obj.setCoords();
+      canvas.requestRenderAll();
+    });
+    canvas.on("mouse:up", () => {
+      if (!drawing) return;
+      const { obj } = drawing;
+      drawing = null;
+      restoring.current = true;
+      canvas.remove(obj);
+      restoring.current = false;
+      const tiny = obj instanceof Line ? Math.hypot((obj.x2 ?? 0) - (obj.x1 ?? 0), (obj.y2 ?? 0) - (obj.y1 ?? 0)) < 4 : (obj.width ?? 0) < 3 && (obj.height ?? 0) < 3;
+      if (tiny) return;
+      obj.set({ selectable: true, evented: true });
+      let created: FabricObject = obj;
+      if (toolRef.current === "arrow" && obj instanceof Line) {
+        const { x1 = 0, y1 = 0, x2 = 0, y2 = 0 } = obj;
+        const ang = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
+        const sw = obj.strokeWidth ?? 3;
+        const head = new Triangle({ left: x2, top: y2, width: 10 + sw * 3, height: 12 + sw * 3, fill: obj.stroke as string, angle: ang + 90, originX: "center", originY: "center" });
+        created = new Group([obj, head]);
+      }
+      canvas.add(created);
+      // 畫完一個形狀就回到「選取」並選中它（同 Excalidraw / PowerPoint），
+      // 這樣接著按住它是移動，而不是又畫出一個新的形狀。
+      canvas.setActiveObject(created);
+      canvas.requestRenderAll();
+      setTool("select");
+    });
+    canvas.on("path:created", () => {
+      /* object:added 已記錄 */
+    });
+    // 雙擊公式 / 坐標軸 / 函數：重新編輯
+    canvas.on("mouse:dblclick", (opt) => {
+      const target = opt.target as (FabricObject & { wbData?: WbData }) | undefined;
+      const data = target?.wbData;
+      if (!target || !data) return;
+      editingRef.current = target;
+      if (data.kind === "latex") setPanel("latex");
+      if (data.kind === "dsl") setPanel(data.preset);
+    });
+
+    // 貼上圖片
+    const onPaste = async (e: ClipboardEvent) => {
+      const item = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith("image/"));
+      if (!item) return;
+      e.preventDefault();
+      const file = item.getAsFile();
+      if (file) await addImageFile(file);
+    };
+    window.addEventListener("paste", onPaste);
+    const onKey = (e: KeyboardEvent) => {
+      const active = canvas.getActiveObject() as (FabricObject & { isEditing?: boolean }) | undefined;
+      if ((e.key === "Delete" || e.key === "Backspace") && active && !active.isEditing && !(e.target as HTMLElement)?.closest("input,textarea,math-field")) {
+        canvas.getActiveObjects().forEach((o) => canvas.remove(o));
+        canvas.discardActiveObject();
+        canvas.requestRenderAll();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("paste", onPaste);
+      window.removeEventListener("keydown", onKey);
+      aiAbort.current?.abort(); // 關掉視窗：還沒完成的 AI 產圖／美化一併取消
+      void canvas.dispose();
+      canvasRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---- 工具切換 ----
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.isDrawingMode = tool === "pen";
+    if (tool === "pen") {
+      const brush = new PencilBrush(canvas);
+      brush.color = color;
+      brush.width = width;
+      brush.decimate = 1.5;
+      canvas.freeDrawingBrush = brush;
+    }
+    const selectable = tool === "select";
+    canvas.selection = selectable;
+    canvas.forEachObject((o) => o.set({ selectable, evented: selectable || tool === "text" }));
+    if (!selectable) canvas.discardActiveObject();
+    canvas.defaultCursor = tool === "select" ? "default" : "crosshair";
+    canvas.requestRenderAll();
+  }, [tool, color, width]);
+
+  // 選取中的物件跟著改顏色
+  const applyColor = (c: string) => {
+    setColor(c);
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const objs = canvas.getActiveObjects();
+    if (!objs.length) return;
+    for (const o of objs) {
+      if (o instanceof IText) o.set({ fill: c });
+      else if (o instanceof Group) o.getObjects().forEach((x) => x.set(x instanceof Triangle ? { fill: c } : { stroke: c }));
+      else o.set({ stroke: c });
+    }
+    canvas.requestRenderAll();
+    canvas.fire("object:modified", {} as never);
+  };
+
+  const undo = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || undoStack.current.length < 2) return;
+    redoStack.current.push(undoStack.current.pop()!);
+    restoring.current = true;
+    await canvas.loadFromJSON(JSON.parse(undoStack.current[undoStack.current.length - 1]));
+    canvas.requestRenderAll();
+    restoring.current = false;
+    setHistoryInfo({ canUndo: undoStack.current.length > 1, canRedo: true });
+    setTool((t) => t);
+  };
+  const redo = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !redoStack.current.length) return;
+    const next = redoStack.current.pop()!;
+    undoStack.current.push(next);
+    restoring.current = true;
+    await canvas.loadFromJSON(JSON.parse(next));
+    canvas.requestRenderAll();
+    restoring.current = false;
+    setHistoryInfo({ canUndo: true, canRedo: redoStack.current.length > 0 });
+  };
+
+  const deleteSelected = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.getActiveObjects().forEach((o) => canvas.remove(o));
+    canvas.discardActiveObject();
+    canvas.requestRenderAll();
+  };
+  const reorder = (dir: "up" | "down") => {
+    const canvas = canvasRef.current;
+    const o = canvas?.getActiveObject();
+    if (!canvas || !o) return;
+    if (dir === "up") canvas.bringObjectForward(o);
+    else canvas.sendObjectBackwards(o);
+    canvas.requestRenderAll();
+    canvas.fire("object:modified", { target: o } as never);
+  };
+
+  async function addImageFile(file: Blob) {
+    const raw = await readFileAsDataUrl(file);
+    const { dataUrl } = await compressImage(raw, 1400, 0.88);
+    await addImageUrl(dataUrl);
+  }
+
+  async function addImageUrl(url: string, data?: WbData, opts: { replace?: FabricObject | null; maxFrac?: number } = {}) {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const img = await FabricImage.fromURL(url);
+    const frac = opts.maxFrac ?? 0.9;
+    const scale = Math.min(1, (W * frac) / (img.width || W), (H * frac) / (img.height || H));
+    const prev = opts.replace;
+    img.set({
+      left: prev ? prev.left : W / 2,
+      top: prev ? prev.top : H / 2,
+      originX: prev ? prev.originX : "center",
+      originY: prev ? prev.originY : "center",
+      scaleX: scale,
+      scaleY: scale,
+    });
+    if (data) (img as FabricObject & { wbData?: WbData }).wbData = data;
+    if (prev) canvas.remove(prev);
+    canvas.add(img);
+    setTool("select");
+    canvas.setActiveObject(img);
+    canvas.requestRenderAll();
+  }
+
+  // ---- 完成並存檔 ----
+  const save = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.discardActiveObject();
+    canvas.requestRenderAll();
+    if (canvas.getObjects().length === 0) {
+      setError("畫布是空的，沒有東西可以存。");
+      return;
+    }
+    const svg = canvas.toSVG({ suppressPreamble: true, width: String(W), height: String(H), viewBox: { x: 0, y: 0, width: W, height: H } } as never);
+    const meta: FigureMeta = {
+      format: "wb-figure",
+      version: 1,
+      origin: "editor",
+      caption: caption.trim() || "圖",
+      fabric: canvas.toObject(["wbData"]),
+      createdBy: "student",
+      createdAt: new Date().toISOString(),
+    };
+    props.onSave(wrapFigure(svg, meta), meta.caption!);
+  };
+
+  // ---- 面板：公式、坐標軸、函數、AI ----
+  const editing = editingRef.current as (FabricObject & { wbData?: WbData }) | null;
+  const closePanel = () => {
+    setPanel(null);
+    editingRef.current = null;
+  };
+
+  const insertLatex = async (tex: string, size: number) => {
+    const { svg } = texImageSvg(tex, size, color);
+    await addImageUrl(svgDataUrl(svg), { kind: "latex", tex }, { replace: editingRef.current, maxFrac: 1 });
+    closePanel();
+  };
+
+  const insertDsl = async (spec: FigureSpec, preset: "axes2d" | "axes3d" | "function") => {
+    const r = renderFigure({ ...spec, background: "none" });
+    if (r.warnings.length) setError(r.warnings.join("；"));
+    await addImageUrl(svgDataUrl(r.svg), { kind: "dsl", spec, preset }, { replace: editingRef.current, maxFrac: 0.8 });
+    closePanel();
+  };
+
+  const runAi = async (description: string, mode: "ai" | "beautify") => {
+    if (!props.ai) {
+      setError("請先在「設定」輸入 API 金鑰，才能使用 AI 產圖。");
+      return;
+    }
+    setError(null);
+    aiAbort.current?.abort();
+    const controller = new AbortController();
+    aiAbort.current = controller;
+    const { signal } = controller;
+    try {
+      let reference: string | undefined;
+      if (mode === "beautify") {
+        const canvas = canvasRef.current!;
+        canvas.discardActiveObject();
+        const svg = canvas.toSVG();
+        reference = (await svgToPngDataUrl(svg, 1)) ?? undefined;
+      }
+      if (signal.aborted) return;
+      setBusy("AI 正在改寫產圖描述…");
+      const base =
+        mode === "beautify"
+          ? `請把附上的草圖重新畫成乾淨、正確的教科書插圖，保持相同的構圖與物件位置。${description ? `額外需求：${description}` : ""}`
+          : description;
+      const prompt = await props.ai.expandPrompt(base, props.subjectHint, signal);
+      if (signal.aborted) return; // 視窗已關閉：不再把草圖送出去
+      setBusy("AI 產圖中（約 10～60 秒）…");
+      const img = await props.ai.generate(prompt, reference, signal);
+      if (signal.aborted || !canvasRef.current) return;
+      await addImageUrl(img.dataUrl, { kind: "ai", prompt });
+      if (mode === "beautify") {
+        const canvas = canvasRef.current!;
+        const top = canvas.getActiveObject();
+        if (top) canvas.sendObjectToBack(top);
+      }
+      closePanel();
+    } catch (e) {
+      if (!signal.aborted) setError(`AI 產圖失敗：${(e as Error).message}`);
+    } finally {
+      if (aiAbort.current === controller) aiAbort.current = null;
+      setBusy(null);
+    }
+  };
+
+  const toolBtn = (t: Tool, label: string, title: string) => (
+    <button type="button" className={`fe-tool ${tool === t ? "on" : ""}`} onClick={() => setTool(t)} title={title}>
+      {label}
+    </button>
+  );
+
+  return (
+    <div className="fe">
+      <div className="fe-toolbar">
+        <div className="fe-group">
+          {toolBtn("select", "↖ 選取", "選取、移動、縮放（Delete 刪除）")}
+          {toolBtn("pen", "✎ 筆", "手繪")}
+          {toolBtn("line", "╱ 直線", "直線")}
+          {toolBtn("arrow", "➝ 箭頭", "箭頭")}
+          {toolBtn("rect", "▭ 矩形", "矩形")}
+          {toolBtn("ellipse", "◯ 圓", "圓／橢圓")}
+          {toolBtn("triangle", "△ 三角形", "三角形")}
+          {toolBtn("text", "T 文字", "點一下放文字")}
+        </div>
+        <div className="fe-group">
+          <button type="button" className="fe-tool" onClick={() => setPanel("latex")}>∑ 公式</button>
+          <button type="button" className="fe-tool" onClick={() => setPanel("axes2d")}>⊥ 坐標軸</button>
+          <button type="button" className="fe-tool" onClick={() => setPanel("axes3d")}>⟂ 3D 軸</button>
+          <button type="button" className="fe-tool" onClick={() => setPanel("function")}>ƒ 函數圖</button>
+          <label className="fe-tool file">
+            🖼 圖片
+            <input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && void addImageFile(e.target.files[0])} hidden />
+          </label>
+          <button type="button" className="fe-tool ai" onClick={() => setPanel("ai")}>✨ AI 產圖</button>
+          <button type="button" className="fe-tool ai" onClick={() => setPanel("beautify")}>🪄 AI 美化</button>
+        </div>
+        <div className="fe-group">
+          {COLORS.map((c) => (
+            <button key={c} type="button" className={`fe-swatch ${color === c ? "on" : ""}`} style={{ background: c }} onClick={() => applyColor(c)} aria-label={`顏色 ${c}`} />
+          ))}
+          <select value={width} onChange={(e) => setWidth(Number(e.target.value))} aria-label="線寬">
+            {[1, 2, 3, 5, 8, 12].map((w) => (
+              <option key={w} value={w}>
+                線寬 {w}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="fe-group">
+          <button type="button" className="fe-tool" onClick={() => void undo()} disabled={!historyInfo.canUndo}>↶ 復原</button>
+          <button type="button" className="fe-tool" onClick={() => void redo()} disabled={!historyInfo.canRedo}>↷ 重做</button>
+          <button type="button" className="fe-tool" onClick={() => reorder("up")}>上移</button>
+          <button type="button" className="fe-tool" onClick={() => reorder("down")}>下移</button>
+          <button type="button" className="fe-tool danger" onClick={deleteSelected}>🗑 刪除</button>
+        </div>
+      </div>
+
+      <div className="fe-canvas-host" ref={hostRef}>
+        <canvas ref={canvasElRef} />
+        {busy && <div className="fe-busy">{busy}</div>}
+      </div>
+      <p className="fe-hint">提示：雙擊公式、坐標軸、函數圖可以重新設定；可以直接貼上（Ctrl/⌘+V）圖片。</p>
+
+      {error && (
+        <div className="fe-error" role="alert">
+          {error} <button type="button" onClick={() => setError(null)}>✕</button>
+        </div>
+      )}
+
+      {panel === "latex" && (
+        <LatexPanel initial={editing?.wbData?.kind === "latex" ? editing.wbData.tex : ""} onCancel={closePanel} onOk={(tex, size) => void insertLatex(tex, size)} />
+      )}
+      {(panel === "axes2d" || panel === "axes3d" || panel === "function") && (
+        <DslPanel
+          preset={panel}
+          initial={editing?.wbData?.kind === "dsl" ? editing.wbData.spec : undefined}
+          onCancel={closePanel}
+          onOk={(spec) => void insertDsl(spec, panel)}
+        />
+      )}
+      {(panel === "ai" || panel === "beautify") && (
+        <AiPanel
+          mode={panel}
+          busy={!!busy}
+          onCancel={() => {
+            aiAbort.current?.abort(); // 產圖途中按取消：中止請求
+            closePanel();
+          }}
+          onOk={(desc) => void runAi(desc, panel)}
+        />
+      )}
+
+      <div className="fe-footer">
+        <label className="fe-caption">
+          圖說
+          <input value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="例如：圖 1 正六邊形與輔助線" />
+        </label>
+        <div className="spacer" />
+        <button type="button" className="btn" onClick={props.onCancel}>
+          取消
+        </button>
+        <button type="button" className="btn primary" onClick={() => void save()} disabled={!!busy}>
+          完成並存檔
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+function LatexPanel(props: { initial: string; onOk(tex: string, size: number): void; onCancel(): void }) {
+  const [tex, setTex] = useState(props.initial || "");
+  const [size, setSize] = useState(24);
+  const [preview, setPreview] = useState("");
+  useEffect(() => {
+    try {
+      setPreview(tex.trim() ? texImageSvg(tex, size).svg : "");
+    } catch {
+      setPreview("");
+    }
+  }, [tex, size]);
+  return (
+    <div className="fe-panel">
+      <h4>公式標籤（LaTeX）</h4>
+      <div className="fe-row">
+        <input className="mono grow" value={tex} onChange={(e) => setTex(e.target.value)} placeholder="例如 \angle ABC = 60^\circ 或 \ce{H2O}" autoFocus />
+        <select value={size} onChange={(e) => setSize(Number(e.target.value))}>
+          {[16, 20, 24, 32, 40].map((s) => (
+            <option key={s} value={s}>
+              {s}px
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="fe-row chips">
+        {["\\angle ABC", "60^\\circ", "\\overline{AB}", "\\triangle ABC", "\\frac{a}{b}", "\\sqrt{3}", "x^2", "\\ce{CO2}", "\\Delta T", "\\perp", "\\parallel"].map((s) => (
+          <button key={s} type="button" className="chip" onClick={() => setTex((t) => t + s)}>
+            {s}
+          </button>
+        ))}
+      </div>
+      <div className="fe-preview" dangerouslySetInnerHTML={{ __html: preview }} />
+      <div className="fe-row end">
+        <button type="button" className="btn" onClick={props.onCancel}>取消</button>
+        <button type="button" className="btn primary" disabled={!tex.trim()} onClick={() => props.onOk(tex.trim(), size)}>放到畫布</button>
+      </div>
+    </div>
+  );
+}
+
+function num(v: string, d: number): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : d;
+}
+
+function DslPanel(props: { preset: "axes2d" | "axes3d" | "function"; initial?: FigureSpec; onOk(spec: FigureSpec): void; onCancel(): void }) {
+  const init = props.initial;
+  const v = init?.view;
+  const fn = init?.elements.find((e) => e.type === "function") as { expr?: string } | undefined;
+  const ax = init?.axes;
+  const [xMin, setXMin] = useState(String(v?.xMin ?? -5));
+  const [xMax, setXMax] = useState(String(v?.xMax ?? 5));
+  const [yMin, setYMin] = useState(String(v?.yMin ?? -5));
+  const [yMax, setYMax] = useState(String(v?.yMax ?? 5));
+  const [xLabel, setXLabel] = useState(typeof ax?.x === "object" ? ax.x.label ?? "x" : "x");
+  const [yLabel, setYLabel] = useState(typeof ax?.y === "object" ? ax.y.label ?? "y" : "y");
+  const [grid, setGrid] = useState(Boolean(ax?.grid ?? true));
+  const [equal, setEqual] = useState((v?.aspect ?? "equal") === "equal");
+  const [expr, setExpr] = useState(fn?.expr ?? "x^2 - 2*x - 3");
+  const [len3, setLen3] = useState(String(typeof init?.axes3d === "object" ? init.axes3d.length ?? 4 : 4));
+  const [preview, setPreview] = useState("");
+  const [warn, setWarn] = useState("");
+
+  const build = (): FigureSpec => {
+    if (props.preset === "axes3d") return { width: 360, height: 300, axes3d: { length: num(len3, 4) }, elements: [] };
+    const view = { xMin: num(xMin, -5), xMax: num(xMax, 5), yMin: num(yMin, -5), yMax: num(yMax, 5), aspect: equal ? ("equal" as const) : ("fit" as const) };
+    const spec: FigureSpec = { width: 480, height: 360, view, axes: { x: { label: xLabel }, y: { label: yLabel }, grid }, elements: [] };
+    if (props.preset === "function") spec.elements.push({ type: "function", expr, label: `$y=${expr.replace(/\*/g, "")}$` });
+    return spec;
+  };
+  useEffect(() => {
+    try {
+      const r = renderFigure(build());
+      setPreview(r.svg);
+      setWarn(r.warnings.join("；"));
+    } catch (e) {
+      setWarn((e as Error).message);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [xMin, xMax, yMin, yMax, xLabel, yLabel, grid, equal, expr, len3]);
+
+  const title = props.preset === "axes2d" ? "2D 坐標軸" : props.preset === "axes3d" ? "3D 坐標軸" : "函數圖形";
+  return (
+    <div className="fe-panel">
+      <h4>{title}</h4>
+      {props.preset === "axes3d" ? (
+        <div className="fe-row">
+          <label>
+            軸長 <input className="short" value={len3} onChange={(e) => setLen3(e.target.value)} />
+          </label>
+        </div>
+      ) : (
+        <>
+          {props.preset === "function" && (
+            <div className="fe-row">
+              <label className="grow">
+                y = <input className="mono grow" value={expr} onChange={(e) => setExpr(e.target.value)} placeholder="例如 2*x+1、-(x+5)^2-20、sqrt(x)" />
+              </label>
+            </div>
+          )}
+          <div className="fe-row">
+            <label>x 從 <input className="short" value={xMin} onChange={(e) => setXMin(e.target.value)} /></label>
+            <label>到 <input className="short" value={xMax} onChange={(e) => setXMax(e.target.value)} /></label>
+            <label>y 從 <input className="short" value={yMin} onChange={(e) => setYMin(e.target.value)} /></label>
+            <label>到 <input className="short" value={yMax} onChange={(e) => setYMax(e.target.value)} /></label>
+          </div>
+          <div className="fe-row">
+            <label>x 軸名稱 <input className="short" value={xLabel} onChange={(e) => setXLabel(e.target.value)} /></label>
+            <label>y 軸名稱 <input className="short" value={yLabel} onChange={(e) => setYLabel(e.target.value)} /></label>
+            <label><input type="checkbox" checked={grid} onChange={(e) => setGrid(e.target.checked)} /> 格線</label>
+            <label><input type="checkbox" checked={equal} onChange={(e) => setEqual(e.target.checked)} /> x、y 等比例</label>
+          </div>
+        </>
+      )}
+      <div className="fe-preview" dangerouslySetInnerHTML={{ __html: preview }} />
+      {warn && <div className="fe-warn">{warn}</div>}
+      <div className="fe-row end">
+        <button type="button" className="btn" onClick={props.onCancel}>取消</button>
+        <button type="button" className="btn primary" onClick={() => props.onOk(build())}>放到畫布</button>
+      </div>
+    </div>
+  );
+}
+
+function AiPanel(props: { mode: "ai" | "beautify"; busy: boolean; onOk(desc: string): void; onCancel(): void }) {
+  const [desc, setDesc] = useState("");
+  const isAi = props.mode === "ai";
+  return (
+    <div className="fe-panel">
+      <h4>{isAi ? "✨ AI 產圖" : "🪄 AI 美化目前的畫面"}</h4>
+      <p className="muted small">
+        {isAi
+          ? "用中文簡單描述想要的圖，AI 會先把它改寫成完整的產圖描述，再交給產圖模型。圖中不會放文字，名稱請之後用「文字」或「公式」自己標上。"
+          : "會把目前畫布上的內容當成草圖，交給產圖模型重新畫成乾淨的插圖（新圖會放在最底層，原本的筆跡保留，可以自行刪除）。"}
+      </p>
+      <textarea rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder={isAi ? "例如：植物細胞的剖面圖，要看得到細胞壁、葉綠體、液胞" : "（選填）例如：畫成立體的燒杯與酒精燈"} autoFocus />
+      <div className="fe-row end">
+        <button type="button" className="btn" onClick={props.onCancel}>取消</button>
+        <button type="button" className="btn primary" disabled={props.busy || (isAi && !desc.trim())} onClick={() => props.onOk(desc.trim())}>
+          {props.busy ? "產生中…" : "產生"}
+        </button>
+      </div>
+    </div>
+  );
+}

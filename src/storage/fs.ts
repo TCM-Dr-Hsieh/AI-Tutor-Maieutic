@@ -1,0 +1,101 @@
+/**
+ * 檔案儲存介面（SPEC §15.1）。
+ *
+ * App 的所有資料都以「相對路徑 → 檔案」存放，目錄結構在三種實作中完全相同：
+ * - Tauri（桌面、Android）：app data 目錄下的實際檔案
+ * - OPFS（瀏覽器開發模式）：Origin Private File System
+ * - 記憶體（單元測試）
+ *
+ * 路徑一律用「/」分隔、不以「/」開頭，不允許「..」。
+ */
+
+export interface DirEntry {
+  name: string;
+  kind: "file" | "dir";
+}
+
+export interface FileStore {
+  readonly kind: "tauri" | "opfs" | "memory";
+  readBytes(path: string): Promise<Uint8Array>;
+  /** 寫入檔案（自動建立上層資料夾）。實作應盡量做到原子寫入（寫完才取代舊檔）。 */
+  writeBytes(path: string, data: Uint8Array): Promise<void>;
+  exists(path: string): Promise<boolean>;
+  /** 列出資料夾內容；資料夾不存在時回傳空陣列。 */
+  list(dir: string): Promise<DirEntry[]>;
+  /** 刪除檔案或整個資料夾；不存在時不報錯。 */
+  remove(path: string): Promise<void>;
+}
+
+export class NotFoundError extends Error {
+  constructor(path: string) {
+    super(`找不到檔案：${path}`);
+    this.name = "NotFoundError";
+  }
+}
+
+/** 正規化相對路徑；不合法（含 ..、空白段落）時丟出錯誤。 */
+export function normalizePath(path: string): string {
+  const parts = path.replace(/\\/g, "/").split("/").filter((p) => p !== "" && p !== ".");
+  for (const p of parts) {
+    if (p === "..") throw new Error(`路徑不可以包含 ..：${path}`);
+  }
+  return parts.join("/");
+}
+
+export function joinPath(...parts: string[]): string {
+  return normalizePath(parts.filter(Boolean).join("/"));
+}
+
+export function dirname(path: string): string {
+  const p = normalizePath(path);
+  const i = p.lastIndexOf("/");
+  return i < 0 ? "" : p.slice(0, i);
+}
+
+export function basename(path: string): string {
+  const p = normalizePath(path);
+  return p.slice(p.lastIndexOf("/") + 1);
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8");
+
+export async function readText(store: FileStore, path: string): Promise<string> {
+  return decoder.decode(await store.readBytes(path)).replace(/^﻿/, "");
+}
+
+export async function writeText(store: FileStore, path: string, text: string): Promise<void> {
+  await store.writeBytes(path, encoder.encode(text));
+}
+
+export async function readJson<T>(store: FileStore, path: string): Promise<T> {
+  return JSON.parse(await readText(store, path)) as T;
+}
+
+export async function writeJson(store: FileStore, path: string, data: unknown): Promise<void> {
+  await writeText(store, path, `${JSON.stringify(data, null, 2)}\n`);
+}
+
+/** 讀 JSON；檔案不存在或壞掉時回傳 undefined。 */
+export async function tryReadJson<T>(store: FileStore, path: string): Promise<T | undefined> {
+  try {
+    return await readJson<T>(store, path);
+  } catch {
+    return undefined;
+  }
+}
+
+/** 遞迴列出資料夾底下所有檔案（相對於 dir 的路徑）。 */
+export async function walk(store: FileStore, dir: string): Promise<string[]> {
+  const out: string[] = [];
+  const base = normalizePath(dir);
+  async function visit(rel: string): Promise<void> {
+    for (const e of await store.list(joinPath(base, rel))) {
+      const child = rel ? `${rel}/${e.name}` : e.name;
+      if (e.kind === "dir") await visit(child);
+      else out.push(child);
+    }
+  }
+  await visit("");
+  return out.sort();
+}
