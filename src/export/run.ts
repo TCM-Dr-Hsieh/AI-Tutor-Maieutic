@@ -1,0 +1,90 @@
+/**
+ * 匯出流程（SPEC §14）：依選取的節點收集各刷，輸出 Markdown（精簡／完整）。PDF 用同一份收集結果（print.ts）。
+ */
+import type { NavTarget, ProjectIndex } from "../app/nav";
+import type { PackJson } from "../pack/types";
+import { sessionKey, type Attempt, type AttemptMeta } from "../session/types";
+import type { AssessmentRecord } from "../session/analytics";
+import { listAttempts, loadAttempt } from "../session/attempts";
+import type { FileStore } from "../storage/fs";
+import { analysisMarkdown, chatMarkdown, transformNote, type ExportRenderer } from "./markdown";
+import { exportUnits, safeName, type ExportUnit } from "./paths";
+import type { ExportSink } from "./sinks";
+
+export interface CollectedAttempt {
+  unit: ExportUnit;
+  meta: AttemptMeta;
+  attempt: Attempt;
+  /** 這一刷的評分紀錄（時間順序） */
+  records: AssessmentRecord[];
+}
+
+/** 依選取的節點收集要匯出的各刷（略過已刪除的、白板與對話都是空的）。 */
+export async function collectAttempts(
+  store: FileStore,
+  projectId: string,
+  pack: PackJson,
+  index: ProjectIndex,
+  target: NavTarget,
+  records: AssessmentRecord[],
+): Promise<CollectedAttempt[]> {
+  const only = (target.kind === "notes" || target.kind === "problem") && target.attempt ? target.attempt : null;
+  const out: CollectedAttempt[] = [];
+  for (const unit of exportUnits(pack, index, target)) {
+    const { attempts } = await listAttempts(store, projectId, unit.session);
+    for (const meta of attempts) {
+      if (only && meta.id !== only) continue;
+      const attempt = await loadAttempt(store, projectId, unit.session, meta.id);
+      if (!attempt.markdown.trim() && !attempt.chat.length) continue;
+      const key = sessionKey(unit.session);
+      const recs = records.filter(
+        (r) => r.attemptId === meta.id && sessionKey({ kind: r.sessionKind, node: r.nodePath, pid: r.problemId }) === key,
+      );
+      out.push({ unit, meta, attempt, records: recs });
+    }
+  }
+  return out;
+}
+
+export interface ExportResult {
+  attempts: number;
+  rootName: string;
+  location: string;
+  reveal?: () => Promise<void>;
+}
+
+export async function exportMarkdown(opts: {
+  pack: PackJson;
+  items: CollectedAttempt[];
+  full: boolean;
+  sink: ExportSink;
+  renderer: ExportRenderer;
+  onProgress?(done: number, total: number): void;
+}): Promise<ExportResult> {
+  const { pack, items, full, sink, renderer } = opts;
+  const rootName = await sink.begin(safeName(pack.title));
+  const used = new Set<string>();
+  for (let i = 0; i < items.length; i++) {
+    opts.onProgress?.(i, items.length);
+    const { unit, meta, attempt, records } = items[i];
+    // 同一個 session 裡兩刷同名時，資料夾加上編號
+    let dir = [...unit.dirs, safeName(meta.name)].join("/");
+    for (let n = 2; used.has(dir); n++) dir = [...unit.dirs, safeName(`${meta.name}（${n}）`)].join("/");
+    used.add(dir);
+    const { text, files } = await transformNote(attempt.markdown, attempt.figures, renderer);
+    await sink.write(`${dir}/note.md`, text);
+    for (const f of files) await sink.write(`${dir}/${f.path}`, f.data);
+    if (full) {
+      const title = [...unit.crumbs, meta.name].join(" › ");
+      await sink.write(`${dir}/chat.md`, chatMarkdown(title, attempt.chat));
+      await sink.write(`${dir}/analysis.md`, analysisMarkdown(title, records));
+    }
+  }
+  if (full) {
+    const all = items.flatMap((x) => x.records).sort((a, b) => a.time.localeCompare(b.time));
+    await sink.write("analytics.jsonl", all.map((r) => JSON.stringify(r)).join("\n") + (all.length ? "\n" : ""));
+  }
+  opts.onProgress?.(items.length, items.length);
+  const done = await sink.finish();
+  return { attempts: items.length, rootName, ...done };
+}

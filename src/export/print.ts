@@ -1,0 +1,127 @@
+/**
+ * 匯出 PDF（SPEC §14.3）：在主視窗裡建一個列印版面（#print-root），列印時只顯示它（@media print），
+ * 桌面版用 WebView2 直接存成 PDF；做不到時（或瀏覽器開發模式）改開系統列印視窗。
+ *
+ * 版面：封面（專案名、匯出時間、範圍）→ 目錄 → 每一刷從新的一頁開始（頁首：麵包屑、刷名、日期、最近分數）；
+ * 完整版在每一刷後面附 AI 對話與評分。頁碼由 WebView2 印在頁尾。
+ */
+import { escapeHtml, hydrate, renderMarkdown } from "../lib/markdown";
+import type { PackJson } from "../pack/types";
+import type { CollectedAttempt } from "./run";
+
+export interface PrintOptions {
+  pack: PackJson;
+  items: CollectedAttempt[];
+  full: boolean;
+  scope: string;
+}
+
+const MODE_NAME: Record<string, string> = { hint: "提示", step: "寫一步", reveal: "看詳解", teach: "教我下一段", feynman: "挑毛病", assess: "評分" };
+
+function attemptHeader(it: CollectedAttempt): string {
+  const latest = it.records[it.records.length - 1];
+  const date = new Date(it.attempt.updatedAt || it.meta.createdAt).toLocaleString();
+  return `<header class="pr-head">
+    <div class="pr-crumbs">${it.unit.crumbs.map(escapeHtml).join(" › ")}</div>
+    <h2>${escapeHtml(it.meta.name)}</h2>
+    <div class="pr-meta">建立 ${escapeHtml(new Date(it.meta.createdAt).toLocaleDateString())}　·　最後修改 ${escapeHtml(date)}　·　${latest ? `最近評分 <b>${latest.score}／10</b>` : "尚未評分"}</div>
+  </header>`;
+}
+
+function chatHtml(it: CollectedAttempt): string {
+  if (!it.attempt.chat.length) return "";
+  const rows = it.attempt.chat
+    .map((m) => {
+      if (m.assessment) return `<div class="pr-msg pr-ai"><b>📝 評分</b>：${m.assessment.score}／10</div>`;
+      const who = m.role === "user" ? `🧑 學生${m.mode && MODE_NAME[m.mode] ? `（${MODE_NAME[m.mode]}）` : ""}` : "🤖 AI 家教";
+      return `<div class="pr-msg ${m.role === "user" ? "pr-user" : "pr-ai"}"><div class="pr-who">${who}</div><div class="md">${renderMarkdown(m.text)}</div></div>`;
+    })
+    .join("");
+  return `<section class="pr-chat"><h3>AI 對話</h3>${rows}</section>`;
+}
+
+function recordsHtml(it: CollectedAttempt): string {
+  if (!it.records.length) return "";
+  const cards = it.records
+    .map((r) => {
+      const rows = r.breakdown
+        .map((b) => `<tr><th>${escapeHtml(b.label)}</th><td>${b.score}／${b.max}</td><td>${escapeHtml(b.note ?? "")}</td></tr>`)
+        .join("");
+      const list = (t: string, xs: string[]) => (xs.length ? `<p><b>${t}</b></p><ul>${xs.map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul>` : "");
+      return `<div class="pr-assess"><div class="pr-score">${r.score}<small>／10</small>　<span>${escapeHtml(new Date(r.time).toLocaleString())}</span></div><table>${rows}</table>${list("做得好的地方", r.strengths)}${list("待加強", r.weaknesses)}${list("下一步建議", r.suggestions)}</div>`;
+    })
+    .join("");
+  return `<section class="pr-records"><h3>學習成效分析</h3>${cards}</section>`;
+}
+
+/** 建立列印版面，回傳根元素與清理函式（釋放圖檔網址、移除元素）。 */
+export async function buildPrintRoot(o: PrintOptions): Promise<{ root: HTMLElement; dispose(): void }> {
+  document.getElementById("print-root")?.remove();
+  const urls: string[] = [];
+  const root = document.createElement("div");
+  root.id = "print-root";
+  const toc = o.items.map((it, i) => `<li><a href="#pr-${i}">${escapeHtml([...it.unit.crumbs, it.meta.name].join(" › "))}</a></li>`).join("");
+  const sections = o.items
+    .map((it, i) => {
+      const resolve = (path: string) => {
+        const svg = it.attempt.figures[path];
+        if (!svg) return undefined;
+        const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+        urls.push(url);
+        return url;
+      };
+      const board = it.attempt.markdown.trim() ? renderMarkdown(it.attempt.markdown, resolve) : `<p class="pr-empty">（白板是空的）</p>`;
+      return `<article class="pr-attempt" id="pr-${i}">${attemptHeader(it)}<div class="md pr-board">${board}</div>${o.full ? recordsHtml(it) + chatHtml(it) : ""}</article>`;
+    })
+    .join("");
+  root.innerHTML = `<section class="pr-cover">
+      <div class="pr-brand">AI-Tutor-Maieutic</div>
+      <h1>${escapeHtml(o.pack.title)}</h1>
+      <p>${escapeHtml(o.scope)}　·　${o.full ? "完整版" : "精簡版"}</p>
+      <p>匯出時間：${escapeHtml(new Date().toLocaleString())}　·　共 ${o.items.length} 刷</p>
+    </section>
+    <section class="pr-toc"><h2>目錄</h2><ol>${toc}</ol></section>
+    ${sections}`;
+  // 版面放在畫面外：延遲載入的圖片永遠不會載入，改成立即載入
+  root.querySelectorAll("img").forEach((img) => img.setAttribute("loading", "eager"));
+  document.body.appendChild(root);
+  await hydrate(root);
+  // 等圖片與字型都好了再列印（每張最多等 10 秒，壞掉的圖不會卡住整個匯出）
+  const wait = <T,>(p: Promise<T>) => Promise.race([p.catch(() => undefined), new Promise((r) => setTimeout(r, 10_000))]);
+  await Promise.all([...root.querySelectorAll("img")].map((img) => wait(img.decode())));
+  await wait(document.fonts?.ready ?? Promise.resolve());
+  return {
+    root,
+    dispose() {
+      root.remove();
+      urls.forEach((u) => URL.revokeObjectURL(u));
+    },
+  };
+}
+
+function isTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/**
+ * 列印成 PDF。桌面版：path 給了就直接存檔（WebView2 PrintToPdf），失敗時改開系統列印視窗。
+ * 回傳 "saved"（已存檔）或 "dialog"（開了列印視窗，請使用者選「另存為 PDF」）。
+ */
+export async function printToPdf(title: string, path: string | null): Promise<"saved" | "dialog"> {
+  document.documentElement.classList.add("printing");
+  try {
+    if (isTauri() && path) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("print_to_pdf", { path, title });
+        return "saved";
+      } catch (e) {
+        console.warn("PrintToPdf 失敗，改用系統列印", e);
+      }
+    }
+    window.print();
+    return "dialog";
+  } finally {
+    document.documentElement.classList.remove("printing");
+  }
+}

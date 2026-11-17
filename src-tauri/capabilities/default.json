@@ -1,14 +1,19 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主視窗的權限：讀寫 app data 目錄、系統對話框、用系統瀏覽器開啟網址",
-  "windows": ["main"],
+  "description": "主視窗的權限：讀寫 app data 目錄、系統對話框、用系統瀏覽器開啟網址、匯出到使用者選的資料夾（由對話框授權範圍）",
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "dialog:default",
     "opener:default",
     "fs:default",
     "fs:allow-appdata-read-recursive",
-    "fs:allow-appdata-write-recursive"
+    "fs:allow-appdata-write-recursive",
+    "fs:allow-write-file",
+    "fs:allow-mkdir",
+    "fs:allow-exists"
   ]
 }

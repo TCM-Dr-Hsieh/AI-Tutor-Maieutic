@@ -9,7 +9,7 @@ import { t } from "../i18n";
 import { hydrate, renderMarkdown } from "../lib/markdown";
 import { findImages, isExternal, resolveInside } from "../pack/markdown";
 import { packPath } from "../projects/projects";
-import type { FileStore } from "../storage/fs";
+import { mediaUrl, type FileStore } from "../storage/fs";
 import { mimeOf } from "./usePackMarkdown";
 import { cueAt, formatClock, narrationCues, type SlidesDeck } from "./video";
 
@@ -51,7 +51,7 @@ export default function SlidesPlayer(props: { store: FileStore; projectId: strin
   // 圖片與音檔轉成 object URL
   useEffect(() => {
     let cancelled = false;
-    const urls: string[] = [];
+    const releases: Array<() => void> = [];
     (async () => {
       const slidesDir = deck.slidesPath.includes("/") ? deck.slidesPath.slice(0, deck.slidesPath.lastIndexOf("/")) : "";
       const images = new Map<string, string>();
@@ -61,9 +61,9 @@ export default function SlidesPlayer(props: { store: FileStore; projectId: strin
           const rel = resolveInside(slidesDir, target);
           if (!rel) continue;
           try {
-            const url = URL.createObjectURL(await store.readBlob(packPath(projectId, rel), mimeOf(rel)));
-            urls.push(url);
-            images.set(target, url);
+            const m = await mediaUrl(store, packPath(projectId, rel), mimeOf(rel));
+            releases.push(m.release);
+            images.set(target, m.url);
           } catch {
             /* 找不到的圖片顯示為破圖 */
           }
@@ -73,9 +73,9 @@ export default function SlidesPlayer(props: { store: FileStore; projectId: strin
       for (const tm of deck.timing ?? []) {
         if (!tm.audio || audio.has(tm.audio)) continue;
         try {
-          const url = URL.createObjectURL(await store.readBlob(packPath(projectId, tm.audio), audioMime(tm.audio)));
-          urls.push(url);
-          audio.set(tm.audio, url);
+          const m = await mediaUrl(store, packPath(projectId, tm.audio), audioMime(tm.audio));
+          releases.push(m.release);
+          audio.set(tm.audio, m.url);
         } catch {
           /* 找不到音檔：該頁改為計時停留 */
         }
@@ -84,7 +84,7 @@ export default function SlidesPlayer(props: { store: FileStore; projectId: strin
     })().catch((e: unknown) => !cancelled && setError((e as Error).message));
     return () => {
       cancelled = true;
-      urls.forEach((u) => URL.revokeObjectURL(u));
+      releases.forEach((r) => r());
     };
   }, [store, projectId, deck]);
 

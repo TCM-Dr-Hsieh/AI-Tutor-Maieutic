@@ -1182,3 +1182,168 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- 列印版面（匯出 PDF） ---------- */
+#print-root {
+  position: fixed;
+  left: -100000px;
+  top: 0;
+  width: 720px;
+  background: #fff;
+  color: #111;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.pr-cover {
+  text-align: center;
+  padding: 220px 0 0;
+}
+.pr-brand {
+  color: #2f5bd3;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+.pr-cover h1 {
+  font-size: 30px;
+  margin: 18px 0;
+}
+.pr-toc ol {
+  padding-left: 22px;
+}
+.pr-toc a {
+  color: inherit;
+  text-decoration: none;
+}
+.pr-head {
+  border-bottom: 2px solid #2f5bd3;
+  padding-bottom: 6px;
+  margin-bottom: 14px;
+}
+.pr-crumbs {
+  color: #666;
+  font-size: 12px;
+}
+.pr-head h2 {
+  margin: 4px 0;
+  font-size: 20px;
+}
+.pr-meta {
+  color: #555;
+  font-size: 12px;
+}
+.pr-board img {
+  max-width: 100%;
+}
+.pr-empty {
+  color: #888;
+}
+.pr-chat,
+.pr-records {
+  margin-top: 22px;
+  border-top: 1px dashed #bbb;
+  padding-top: 8px;
+}
+.pr-msg {
+  border-left: 3px solid #cbd5e1;
+  padding: 2px 10px;
+  margin: 8px 0;
+  font-size: 13.5px;
+}
+.pr-msg.pr-user {
+  border-left-color: #2f5bd3;
+}
+.pr-who {
+  font-weight: 700;
+  font-size: 12px;
+  color: #444;
+}
+.pr-assess {
+  border: 1px solid #c7d7fe;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.pr-score {
+  font-size: 22px;
+  font-weight: 800;
+  color: #2f5bd3;
+}
+.pr-score small,
+.pr-score span {
+  font-size: 12px;
+  color: #666;
+  font-weight: 400;
+}
+.pr-assess table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.pr-assess th,
+.pr-assess td {
+  border-top: 1px solid #e5e7eb;
+  padding: 3px 4px;
+  text-align: left;
+  vertical-align: top;
+}
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm 14mm 16mm;
+  }
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+  body > *:not(#print-root) {
+    display: none !important;
+  }
+  #print-root {
+    position: static;
+    left: auto;
+    width: auto;
+    font-size: 11pt;
+  }
+  .pr-cover {
+    padding-top: 30vh;
+    break-after: page;
+  }
+  .pr-toc {
+    break-after: page;
+  }
+  .pr-attempt + .pr-attempt {
+    break-before: page;
+  }
+  img,
+  svg,
+  table,
+  .katex-display,
+  .mermaid-block,
+  .smiles-block,
+  .reaction-block,
+  .pr-assess {
+    break-inside: avoid;
+  }
+}
+.export-group {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 12px 10px;
+  margin: 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.export-group legend {
+  font-size: 12.5px;
+  color: var(--muted);
+  padding: 0 4px;
+}
+.connect-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0 2px;
+}

@@ -26,6 +26,15 @@ export interface FileStore {
   list(dir: string): Promise<DirEntry[]>;
   /** 刪除檔案或整個資料夾；不存在時不報錯。 */
   remove(path: string): Promise<void>;
+  /** 可以直接播放的網址（桌面版：asset 協定，從磁碟串流、不讀進記憶體）。沒有時用 readBlob。 */
+  fileUrl?(path: string): Promise<string>;
+}
+
+/** 影片、音檔、圖片的播放網址；用完呼叫 release（Blob 網址才需要釋放）。 */
+export async function mediaUrl(store: FileStore, path: string, type = ""): Promise<{ url: string; release(): void }> {
+  if (store.fileUrl) return { url: await store.fileUrl(path), release: () => undefined };
+  const url = URL.createObjectURL(await store.readBlob(path, type));
+  return { url, release: () => URL.revokeObjectURL(url) };
 }
 
 export class NotFoundError extends Error {

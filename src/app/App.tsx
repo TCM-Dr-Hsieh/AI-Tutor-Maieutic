@@ -10,6 +10,7 @@ import SettingsDialog from "../components/SettingsDialog";
 import { LlmError } from "../agent/openrouter";
 import { t } from "../i18n";
 import { effectiveApiKey, hasAiConsent, loadDevKey, loadSettings, saveSettings, type Settings } from "../lib/settings";
+import { loadSettingsWithKey, storeApiKey } from "../lib/secrets";
 import { filesFromZip } from "../pack/sources";
 import type { PackFiles } from "../pack/validate";
 import { loadProjectIndex } from "../projects/projectIndex";
@@ -21,6 +22,7 @@ import { getStore } from "../storage";
 import { ConsentDeclinedError, type AiAccess, type AiConnection } from "./ai";
 import AppSidebar from "./AppSidebar";
 import ConfirmDialog from "./ConfirmDialog";
+import ExportDialog from "./ExportDialog";
 import ImportPackDialog from "./ImportPackDialog";
 import { ancestorKeys, buildTree, navKey, parseNavKey, sessionOfTarget, sessionTarget, targetExists, type NavTarget, type ProjectIndex } from "./nav";
 import ProjectCover from "./ProjectCover";
@@ -32,6 +34,7 @@ type Dialog =
   | null
   | { kind: "import"; files?: PackFiles }
   | { kind: "settings" }
+  | { kind: "export" }
   | { kind: "delete"; project: ProjectInfo }
   | { kind: "deleteAttempt"; session: SessionRef; id: string; name: string };
 
@@ -83,6 +86,31 @@ export default function App() {
   useEffect(() => {
     void refresh();
     void loadDevKey().then(setDevKey);
+    // 桌面版：金鑰在 Windows 認證管理員（舊版存在設定裡的會搬過去）
+    loadSettingsWithKey()
+      .then((s) => {
+        settingsRef.current = s;
+        setSettings(s);
+      })
+      .catch((e: unknown) => setError(`讀取金鑰失敗：${(e as Error).message}`));
+    // 桌面版自我測試（AI_TUTOR_SELFTEST）：跑完原生功能的檢查就結束程式
+    if ("__TAURI_INTERNALS__" in window) {
+      void import("./selftest").then(async ({ selftestDir, runSelftest }) => {
+        const dir = await selftestDir();
+        if (dir) await runSelftest(dir);
+      });
+    }
+    // 瀏覽器開發模式：從 OpenRouter 授權頁回來
+    import("../lib/openrouterConnect")
+      .then(({ finishBrowserConnect }) => finishBrowserConnect())
+      .then((key) => {
+        if (!key) return;
+        const s = { ...settingsRef.current, apiKey: key };
+        settingsRef.current = s;
+        saveSettings(s);
+        setSettings(s);
+      })
+      .catch((e: unknown) => setError(`連結 OpenRouter 失敗：${(e as Error).message}`));
   }, [refresh]);
 
   const current = projects?.find((p) => p.id === currentId) ?? null;
@@ -337,6 +365,15 @@ export default function App() {
           setDialog({ kind: "settings" });
           closeDrawer();
         }}
+        onExport={
+          current && pack && index
+            ? () => {
+                void sessionHandle.current?.flush();
+                setDialog({ kind: "export" });
+                closeDrawer();
+              }
+            : undefined
+        }
         onHome={() => {
           if (aiBusyRef.current) return;
           setCurrentId(null);
@@ -408,13 +445,18 @@ export default function App() {
           hasDevKey={!!devKey}
           onSave={(s) => {
             // 換了 API 網址、金鑰或撤回同意：進行中的 AI 請求在送出下一個請求前會停止（見 connect 的 guard）
+            const keyChanged = s.apiKey !== settingsRef.current.apiKey;
             settingsRef.current = s;
             saveSettings(s);
             setSettings(s);
             setDialog(null);
+            if (keyChanged) void storeApiKey(s.apiKey).catch((e: unknown) => setError(`儲存金鑰失敗：${(e as Error).message}`));
           }}
           onClose={() => setDialog(null)}
         />
+      )}
+      {dialog?.kind === "export" && current && pack && index && (
+        <ExportDialog store={store} projectId={current.id} pack={pack} index={index} target={target} records={records} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === "delete" && (
         <ConfirmDialog

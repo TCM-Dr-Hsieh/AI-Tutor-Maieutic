@@ -823,15 +823,15 @@ C1=CCCCC1 --[Br2][CCl4]--> BrC1CCCCC1Br
 
 完整版再加上：每一刷的 `chat.md`（AI 對話紀錄）、`analysis.md`（這一刷的評分紀錄）；專案根目錄的 `analytics.jsonl` 與最新的專案分析報告。
 
-- `note.md` 裡的圖檔路徑改寫成 `images/*.png`；Mermaid 與 SMILES 區塊轉成 PNG 圖片，原始碼保留在 HTML 註解中。
+- `note.md` 裡的圖檔路徑改寫成 `images/*.png`（原始 SVG 放 `images/_source/`）；Mermaid、SMILES、```` ```reaction ```` 區塊轉成 PNG 圖片，原始碼存成 `images/_source/block-N.<語言>`，並在圖片後面用 HTML 註解註明檔名（原始碼常含 `-->`，不能直接放進 HTML 註解）。PNG 畫不出來時改用 SVG。數學式與化學方程式保留 `$...$` 原文。已刪除的刷、白板與對話都是空的刷不匯出。
 - 紅筆依 §10.3 呈現。
-- 桌面版：選擇資料夾後直接寫入。Android：輸出 `.zip`，透過系統分享面板存檔。
+- 桌面版：選擇資料夾後直接寫入；同名資料夾已存在時改用「名稱（2）」，不覆蓋。瀏覽器開發模式與 Android：輸出 `.zip`（Android 透過系統分享面板存檔）。
 
 ### 14.3 PDF
 
 - 範圍同上，**一律合成一份 PDF**：封面（專案名、匯出時間）→ 目錄 → 每一刷從新的一頁開始，頁首是麵包屑、刷名、日期、最近分數。
 - 數學式、圖片、紅筆（紅色）照實呈現；完整版在每一刷後面附 AI 對話與評分。
-- 實作：專用的列印版面（HTML + 列印 CSS）。Windows 用 WebView2 的 PrintToPdf 直接存檔（不跳列印視窗）；Android 用系統列印的「另存為 PDF」。（M2 先驗證 WebView2 PrintToPdf 在 Tauri 中的呼叫方式。）
+- 實作：在主視窗建立列印版面（`#print-root`，列印時只顯示它），A4 直式；頁首的專案名與頁尾的頁碼由 WebView2 印出。Windows 用 WebView2 的 PrintToPdf 直接存檔（Rust：`with_webview` 取得 `ICoreWebView2_7`，2026-11 驗證可行）；失敗時改開系統列印視窗（選「Microsoft Print to PDF」）。Android 用系統列印的「另存為 PDF」。
 
 ---
 
@@ -887,8 +887,9 @@ C1=CCCCC1 --[Br2][CCl4]--> BrC1CCCCC1Br
 
 - 設定頁的「連結 OpenRouter」：開啟系統瀏覽器登入 OpenRouter → 授權 → App 取得**使用者自己帳號**的金鑰。
 - 桌面：本機回呼網址（`http://localhost:<隨機埠>/callback`，OpenRouter 文件支援）。Android：先用「不帶回呼網址、使用者複製授權碼貼回 App」的方式；之後評估用 GitHub Pages 頁面轉回 App。
+- 授權頁預填：金鑰名稱「AI-Tutor-Maieutic」（不帶裝置名稱）、額度上限 5 美元（使用者可以在授權頁修改；學生使用時避免意外花太多錢）。`state` 參數防 CSRF。
 - 也可以手動貼上任何 OpenAI 相容服務的網址與金鑰。
-- 金鑰存在作業系統的安全儲存區（Windows 認證管理員、Android Keystore），不寫進 `settings.json`、不同步、不出現在網址與紀錄中。
+- 金鑰存在作業系統的安全儲存區（Windows 認證管理員、Android Keystore），不寫進 `settings.json`、不同步、不出現在網址與紀錄中。舊版存在設定裡的金鑰，第一次啟動時搬進認證管理員並從設定移除。瀏覽器開發模式照舊存在 localStorage（只限開發）。
 - 開發模式沿用參考專案的 `.env.local`（`DEV_OPENROUTER_KEY`，只交給本機頁面）。
 
 ### 16.3 免費模式
@@ -912,6 +913,7 @@ C1=CCCCC1 --[Br2][CCl4]--> BrC1CCCCC1Br
 | 識別碼 | `io.github.tcmdrhsieh.aitutormaieutic`（Tauri identifier、Android applicationId；Google Play 上架後不能改） |
 | 顯示名稱 | AI-Tutor-Maieutic（商店名稱上架前再確認沒有撞名） |
 | 隱私權政策 | GitHub Pages：`https://tcm-dr-hsieh.github.io/AI-Tutor-Maieutic/privacy`（repo 公開後才能用 GitHub Pages 的免費方案；若 repo 維持私人，改放在另一個公開 repo） |
+| Windows 安裝檔（M2） | NSIS，安裝在目前使用者（不需要系統管理員權限），安裝畫面繁中／英文；不做程式碼簽章（安裝時 Windows 會警告「未知的發行者」）、不做自動更新（正式版由 Store 更新） |
 | Microsoft Store | 以 MSIX 上架，由 Store 簽章（不需自備程式碼簽章憑證）；Tauri 輸出 MSIX 的方式在 M4 驗證 |
 | Google Play | 開發者帳號 US$25；AAB＋Play App Signing；新的個人帳號要先找 12 位測試者封閉測試 14 天才能正式上架 |
 | 分級 | 13 歲以上、一般用途；資料安全表單：我們不蒐集資料，資料會送到使用者選擇的 AI 服務 |

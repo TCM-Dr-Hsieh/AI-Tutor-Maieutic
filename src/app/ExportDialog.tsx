@@ -1,0 +1,149 @@
+/**
+ * 匯出（SPEC §14）：範圍依左欄目前選取的節點；Markdown（資料夾或 .zip）或一份合成的 PDF；精簡或完整版。
+ */
+import { useMemo, useState } from "react";
+import Modal from "../components/Modal";
+import { t } from "../i18n";
+import type { PackJson } from "../pack/types";
+import { safeName, scopeLabel } from "../export/paths";
+import type { AssessmentRecord } from "../session/analytics";
+import type { FileStore } from "../storage/fs";
+import type { NavTarget, ProjectIndex } from "./nav";
+
+type Format = "md" | "pdf";
+
+const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export default function ExportDialog(props: {
+  store: FileStore;
+  projectId: string;
+  pack: PackJson;
+  index: ProjectIndex;
+  target: NavTarget;
+  records: AssessmentRecord[];
+  onClose(): void;
+}) {
+  const { store, projectId, pack, index, target, records } = props;
+  const [format, setFormat] = useState<Format>("md");
+  const [full, setFull] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<string | null>(null);
+  const [result, setResult] = useState<{ text: string; reveal?: () => Promise<void> } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const scope = useMemo(() => scopeLabel(pack, target, index), [pack, target, index]);
+
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      const [{ collectAttempts, exportMarkdown }] = await Promise.all([import("../export/run")]);
+      setProgress(t("export.collecting"));
+      const items = await collectAttempts(store, projectId, pack, index, target, records);
+      if (!items.length) throw new Error(t("export.nothing"));
+      if (format === "md") {
+        const [{ browserRenderer }, sinks] = await Promise.all([import("../export/render"), import("../export/sinks")]);
+        let sink;
+        if (isTauri()) {
+          const { open } = await import("@tauri-apps/plugin-dialog");
+          const dir = await open({ directory: true, recursive: true, title: t("export.pickFolder") });
+          if (!dir || Array.isArray(dir)) return;
+          sink = new sinks.FolderSink(dir);
+        } else sink = new sinks.ZipSink();
+        const r = await exportMarkdown({
+          pack,
+          items,
+          full,
+          sink,
+          renderer: browserRenderer,
+          onProgress: (d, n) => setProgress(t("export.progress", { done: d, total: n })),
+        });
+        setResult({ text: t("export.doneMd", { n: r.attempts, location: r.location }), reveal: r.reveal });
+      } else {
+        const { buildPrintRoot, printToPdf } = await import("../export/print");
+        let path: string | null = null;
+        if (isTauri()) {
+          const { save } = await import("@tauri-apps/plugin-dialog");
+          path = await save({ defaultPath: `${safeName(pack.title)}.pdf`, filters: [{ name: "PDF", extensions: ["pdf"] }], title: t("export.pickPdf") });
+          if (!path) return;
+        }
+        setProgress(t("export.layout", { n: items.length }));
+        const doc = await buildPrintRoot({ pack, items, full, scope });
+        try {
+          setProgress(t("export.printing"));
+          const how = await printToPdf(pack.title, path);
+          if (how === "saved" && path) {
+            const saved = path;
+            setResult({
+              text: t("export.donePdf", { n: items.length, location: saved }),
+              reveal: async () => {
+                const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
+                await revealItemInDir(saved);
+              },
+            });
+          } else setResult({ text: t("export.printDialog") });
+        } finally {
+          doc.dispose();
+        }
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  };
+
+  return (
+    <Modal
+      title={t("export.title")}
+      onClose={() => !busy && props.onClose()}
+      footer={
+        <>
+          <div className="spacer" />
+          <button type="button" className="btn" disabled={busy} onClick={props.onClose}>
+            {t("common.close")}
+          </button>
+          <button type="button" className="btn primary" disabled={busy} onClick={() => void run()}>
+            {busy ? t("export.running") : t("export.start")}
+          </button>
+        </>
+      }
+    >
+      <p>
+        {t("export.scope")}：<b>{scope}</b>
+      </p>
+      <p className="muted small">{t("export.scopeHint")}</p>
+      <fieldset className="export-group">
+        <legend>{t("export.format")}</legend>
+        <label className="inline-check">
+          <input type="radio" checked={format === "md"} onChange={() => setFormat("md")} /> {t("export.md")}
+        </label>
+        <label className="inline-check">
+          <input type="radio" checked={format === "pdf"} onChange={() => setFormat("pdf")} /> {t("export.pdf")}
+        </label>
+      </fieldset>
+      <fieldset className="export-group">
+        <legend>{t("export.content")}</legend>
+        <label className="inline-check">
+          <input type="radio" checked={!full} onChange={() => setFull(false)} /> {t("export.lean")}
+        </label>
+        <label className="inline-check">
+          <input type="radio" checked={full} onChange={() => setFull(true)} /> {t("export.full")}
+        </label>
+      </fieldset>
+      {progress && <p className="muted">{progress}</p>}
+      {error && <p className="warn">{error}</p>}
+      {result && (
+        <p className="ok-text">
+          ✓ {result.text}{" "}
+          {result.reveal && (
+            <button type="button" className="btn small" onClick={() => void result.reveal!()}>
+              {t("export.reveal")}
+            </button>
+          )}
+        </p>
+      )}
+    </Modal>
+  );
+}

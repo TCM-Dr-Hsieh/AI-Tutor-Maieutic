@@ -1,11 +1,36 @@
 import { useState } from "react";
 import Modal from "./Modal";
 import { DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, type Settings } from "../lib/settings";
+import { isTauri } from "../lib/secrets";
 
 export default function SettingsDialog(props: { settings: Settings; hasDevKey?: boolean; onSave(s: Settings): void; onClose(): void }) {
   // 勾選框顯示的是「對目前這個 API 網址」的同意
   const [s, setS] = useState<Settings>({ ...props.settings, aiConsent: hasAiConsent(props.settings) });
   const [show, setShow] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [connectMsg, setConnectMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const connect = async () => {
+    setConnectMsg(null);
+    setConnecting(true);
+    try {
+      const { connectOpenRouter } = await import("../lib/openrouterConnect");
+      const key = await connectOpenRouter();
+      if (key) {
+        // 一鍵連結的金鑰一定是 OpenRouter：網址改回預設
+        setS((x) => ({ ...x, apiKey: key, baseUrl: DEFAULT_SETTINGS.baseUrl, aiConsent: x.baseUrl === DEFAULT_SETTINGS.baseUrl ? x.aiConsent : false }));
+        setConnectMsg({ ok: true, text: "已取得你的 OpenRouter 金鑰。按「儲存」後生效。" });
+      }
+    } catch (e) {
+      setConnectMsg({ ok: false, text: (e as Error).message });
+    } finally {
+      setConnecting(false);
+    }
+  };
+  const cancelConnect = async () => {
+    const { cancelDesktop } = await import("../lib/openrouterConnect");
+    await cancelDesktop();
+  };
   const up = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((x) => ({ ...x, [k]: v }));
   // 換了 API 網址（資料會送到別的服務）就要重新同意
   const setBaseUrl = (url: string) => setS((x) => ({ ...x, baseUrl: url, aiConsent: url === props.settings.baseUrl ? hasAiConsent(props.settings) : false }));
@@ -39,7 +64,22 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
             <input type={show ? "text" : "password"} value={s.apiKey} onChange={(e) => up("apiKey", e.target.value.trim())} placeholder="sk-or-..." autoComplete="off" />
             <button type="button" className="btn small" onClick={() => setShow((v) => !v)}>{show ? "隱藏" : "顯示"}</button>
           </div>
-          <span className="muted small">金鑰只存在這台裝置，請求直接從這台裝置送到下面的 API 網址，不會經過我們的伺服器。費用由金鑰的擁有者負擔。</span>
+          <div className="connect-row">
+            <button type="button" className="btn small primary" disabled={connecting} onClick={() => void connect()}>
+              {connecting ? "等待你在瀏覽器完成授權…" : "🔗 一鍵連結 OpenRouter"}
+            </button>
+            {connecting && isTauri() && (
+              <button type="button" className="btn small" onClick={() => void cancelConnect()}>
+                取消
+              </button>
+            )}
+          </div>
+          {connectMsg && <span className={connectMsg.ok ? "ok-text small" : "warn small"}>{connectMsg.text}</span>}
+          <span className="muted small">
+            一鍵連結會用瀏覽器開啟 OpenRouter，登入並授權後取得「你自己帳號」的金鑰（預填額度上限 5 美元，可以在授權頁修改）。
+            {isTauri() ? "金鑰存在 Windows 認證管理員，" : "金鑰只存在這台裝置，"}
+            請求直接從這台裝置送到下面的 API 網址，不會經過我們的伺服器。費用由金鑰的擁有者負擔。
+          </span>
           {props.hasDevKey && !s.apiKey && (
             <span className="muted small">
               {isDefaultEndpoint(s.baseUrl)

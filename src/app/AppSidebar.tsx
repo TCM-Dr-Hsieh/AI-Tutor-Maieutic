@@ -21,6 +21,8 @@ export default function AppSidebar(props: {
   onDeleteAttempt(session: SessionRef, id: string, name: string): void;
   onImport(): void;
   onSettings(): void;
+  /** 匯出目前選取的範圍（沒有開啟專案時不顯示） */
+  onExport?(): void;
   onHome(): void;
   /** 窄螢幕的抽屜模式：關閉抽屜 */
   onClose?(): void;
@@ -89,6 +91,11 @@ export default function AppSidebar(props: {
       </section>
 
       <div className="sidebar-bottom">
+        {props.onExport && (
+          <button type="button" className="side-btn" disabled={props.locked} onClick={props.onExport}>
+            {t("export.button")}
+          </button>
+        )}
         <button type="button" className="side-btn" onClick={props.onSettings}>
           {t("side.settings")}
         </button>

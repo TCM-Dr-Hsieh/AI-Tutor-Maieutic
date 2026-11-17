@@ -100,7 +100,9 @@ export async function loadDevKey(): Promise<string> {
 
 export function saveSettings(s: Settings): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(s));
+    // 桌面版的金鑰存在 Windows 認證管理員（lib/secrets.ts），不寫進設定
+    const tauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    localStorage.setItem(KEY, JSON.stringify(tauri ? { ...s, apiKey: "" } : s));
   } catch {
     /* 私密模式等情況存不了，就只在這次使用 */
   }

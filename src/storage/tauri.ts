@@ -28,8 +28,16 @@ export class TauriStore implements FileStore {
   }
 
   async readBlob(path: string, type = ""): Promise<Blob> {
-    // TODO（檢查點 5）：大型影片改用 asset protocol 串流，避免整檔讀進記憶體
     return new Blob([(await this.readBytes(path)) as BlobPart], { type });
+  }
+
+  /** asset 協定的網址：影片、音檔直接從磁碟串流（tauri.conf.json 只開放 app data 的 data/ 底下）。 */
+  async fileUrl(path: string): Promise<string> {
+    const { appDataDir, join } = await import("@tauri-apps/api/path");
+    const { convertFileSrc } = await import("@tauri-apps/api/core");
+    const full = this.full(path);
+    if (!(await exists(full, base))) throw new NotFoundError(path);
+    return convertFileSrc(await join(await appDataDir(), ...full.split("/")));
   }
 
   async writeBytes(path: string, data: Uint8Array): Promise<void> {

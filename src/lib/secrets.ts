@@ -1,0 +1,48 @@
+/**
+ * API 金鑰的存放（SPEC §16.2）：
+ * - 桌面版：Windows 認證管理員（Rust 的 secret_* 指令），不寫進設定、不同步。
+ * - 瀏覽器開發模式：照舊存在 localStorage 的設定裡（只限開發）。
+ */
+import { loadSettings, saveSettings, SETTINGS_KEY, type Settings } from "./settings";
+
+const NAME = "api-key";
+
+export function isTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+async function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+/** 存金鑰（空字串＝刪除）。 */
+export async function storeApiKey(key: string): Promise<void> {
+  if (!isTauri()) return; // 瀏覽器：由 saveSettings 一起存
+  if (key) await invoke("secret_set", { name: NAME, value: key });
+  else await invoke("secret_delete", { name: NAME });
+}
+
+/**
+ * 啟動時讀設定：桌面版從認證管理員讀金鑰。
+ * 舊版存在 localStorage 的金鑰搬進認證管理員，然後從 localStorage 移除。
+ */
+export async function loadSettingsWithKey(): Promise<Settings> {
+  const s = loadSettings();
+  if (!isTauri()) return s;
+  if (s.apiKey) {
+    await storeApiKey(s.apiKey);
+    saveSettings(s); // 桌面版的 saveSettings 不會寫入金鑰
+  }
+  const key = (await invoke<string | null>("secret_get", { name: NAME })) ?? "";
+  return { ...s, apiKey: key };
+}
+
+/** 設定裡有沒有殘留的金鑰（測試用）。 */
+export function storedSettingsHaveKey(): boolean {
+  try {
+    return !!(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings>).apiKey;
+  } catch {
+    return false;
+  }
+}

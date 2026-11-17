@@ -4,7 +4,7 @@ import { t } from "../i18n";
 import { resolveInside } from "../pack/markdown";
 import { openExternal } from "../platform/openExternal";
 import { packPath } from "../projects/projects";
-import type { FileStore } from "../storage/fs";
+import { mediaUrl, type FileStore } from "../storage/fs";
 import SlidesPlayer from "./SlidesPlayer";
 import { formatClock, loadSlidesDeck, loadVideoItems, urlWithStart, type SlidesDeck, type VideoItem } from "./video";
 
@@ -63,25 +63,29 @@ function FileItem(props: { store: FileStore; projectId: string; lectureDir: stri
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
-    const made: string[] = [];
+    const made: Array<() => void> = [];
     (async () => {
       const vdir = `${props.lectureDir}/video`;
       const vpath = resolveInside(vdir, props.item.path);
       if (!vpath) throw new Error("影片路徑不合法");
       const type = vpath.endsWith(".webm") ? "video/webm" : "video/mp4";
-      const video = URL.createObjectURL(await props.store.readBlob(packPath(props.projectId, vpath), type));
-      made.push(video);
+      // 桌面版：asset 協定從磁碟串流，大型影片不讀進記憶體
+      const v = await mediaUrl(props.store, packPath(props.projectId, vpath), type);
+      made.push(v.release);
+      const video = v.url;
       let vtt: string | undefined;
       const spath = props.item.subtitles ? resolveInside(vdir, props.item.subtitles) : null;
       if (spath) {
+        // 字幕檔很小，用 Blob 網址（避免 asset 協定的 MIME 類型問題）
         vtt = URL.createObjectURL(await props.store.readBlob(packPath(props.projectId, spath), "text/vtt"));
-        made.push(vtt);
+        const u = vtt;
+        made.push(() => URL.revokeObjectURL(u));
       }
       if (!cancelled) setUrls({ video, vtt });
     })().catch((e: unknown) => !cancelled && setError((e as Error).message));
     return () => {
       cancelled = true;
-      made.forEach((u) => URL.revokeObjectURL(u));
+      made.forEach((release) => release());
     };
   }, [props.store, props.projectId, props.lectureDir, props.item]);
   if (error) return <p className="warn">{t("video.error", { message: error })}</p>;

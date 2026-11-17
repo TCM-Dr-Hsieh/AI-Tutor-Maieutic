@@ -6,7 +6,8 @@ import "./processShim";
 import { useEffect, useRef } from "react";
 import { Editor } from "ketcher-react";
 import "ketcher-react/dist/index.css";
-import { StandaloneStructServiceProvider } from "ketcher-standalone";
+// 化學引擎（Indigo）以獨立的 .wasm 檔載入，比內嵌在 JS 裡的預設版本小約四成
+import { StandaloneStructServiceProvider } from "ketcher-standalone/dist/binaryWasm";
 import type { Ketcher } from "ketcher-core";
 
 let provider: StandaloneStructServiceProvider | null = null;
