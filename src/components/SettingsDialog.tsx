@@ -94,13 +94,25 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
           <span className="muted small">換成別的服務時，需要重新同意把內容送過去。</span>
         </label>
         <label>
-          白板 agent 模型（需要能讀圖，最好支援 tools）
+          家教 agent 模型（需要能讀圖，最好支援 tools）
           <input value={s.agentModel} onChange={(e) => up("agentModel", e.target.value.trim())} />
         </label>
         <label>
           產圖模型
           <input value={s.imageModel} onChange={(e) => up("imageModel", e.target.value.trim())} />
         </label>
+        <details className="role-models" open={!!(s.redPenModel || s.assessModel)}>
+          <summary>各角色模型（選填）</summary>
+          <p className="muted small">空白表示使用家教 agent 的模型。例如紅筆批改用比較便宜的模型、評分用比較強的模型。</p>
+          <label>
+            🖍 紅筆批改員
+            <input value={s.redPenModel} placeholder={s.agentModel} onChange={(e) => up("redPenModel", e.target.value.trim())} />
+          </label>
+          <label>
+            📝 評分員
+            <input value={s.assessModel} placeholder={s.agentModel} onChange={(e) => up("assessModel", e.target.value.trim())} />
+          </label>
+        </details>
         <div className="row">
           <label>
             工具呼叫協定

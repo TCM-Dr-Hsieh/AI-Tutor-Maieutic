@@ -90,9 +90,11 @@ export function independenceScore(stats: SessionStats, revealBeforeAnswer: boole
   } else if (used("step")) {
     score = 1;
     note = `用過 ${stats.modes.step} 次「幫我寫一步」`;
-  } else if (used("hint") || used("chat")) {
+  } else if (used("hint") || used("chat") || used("review")) {
     score = 2;
-    note = [used("hint") && `用過 ${stats.modes.hint} 次提示`, used("chat") && `問過 ${stats.modes.chat} 次問題`].filter(Boolean).join("、");
+    note = [used("hint") && `用過 ${stats.modes.hint} 次提示`, used("chat") && `問過 ${stats.modes.chat} 次問題`, used("review") && `用過 ${stats.modes.review} 次紅筆批改`]
+      .filter(Boolean)
+      .join("、");
   } else {
     score = 3;
     note = used("reveal") ? "自己寫出答案後才看詳解" : "沒有使用任何協助";
@@ -145,6 +147,8 @@ export interface AssessInput {
   checkpoints: Checkpoint[];
   /** 有結構答案（answerSmiles）的題目：程式比對的結果 */
   structure?: StructureCheck;
+  /** 評分前的紅筆批改結果（每行一個標記；沒有標記時是空字串） */
+  redPen?: string;
 }
 
 /** 結構比對的說明（給評分員與評分卡片）。 */
@@ -161,7 +165,13 @@ export interface AssessOutput {
   strengths: string[];
   weaknesses: string[];
   suggestions: string[];
-  stats: SessionStats & { coverage?: Array<{ objective: string; level: string }> };
+  stats: SessionStats & { coverage?: Array<{ objective: string; level: string }>; redPen?: Record<string, number> };
+}
+
+/** 評分前紅筆批改的結果（給評分員參考） */
+function redPenSection(input: AssessInput): string {
+  if (input.redPen === undefined) return "";
+  return `\n【紅筆批改結果（評分前由紅筆批改員批改；✗ 錯誤、⌫ 刪除附嚴重程度）】\n${input.redPen.trim() || "（紅筆沒有標出問題）"}\n請參考紅筆判斷對錯：紅筆標出的重大錯誤要反映在分數上；你認為紅筆判斷有誤時，在 note 說明理由。\n`;
 }
 
 const SOURCE_TAG: Partial<Record<EditSource, string>> = { agent: "AI", paste: "貼上", import: "匯入" };
@@ -205,7 +215,7 @@ ${p.question.trim()}
 
 【參考答案與詳解】
 ${p.answer.trim() || "（沒有提供）"}
-${reveal !== null ? `\n【看詳解那一刻的白板】\n${reveal.trim() || "（空白）"}\n` : ""}${
+${redPenSection(input)}${reveal !== null ? `\n【看詳解那一刻的白板】\n${reveal.trim() || "（空白）"}\n` : ""}${
     input.structure
       ? `\n【結構答案的程式比對】${structureNote(input.structure)}（這是 RDKit 的比對結果，請以此判斷結構是否正確，不要自己目測）\n`
       : ""
@@ -216,7 +226,7 @@ function notesPrompt(input: AssessInput): string {
   return `${COMMON_RULES}
 
 這是一份「教學筆記」：學生用費曼學習法，用自己的話把這一講教給別人。評分項目：
-- correctness（0～3）：概念有沒有錯。3 = 沒有錯誤；2 = 小錯；1 = 有重要概念錯誤；0 = 大部分錯誤或幾乎沒寫。
+- correctness（0～3）：概念有沒有錯（主要看紅筆 ✗、刪除的數量與嚴重程度）。3 = 沒有錯誤；2 = 只有小錯；1 = 有重要概念錯誤；0 = 大部分錯誤或幾乎沒寫。
 - coverage：逐條判斷每個學習目標在白板上（以學生寫的內容為主）是 "full"（完整講清楚）、"partial"（有提到但不完整）、"none"（沒有）。
 - clarity（0～2）：費曼清晰度。用自己的話、有例子或比喻、初學者看得懂、沒有堆術語。2 = 都做到；1 = 部分；0 = 照抄或堆術語。
 
@@ -228,7 +238,8 @@ function notesPrompt(input: AssessInput): string {
 ${input.objectives.map((o, i) => `${i + 1}. ${o}`).join("\n") || "（沒有列出）"}
 
 【講義（評分的依據）】
-${input.lectureBody?.trim() || "（沒有講義內容）"}`;
+${input.lectureBody?.trim() || "（沒有講義內容）"}
+${redPenSection(input)}`;
 }
 
 interface Scored {
@@ -237,11 +248,12 @@ interface Scored {
   lines: number[];
 }
 
-function extractJson(text: string): unknown {
+/** 從模型的回覆取出 JSON 物件（容許外面包了 ```json 或多了說明文字）。 */
+export function extractJson(text: string, who = "評分員"): unknown {
   const s = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
   const a = s.indexOf("{");
   const b = s.lastIndexOf("}");
-  if (a < 0 || b <= a) throw new Error("評分員沒有輸出 JSON");
+  if (a < 0 || b <= a) throw new Error(`${who}沒有輸出 JSON`);
   return JSON.parse(s.slice(a, b + 1));
 }
 

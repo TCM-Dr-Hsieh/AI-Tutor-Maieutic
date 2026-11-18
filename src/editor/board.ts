@@ -12,6 +12,8 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import { advanceBlame, blameCheckpoints, createOrigins, makeCheckpoint, type Checkpoint, type EditSource, type LineBlame, type LineOrigins } from "../lib/history";
 import { livePreview, previewEnabled, type PreviewHandlers } from "./livePreview";
+import { findMark, flashRedPen, redPen, setRedPenMarks, setRedPenVisible, type RedPenHandlers } from "./redPen";
+import type { RedPenMark } from "../session/annotations";
 
 const sourceAnn = Annotation.define<{ source: EditSource; note?: string; restoredFrom?: number }>();
 const setBlame = StateEffect.define<(EditSource | null)[]>();
@@ -89,6 +91,8 @@ export interface BoardOptions {
   initialText: string;
   checkpoints: Checkpoint[];
   handlers: PreviewHandlers;
+  /** 紅筆標記上的按鈕（略過） */
+  redPen?: RedPenHandlers;
   onChange: (c: BoardChange) => void;
   onSelection?: () => void;
 }
@@ -108,6 +112,7 @@ export class BoardController {
   private preview = new Compartment();
   private lock = new Compartment();
   private readonly onChange: BoardOptions["onChange"];
+  private flashTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(opts: BoardOptions) {
     this.onChange = opts.onChange;
@@ -140,6 +145,7 @@ export class BoardController {
           this.preview.of(previewEnabled.of(true)),
           this.lock.of([]),
           livePreview(opts.handlers),
+          redPen(opts.redPen ?? { dismiss: () => {} }),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) this.handleDocChange(u.transactions);
             if (u.selectionSet) opts.onSelection?.();
@@ -340,6 +346,28 @@ export class BoardController {
     this.view.dispatch({ effects: this.lock.reconfigure(locked ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []) });
   }
 
+  // ---------------------------------------------------------------------------
+  // 紅筆（不改白板內容）
+  // ---------------------------------------------------------------------------
+
+  setRedPen(marks: RedPenMark[]): void {
+    this.view.dispatch({ effects: setRedPenMarks.of(marks) });
+  }
+
+  setRedPenVisible(visible: boolean): void {
+    this.view.dispatch({ effects: setRedPenVisible.of(visible) });
+  }
+
+  /** 捲到某個紅筆標記並短暫標亮；標記已經不在白板上時回傳 false。 */
+  revealMark(id: string): boolean {
+    const hit = findMark(this.view.state, id);
+    if (!hit) return false;
+    this.view.dispatch({ effects: [flashRedPen.of(id), EditorView.scrollIntoView(hit.from, { y: "center" })] });
+    if (this.flashTimer) clearTimeout(this.flashTimer);
+    this.flashTimer = setTimeout(() => this.view.dispatch({ effects: flashRedPen.of(null) }), 1600);
+    return true;
+  }
+
   setPreview(enabled: boolean): void {
     this.view.dispatch({ effects: this.preview.reconfigure(previewEnabled.of(enabled)) });
   }
@@ -351,6 +379,7 @@ export class BoardController {
   destroy(): void {
     if (this.typingTimer) clearTimeout(this.typingTimer);
     if (this.blameTimer) clearTimeout(this.blameTimer);
+    if (this.flashTimer) clearTimeout(this.flashTimer);
     this.view.destroy();
   }
 }

@@ -43,6 +43,8 @@ export interface WhiteboardHost {
   getLineSources?(): string[];
   /** 化合物名稱查詢（PubChem）；設定中關閉時不提供 */
   lookupCompound?(name: string): Promise<CompoundHit>;
+  /** 呼叫紅筆批改員批改整份白板（SPEC §10）；回傳給 agent 看的結果 */
+  redPenReview?(focus: string): Promise<string>;
 }
 
 export interface ToolOutcome {
@@ -65,6 +67,9 @@ export interface TurnState {
   drawCalls?: number;
   /** 提供化學工具（自然科學的學習包） */
   chem?: boolean;
+  /** 提供紅筆批改工具（自由對話時） */
+  redPen?: boolean;
+  redPenCalls?: number;
 }
 
 const MAX_STEP_EDITS = 2;
@@ -220,6 +225,18 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
       },
     },
   },
+  red_pen_review: {
+    type: "function",
+    function: {
+      name: "red_pen_review",
+      description:
+        "請紅筆批改員批改整份白板上學生寫的內容（AI 寫的行不批改），標記會直接顯示在白板上。只有學生在這一輪明確要求批改（例如「幫我批改」「看看我哪裡寫錯」）時才呼叫，一輪最多一次。回傳標記清單，你再用 reply 引導學生先處理最重要的一個，不要直接給正確答案。",
+      parameters: {
+        type: "object",
+        properties: { focus: { type: "string", description: "學生特別在意的地方（選填，例如「第 3 段的推導」）；仍會批改整份白板" } },
+      },
+    },
+  },
   reply: {
     type: "function",
     function: {
@@ -234,11 +251,11 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
   },
 };
 
-export function toolsForMode(mode: AgentMode, chem = false): ToolDef[] {
+export function toolsForMode(mode: AgentMode, chem = false, redPen = false): ToolDef[] {
   const readOnly = READ_ONLY_MODES.includes(mode);
   const names = readOnly
     ? ["calculate", "view_figure", "reply"]
-    : ["edit_whiteboard", "draw_figure", "generate_image", "annotate_image", "view_figure", "calculate", "reply"];
+    : ["edit_whiteboard", "draw_figure", "generate_image", "annotate_image", "view_figure", "calculate", ...(redPen && mode === "chat" ? ["red_pen_review"] : []), "reply"];
   const chemNames = !chem ? [] : readOnly ? ["chem_check", "lookup_compound"] : ["draw_chem", "chem_check", "lookup_compound"];
   // reply 放在最後
   return [...names.slice(0, -1).map((n) => TOOL_DEFS[n]), ...chemNames.map((n) => CHEM_TOOL_DEFS[n]), TOOL_DEFS.reply];
@@ -312,14 +329,16 @@ export function latexWarnings(before: string, after: string): string[] {
 
 export async function executeTool(name: string, rawArgs: Record<string, unknown>, host: WhiteboardHost, turn: TurnState): Promise<ToolOutcome> {
   const args = repairLatexEscapes(rawArgs);
-  const allowed = toolsForMode(turn.mode, turn.chem).some((t) => t.function.name === name);
+  const allowed = toolsForMode(turn.mode, turn.chem, turn.redPen).some((t) => t.function.name === name);
   if (!allowed) {
     const why =
       turn.mode === "hint"
         ? "學生這一輪只要提示，不能修改白板。請直接 reply 給提示。"
         : turn.mode === "feynman"
           ? "費曼法模式下白板是學生自己的講解，你不能修改。請用 reply 追問與指出問題。"
-          : `沒有這個工具：${name}`;
+          : name === "red_pen_review"
+            ? "只有學生在自由對話中要求批改時才能用紅筆批改；學生可以自己按「🖍 批改」。"
+            : `沒有這個工具：${name}`;
     return { ok: false, content: `錯誤：${why}`, summary: `拒絕 ${name}` };
   }
   if (name === "draw_figure" || name === "draw_chem" || name === "generate_image" || name === "annotate_image") {
@@ -366,6 +385,13 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
         return await lookupTool(args, host);
       case "calculate":
         return await calculate(args);
+      case "red_pen_review": {
+        if (!host.redPenReview) return { ok: false, content: "錯誤：目前不能使用紅筆批改", summary: "紅筆批改無法使用" };
+        turn.redPenCalls = (turn.redPenCalls ?? 0) + 1;
+        if (turn.redPenCalls > 1) return { ok: false, content: "錯誤：這一輪已經批改過了，請直接 reply。", summary: "拒絕：本輪已批改" };
+        const content = await host.redPenReview(String(args.focus ?? ""));
+        return { ok: true, content, summary: "紅筆批改" };
+      }
       case "reply": {
         const message = String(args.message ?? "").trim();
         if (!message) return { ok: false, content: "錯誤：reply 的 message 不可為空", summary: "空白回覆" };

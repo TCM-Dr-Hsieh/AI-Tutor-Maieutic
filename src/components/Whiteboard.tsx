@@ -16,6 +16,7 @@ import MermaidDialog from "./MermaidDialog";
 import TableDialog from "./TableDialog";
 import SmilesDialog from "./SmilesDialog";
 import Modal from "./Modal";
+import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, locateActive, type RedPenMark } from "../session/annotations";
 
 /** 化學編輯視窗（含 RDKit、Ketcher）很大，用到時才載入 */
 const ChemEditor = lazy(() => import("../chem/ChemEditor"));
@@ -29,6 +30,22 @@ type DialogState =
   | { type: "figure"; range?: Range; initialSvg?: string; caption?: string }
   | { type: "chemfig"; range?: Range; initialSvg?: string; caption?: string };
 
+/** 紅筆（SPEC §10）：標記存在這一刷，白板只負責顯示 */
+export interface WhiteboardRedPen {
+  marks: RedPenMark[];
+  onDismiss(id: string): void;
+  onRestore(id: string): void;
+}
+
+const RED_PEN_VISIBLE_KEY = "wb.redPenVisible";
+function loadRedPenVisible(): boolean {
+  try {
+    return localStorage.getItem(RED_PEN_VISIBLE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
 export interface WhiteboardProps {
   workspaceKey: string;
   initialText: string;
@@ -41,6 +58,7 @@ export interface WhiteboardProps {
   subjectHint: string;
   /** 化合物名稱查詢（PubChem）；設定中關閉時不提供 */
   chemLookup?: (name: string) => Promise<CompoundHit>;
+  redPen?: WhiteboardRedPen;
   onChange(c: BoardChange): void;
   onReady(b: BoardController | null): void;
 }
@@ -65,6 +83,8 @@ export default function Whiteboard(p: WhiteboardProps) {
   const [readHtml, setReadHtml] = useState("");
   const [listening, setListening] = useState(false);
   const [voiceHelp, setVoiceHelp] = useState(false);
+  const [redPenVisible, setRedPenVisible] = useState(loadRedPenVisible);
+  const [redPenOpen, setRedPenOpen] = useState(false);
   const recRef = useRef<SpeechRec | null>(null);
   const propsRef = useRef(p);
   propsRef.current = p;
@@ -78,6 +98,7 @@ export default function Whiteboard(p: WhiteboardProps) {
         resolveAsset: (path) => propsRef.current.resolveAsset(path),
         edit: (kind, from, to, content, extra) => openEditor(kind, from, to, content, extra),
       },
+      redPen: { dismiss: (id) => propsRef.current.redPen?.onDismiss(id) },
       onChange: (c) => propsRef.current.onChange(c),
     });
     boardRef.current = board;
@@ -101,6 +122,20 @@ export default function Whiteboard(p: WhiteboardProps) {
   useEffect(() => {
     boardRef.current?.setLocked(p.locked);
   }, [p.locked]);
+
+  // 紅筆：標記與顯示開關（白板重新掛載時也要重新設定）
+  const redPenMarks = p.redPen?.marks;
+  useEffect(() => {
+    boardRef.current?.setRedPen(redPenMarks ?? []);
+  }, [redPenMarks, p.workspaceKey]);
+  useEffect(() => {
+    boardRef.current?.setRedPenVisible(redPenVisible);
+    try {
+      localStorage.setItem(RED_PEN_VISIBLE_KEY, redPenVisible ? "1" : "0");
+    } catch {
+      /* 私密模式：只在這次有效 */
+    }
+  }, [redPenVisible, p.workspaceKey]);
 
   useEffect(() => {
     if (!readMode) return;
@@ -229,6 +264,7 @@ export default function Whiteboard(p: WhiteboardProps) {
     v.focus();
   };
 
+  const activeCount = p.redPen?.marks.filter((m) => m.status === "active").length ?? 0;
   const tb = (label: string, title: string, onClick: () => void, cls = "") => (
     <button type="button" className={`tb ${cls}`} title={title} onMouseDown={(e) => e.preventDefault()} onClick={onClick} disabled={p.locked}>
       {label}
@@ -264,7 +300,37 @@ export default function Whiteboard(p: WhiteboardProps) {
             {readMode ? "✏️ 回到編輯" : "👁 閱讀模式"}
           </button>
         </div>
+        {p.redPen && (
+          <div className="tb-group">
+            <button
+              type="button"
+              className={`tb redpen-tb ${redPenOpen ? "on" : ""} ${redPenVisible ? "" : "off"}`}
+              title="紅筆批改：開關顯示、看所有標記"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setRedPenOpen((v) => !v)}
+            >
+              🖍 紅筆{activeCount ? ` (${activeCount})` : ""}
+            </button>
+          </div>
+        )}
       </div>
+
+      {p.redPen && redPenOpen && (
+        <RedPenPanel
+          redPen={p.redPen}
+          text={boardRef.current?.getText() ?? ""}
+          visible={redPenVisible}
+          onVisible={setRedPenVisible}
+          onJump={(id) => {
+            setReadMode(false);
+            setRedPenVisible(true);
+            setRedPenOpen(false);
+            // 等顯示開關生效後再捲過去
+            setTimeout(() => boardRef.current?.revealMark(id), 0);
+          }}
+          onClose={() => setRedPenOpen(false)}
+        />
+      )}
 
       {p.locked && <div className="lock-banner">🤖 AI 正在使用白板，請稍候…</div>}
 
@@ -331,5 +397,85 @@ export default function Whiteboard(p: WhiteboardProps) {
         </Modal>
       )}
     </section>
+  );
+}
+
+/** 「🖍 紅筆」清單：目前的標記（點一下跳過去）、已修改、已略過（可以恢復）。 */
+function RedPenPanel(props: { redPen: WhiteboardRedPen; text: string; visible: boolean; onVisible(v: boolean): void; onJump(id: string): void; onClose(): void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const onClose = props.onClose;
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const el = e.target as HTMLElement;
+      if (ref.current?.contains(el) || el.closest?.(".redpen-tb")) return;
+      onClose();
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [onClose]);
+  const { marks } = props.redPen;
+  const shown = locateActive({ version: 1, marks, runs: [] }, props.text);
+  let n = 0;
+  const numbered = shown.map(({ mark, loc }) => ({ mark, line: loc.line, n: mark.type === "check" ? 0 : ++n }));
+  const changed = marks.filter((m) => m.status === "changed");
+  const dismissed = marks.filter((m) => m.status === "dismissed").slice(-20).reverse();
+  const tag = (m: RedPenMark) => `${MARK_ICON[m.type]} ${MARK_LABEL[m.type]}${m.severity ? `（${SEVERITY_LABEL[m.severity]}）` : ""}`;
+  return (
+    <div className="redpen-panel" ref={ref} role="dialog" aria-label="紅筆批改">
+      <div className="redpen-panel-head">
+        <b>🖍 紅筆批改</b>
+        <label className="inline-check">
+          <input type="checkbox" checked={props.visible} onChange={(e) => props.onVisible(e.target.checked)} /> 在白板上顯示
+        </label>
+      </div>
+      {!marks.length && <p className="muted small">還沒有紅筆標記。按 AI 家教的「🖍 批改」，請紅筆批改員批改你寫的內容。</p>}
+      {numbered.length > 0 && (
+        <ol className="redpen-list">
+          {numbered.map(({ mark, line, n: num }) => (
+            <li key={mark.id}>
+              <button type="button" className={`redpen-item redpen-${mark.type}`} onClick={() => props.onJump(mark.id)}>
+                <span className="redpen-num">{mark.type === "check" ? "✓" : num}</span>
+                <span className="redpen-body">
+                  <span className="redpen-tag">
+                    {tag(mark)}　第 {line} 行
+                  </span>
+                  <span className="redpen-quote">「{mark.quote}」</span>
+                  {mark.comment && <span className="redpen-comment">{mark.comment}</span>}
+                  {mark.suggestion && <span className="redpen-comment">可以補：{mark.suggestion}</span>}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
+      {marks.length > 0 && !numbered.length && <p className="muted small">目前白板上沒有有效的紅筆標記。</p>}
+      {changed.length > 0 && (
+        <details className="redpen-more">
+          <summary>已修改（{changed.length}）：找不到原文，多半已經改過了</summary>
+          <ul>
+            {changed.map((m) => (
+              <li key={m.id}>
+                {tag(m)}「{m.quote}」{m.comment && `：${m.comment}`}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {dismissed.length > 0 && (
+        <details className="redpen-more">
+          <summary>已略過（{dismissed.length}）</summary>
+          <ul>
+            {dismissed.map((m) => (
+              <li key={m.id}>
+                {tag(m)}「{m.quote}」{m.comment && `：${m.comment}`}
+                <button type="button" className="btn small" onClick={() => props.redPen.onRestore(m.id)}>
+                  恢復
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
   );
 }

@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Whiteboard from "../components/Whiteboard";
 import type { BoardChange, BoardController } from "../editor/board";
-import { formatTimelineForAI } from "../lib/history";
+import { formatTimelineForAI, type LineBlame } from "../lib/history";
 import { hydrate } from "../lib/markdown";
 import { runAgentTurn, type HistoryTurn } from "../agent/loop";
 import { chatCompletion, ensureActive, generateImage, type LlmConfig } from "../agent/openrouter";
@@ -24,11 +24,30 @@ import { t, tOr } from "../i18n";
 import type { PackJson } from "../pack/types";
 import { appendRecord, getDeviceId, type AssessmentRecord } from "../session/analytics";
 import { runAssessment } from "../session/assess";
+import {
+  boardHash,
+  commitReview,
+  countMarks,
+  emptyAnnotations,
+  hasReviewableLines,
+  locateActive,
+  locateQuote,
+  markLine,
+  marksForPrompt,
+  needsReview,
+  relocate,
+  setMarkStatus,
+  summaryText,
+  type Annotations,
+  type ReviewTrigger,
+} from "../session/annotations";
+import { runRedPenReview } from "../session/redPenReview";
+import { roleModel } from "../lib/settings";
 import { loadAttempt, saveAttempt, uid } from "../session/attempts";
 import { imagesAsDataUrls, loadOverrides, loadSessionMaterial, saveSessionGuidance, type SessionMaterial } from "../session/material";
-import { sessionKey, type AgentTraceItem, type Attempt, type AttemptMeta, type ChatMessage, type SessionRef } from "../session/types";
+import { sessionKey, type AgentTraceItem, type Attempt, type AttemptMeta, type ChatMessage, type RedPenSummary, type SessionRef } from "../session/types";
 import type { FileStore } from "../storage/fs";
-import { ConsentDeclinedError, type AiAccess } from "./ai";
+import { ConsentDeclinedError, type AiAccess, type AiConnection } from "./ai";
 import ChatPanel, { type QuickAction } from "./ChatPanel";
 import ConfirmDialog from "./ConfirmDialog";
 import { usePackMarkdown } from "./usePackMarkdown";
@@ -54,7 +73,7 @@ export interface SessionViewProps {
   onAssessed(record: AssessmentRecord): void;
 }
 
-const MODE_ICON: Record<string, string> = { teach: "🎓", feynman: "🧑‍🏫", hint: "💡", step: "✍️", reveal: "📖", assess: "📝", quiz: "🙋" };
+const MODE_ICON: Record<string, string> = { teach: "🎓", feynman: "🧑‍🏫", hint: "💡", step: "✍️", reveal: "📖", assess: "📝", quiz: "🙋", review: "🖍" };
 
 /** 之前的對話（給 agent 當記憶）：一問一答成對，略過錯誤與評分。 */
 function historyFrom(chat: ChatMessage[]): HistoryTurn[] {
@@ -62,7 +81,8 @@ function historyFrom(chat: ChatMessage[]): HistoryTurn[] {
   for (let i = 0; i < chat.length; i++) {
     const m = chat[i];
     const next = chat[i + 1];
-    if (m.role !== "user" || m.mode === "assess") continue;
+    // 評分與紅筆批改不是和家教的對話（紅筆的結果每一輪另外附上）
+    if (m.role !== "user" || m.mode === "assess" || m.mode === "review") continue;
     if (next?.role === "assistant" && !next.error && !next.assessment) {
       out.push({ user: m.text, mode: (m.mode as AgentMode) ?? "chat", reply: next.text, actions: next.actions ?? [] });
       i++;
@@ -78,6 +98,7 @@ export default function SessionView(props: SessionViewProps) {
   const [userGuidance, setUserGuidance] = useState("");
   const [initial, setInitial] = useState<Attempt | null>(null);
   const [chat, setChat] = useState<ChatMessage[]>([]);
+  const [annotations, setAnnotations] = useState<Annotations>(emptyAnnotations);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -113,6 +134,7 @@ export default function SessionView(props: SessionViewProps) {
         setMaterial(m);
         setUserGuidance(o.guidance?.[key] ?? "");
         setChat(a.chat);
+        setAnnotations(a.annotations);
         setInitial(a);
       })
       .catch((e: unknown) => alive && setLoadError((e as Error).message));
@@ -187,15 +209,46 @@ export default function SessionView(props: SessionViewProps) {
     [schedule],
   );
 
-  const onBoardChange = useCallback(
-    (c: BoardChange) => {
+  const updateAnnotations = useCallback(
+    (fn: (a: Annotations) => Annotations) => {
       const a = attRef.current;
       if (!a) return;
-      attRef.current = { ...a, markdown: c.markdown, checkpoints: [...c.checkpoints] };
+      const next = fn(a.annotations);
+      if (next === a.annotations) return;
+      attRef.current = { ...a, annotations: next };
+      setAnnotations(next);
       schedule();
     },
     [schedule],
   );
+
+  const onBoardChange = useCallback(
+    (c: BoardChange) => {
+      const a = attRef.current;
+      if (!a) return;
+      // 紅筆跟著白板重新定位：找不到原文的改成「已修改」
+      const ann = relocate(a.annotations, c.markdown);
+      attRef.current = { ...a, markdown: c.markdown, checkpoints: [...c.checkpoints], annotations: ann };
+      if (ann !== a.annotations) setAnnotations(ann);
+      schedule();
+    },
+    [schedule],
+  );
+
+  const redPenProps = useMemo(
+    () => ({
+      marks: annotations.marks,
+      onDismiss: (id: string) => updateAnnotations((a) => setMarkStatus(a, id, "dismissed")),
+      onRestore: (id: string) => updateAnnotations((a) => relocate(setMarkStatus(a, id, "active"), attRef.current?.markdown ?? "")),
+    }),
+    [annotations.marks, updateAnnotations],
+  );
+
+  /** 對話裡的紅筆卡片：跳到白板上的那個標記 */
+  const jumpToMark = (id: string) => {
+    if (boardRef.current?.revealMark(id)) setChatOpen(false);
+    else setBanner(t("redpen.gone"));
+  };
 
   const onBoardReady = useCallback((b: BoardController | null) => {
     boardRef.current = b;
@@ -326,6 +379,72 @@ export default function SessionView(props: SessionViewProps) {
     abortRef.current = null;
   };
 
+  /**
+   * 紅筆批改一次（SPEC §10）：呼叫批改員、套用標記（取代上一次的）。回傳對話卡片用的摘要與文字。
+   * 失敗時丟出錯誤，什麼都不寫。
+   */
+  const doReview = async (conn: AiConnection, blame: LineBlame[], trigger: ReviewTrigger, focus?: string): Promise<{ summary: RedPenSummary; text: string }> => {
+    const m = material!;
+    const text = blame.map((b) => b.text).join("\n");
+    const model = roleModel(conn.settings, "redPen");
+    const runId = uid();
+    const now = new Date().toISOString();
+    const current = attRef.current!.annotations;
+    const out = await runRedPenReview(
+      conn.llm,
+      model,
+      {
+        kind: session.kind,
+        language: pack.language,
+        lectureTitle: m.lecture.title,
+        objectives: m.lecture.objectives,
+        lectureBody: session.kind === "notes" ? m.lecture.body : undefined,
+        problem: m.problem && { title: m.problem.title, question: m.problem.question, answer: m.problem.answer },
+        guidance: [m.guidance, m.problem?.guidance, userGuidance].filter((x) => x?.trim()).join("\n\n"),
+        blame,
+        // 只送白板上還找得到的略過標記
+        dismissed: current.marks.filter((x) => x.status === "dismissed" && locateQuote(text, x.quote, x.line)),
+        focus,
+      },
+      { runId, now, newId: uid },
+    );
+    ensureActive(conn.llm);
+    if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+    updateAnnotations((a) => commitReview(a, out.marks, { id: runId, time: now, trigger, model, boardHash: boardHash(text), added: out.marks.length }));
+    const summary: RedPenSummary = {
+      runId,
+      trigger,
+      items: out.marks.map((x) => ({ id: x.id, type: x.type, severity: x.severity, line: x.line, quote: x.quote, comment: x.comment, suggestion: x.suggestion })),
+    };
+    const list = out.marks.map((x, i) => `${i + 1}. ${markLine(x)}`).join("\n");
+    return { summary, text: `🖍 ${summaryText(out.marks)}${list ? `\n\n${list}` : ""}` };
+  };
+
+  /** 🖍 批改按鈕 */
+  const review = async () => {
+    const board = boardRef.current;
+    if (!board) return;
+    board.flushTyping();
+    const blame = board.currentBlame();
+    if (!hasReviewableLines(blame)) {
+      setBanner(t("redpen.empty"));
+      return;
+    }
+    const started = await begin(t("session.purposeRedPen"), t("redpen.running"));
+    if (!started) return;
+    updateChat((c) => [...c, { id: uid(), role: "user", text: t("redpen.request"), mode: "review", time: new Date().toISOString() }]);
+    try {
+      const r = await doReview(started.conn, blame, "button");
+      updateChat((c) => [...c, { id: uid(), role: "assistant", text: r.text, time: new Date().toISOString(), redPen: r.summary }]);
+    } catch (e) {
+      const err = e as Error;
+      const stopped = err.name === "AbortError";
+      updateChat((c) => [...c, { id: uid(), role: "assistant", text: stopped ? t("chat.stopped") : err.message, time: new Date().toISOString(), error: true }]);
+    } finally {
+      end();
+    }
+  };
+
   const runTurn = async (text: string, mode: AgentMode) => {
     const started = await begin(t("session.purposeTutor"));
     if (!started) return;
@@ -340,6 +459,19 @@ export default function SessionView(props: SessionViewProps) {
       const input = promptInput(m);
       const ctx = buildContext(input);
       const images = m.problem ? await imagesAsDataUrls(store, projectId, m.problem.images) : [];
+      // 學生在對話中要求批改時，家教 agent 透過工具呼叫同一個紅筆批改員
+      let turnReview: RedPenSummary | undefined;
+      const host = makeHost(conn.llm, conn.settings.imageModel);
+      host.redPenReview = async (focus) => {
+        const b = boardRef.current;
+        if (!b || discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+        const blame = b.currentBlame();
+        if (!hasReviewableLines(blame)) return "白板上還沒有學生自己寫的內容，不需要批改。請在 reply 中鼓勵學生先寫一些。";
+        const r = await doReview(conn, blame, "agent", focus);
+        turnReview = r.summary;
+        return `${r.text}\n\n（學生在白板上看得到這些紅筆。請在 reply 中引導學生先處理最重要的一個，不要直接給正確答案。）`;
+      };
+      const redPen = marksForPrompt(attRef.current!.annotations, board.getText());
       const res = await runAgentTurn({
         llm: conn.llm,
         model: conn.settings.agentModel,
@@ -350,11 +482,12 @@ export default function SessionView(props: SessionViewProps) {
         mode,
         userText: text,
         timeline: formatTimelineForAI(board.checkpoints),
-        host: makeHost(conn.llm, conn.settings.imageModel),
+        redPen: redPen || undefined,
+        host,
         chem,
         onTrace: (item) => setLiveTrace((cur) => [...cur, item]),
       });
-      updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions }]);
+      updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, redPen: turnReview }]);
     } catch (e) {
       const err = e as Error;
       const stopped = err.name === "AbortError";
@@ -379,11 +512,22 @@ export default function SessionView(props: SessionViewProps) {
     const m = material!;
     updateChat((c) => [...c, { id: uid(), role: "user", text: t("assess.request"), mode: "assess", time: new Date().toISOString() }]);
     try {
+      // 評分前先用紅筆批改（白板在上次批改之後沒變就沿用）；失敗就不評分（fail-closed）
+      const reviewable = hasReviewableLines(blame);
+      if (reviewable && needsReview(attRef.current!.annotations, board.getText())) {
+        setBusyLabel(t("assess.reviewing"));
+        const r = await doReview(conn, blame, "assess");
+        updateChat((c) => [...c, { id: uid(), role: "assistant", text: `${t("redpen.beforeAssess")}\n\n${r.text}`, time: new Date().toISOString(), redPen: r.summary }]);
+        setBusyLabel(t("assess.running"));
+      }
+      const ann = attRef.current!.annotations;
+      const shownMarks = locateActive(ann, board.getText()).map((x) => x.mark);
       // 結構答案：找出學生最後畫的結構，用 RDKit 比對（不靠 AI 目測）
       const structure = m.problem?.answerSmiles.length
         ? await checkStructureAnswer(m.problem.answerSmiles, findStudentStructures(board.getText(), blame, attRef.current!.figures))
         : undefined;
-      const out = await runAssessment(conn.llm, conn.settings.agentModel, {
+      const assessModel = roleModel(conn.settings, "assess");
+      const out = await runAssessment(conn.llm, assessModel, {
         kind: session.kind,
         lectureTitle: m.lecture.title,
         objectives: m.lecture.objectives,
@@ -393,7 +537,9 @@ export default function SessionView(props: SessionViewProps) {
         chat: attRef.current!.chat,
         checkpoints: board.checkpoints,
         structure,
+        redPen: reviewable ? marksForPrompt(ann, board.getText()) : undefined,
       });
+      const counts = countMarks(shownMarks);
       const rec: AssessmentRecord = {
         id: uid(),
         deviceId: await getDeviceId(store),
@@ -411,8 +557,8 @@ export default function SessionView(props: SessionViewProps) {
         strengths: out.strengths,
         weaknesses: out.weaknesses,
         suggestions: out.suggestions,
-        stats: out.stats as unknown as Record<string, unknown>,
-        model: conn.settings.agentModel,
+        stats: { ...out.stats, redPen: { cross: counts.cross, strike: counts.strike, underline: counts.underline, check: counts.check, major: counts.major, minor: counts.minor } } as unknown as Record<string, unknown>,
+        model: assessModel,
         checkpointSeq: board.checkpoints[board.checkpoints.length - 1]?.seq ?? 0,
       };
       await appendRecord(store, rec);
@@ -434,12 +580,14 @@ export default function SessionView(props: SessionViewProps) {
           { id: "teach", icon: "🎓", label: t("notes.teach"), title: t("notes.teachTip") },
           { id: "feynman", icon: "🧑‍🏫", label: t("notes.feynman"), title: t("notes.feynmanTip") },
           { id: "hint", icon: "💡", label: t("notes.hint") },
+          { id: "review", icon: "🖍", label: t("redpen.button"), title: t("redpen.tip") },
           { id: "quiz", icon: "🙋", label: t("notes.quiz"), disabled: true, title: t("notes.quizSoon") },
           { id: "assess", icon: "📝", label: t("assess.button") },
         ]
       : [
           { id: "hint", icon: "💡", label: t("problem.hint") },
           { id: "step", icon: "✍️", label: t("problem.step") },
+          { id: "review", icon: "🖍", label: t("redpen.button"), title: t("redpen.tip") },
           { id: "reveal", icon: "📖", label: t("problem.reveal"), caution: true },
           { id: "assess", icon: "📝", label: t("assess.button") },
         ];
@@ -456,6 +604,8 @@ export default function SessionView(props: SessionViewProps) {
         return void runTurn(QUICK_PROMPTS.step, "step");
       case "reveal":
         return setConfirmReveal(true);
+      case "review":
+        return void review();
       case "assess":
         return void assess();
     }
@@ -506,6 +656,7 @@ export default function SessionView(props: SessionViewProps) {
           figureAi={figureAi}
           subjectHint={subjectHint}
           chemLookup={ai.settings.pubchem !== false ? (name) => lookupCompound(name) : undefined}
+          redPen={redPenProps}
           onChange={onBoardChange}
           onReady={onBoardReady}
         />
@@ -523,6 +674,7 @@ export default function SessionView(props: SessionViewProps) {
         modeIcon={MODE_ICON}
         onAction={onAction}
         onSend={(text) => void runTurn(text, "chat")}
+        onJumpMark={jumpToMark}
         onStop={() => abortRef.current?.abort()}
         onClose={() => setChatOpen(false)}
       />
@@ -550,6 +702,7 @@ function NotesIntro() {
       <ul>
         <li>🎓 {t("notes.introTeach")}</li>
         <li>🧑‍🏫 {t("notes.introFeynman")}</li>
+        <li>🖍 {t("notes.introReview")}</li>
         <li>📝 {t("notes.introAssess")}</li>
       </ul>
     </>
@@ -563,6 +716,7 @@ function ProblemIntro() {
       <ul>
         <li>💡 {t("problem.introHint")}</li>
         <li>✍️ {t("problem.introStep")}</li>
+        <li>🖍 {t("problem.introReview")}</li>
         <li>📝 {t("problem.introAssess")}</li>
       </ul>
     </>

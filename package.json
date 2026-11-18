@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "agent:smoke": "tsx scripts/agent-smoke.ts",
+    "redpen:smoke": "tsx scripts/redpen-smoke.ts",
     "render:samples": "tsx scripts/render-samples.ts",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

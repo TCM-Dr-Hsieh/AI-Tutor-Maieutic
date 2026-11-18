@@ -120,6 +120,12 @@ describe("匯出流程", () => {
     const att = await loadAttempt(store, "p", s, a1.id);
     att.markdown = "答案是 3";
     att.chat.push({ id: "m", role: "user", text: "嗨", time: "2026-11-18T10:00:00Z" });
+    // 紅筆存在 annotations.json，匯出時變成紅色標記與註腳
+    att.annotations = {
+      version: 1,
+      runs: [],
+      marks: [{ id: "x", type: "cross", severity: "minor", quote: "3", line: 1, comment: "再算一次", suggestion: null, by: "agent", runId: "r", createdAt: "t", status: "active" }],
+    };
     await saveAttempt(store, "p", s, att, new Set());
     await appendRecord(store, {
       id: "r",
@@ -154,6 +160,9 @@ describe("匯出流程", () => {
       "01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷/note.md",
       "analytics.jsonl",
     ]);
+    expect(sink.files.get("01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷/note.md")).toBe(
+      '答案是 <span style="color:#d22;text-decoration:underline wavy #d22">3</span>[^rp1]\n\n[^rp1]: 🖍 ✗ 錯誤（小錯）：再算一次\n',
+    );
     const lean = new MemSink();
     await exportMarkdown({ pack, items, full: false, sink: lean, renderer: fakeRenderer });
     expect([...lean.files.keys()]).toEqual(["01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷/note.md"]);

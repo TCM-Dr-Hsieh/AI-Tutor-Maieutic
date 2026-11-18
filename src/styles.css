@@ -692,6 +692,196 @@ code,
   background: #fee2e2;
   color: #b91c1c;
 }
+/* ---------- 紅筆（SPEC §10.3）：旁註用系統內建的楷體，不另外內嵌字型 ---------- */
+:root {
+  --redpen: #d22;
+  --redpen-soft: #fdecec;
+  --kai: "DFKai-SB", "BiauKai", "標楷體", "TW-Kai", "Kaiti TC", "STKaiti", "KaiTi", serif;
+}
+.cm-rp-cross {
+  text-decoration: underline wavy var(--redpen);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+.cm-rp-underline,
+.cm-rp-check {
+  text-decoration: underline solid var(--redpen);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+.cm-rp-strike {
+  text-decoration: line-through var(--redpen);
+  text-decoration-thickness: 2px;
+}
+.cm-rp-comment,
+.cm-rp-suggest {
+  text-decoration: underline dotted var(--redpen);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+.cm-rp-flash {
+  background: #fbd5d5;
+  border-radius: 3px;
+  transition: background 0.3s;
+}
+.cm-rp-badge {
+  color: var(--redpen);
+  font-family: var(--kai);
+  font-weight: 700;
+  font-size: 0.8em;
+  margin: 0 1px;
+  user-select: none;
+}
+.cm-rp-badge-check {
+  font-size: 1.15em;
+  vertical-align: baseline;
+}
+.cm-rp-notes {
+  margin: 2px 0 8px 4px;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--redpen);
+  font-family: var(--kai);
+  color: var(--redpen);
+  font-size: 16px;
+  line-height: 1.55;
+}
+.cm-rp-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.cm-rp-num {
+  font-weight: 700;
+  min-width: 1em;
+}
+.cm-rp-tag {
+  font-family: var(--sans);
+  font-size: 12px;
+  opacity: 0.85;
+}
+.cm-rp-text {
+  flex: 1 1 180px;
+}
+.cm-rp-sug {
+  flex-basis: 100%;
+  padding-left: 1.6em;
+}
+.cm-rp-dismiss {
+  border: 1px solid rgba(221, 34, 34, 0.35);
+  background: transparent;
+  color: var(--redpen);
+  border-radius: 6px;
+  font-family: var(--sans);
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 0 7px;
+  cursor: pointer;
+  opacity: 0.75;
+}
+.cm-rp-dismiss:hover {
+  opacity: 1;
+  background: var(--redpen-soft);
+}
+.tb.redpen-tb {
+  color: var(--redpen);
+}
+.tb.redpen-tb.on {
+  background: var(--redpen);
+  color: #fff;
+}
+.tb.redpen-tb.off:not(.on) {
+  opacity: 0.6;
+}
+.redpen-panel {
+  position: absolute;
+  top: 54px;
+  right: 10px;
+  z-index: 20;
+  width: min(400px, calc(100% - 20px));
+  max-height: 65%;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.18);
+  padding: 10px 12px;
+  font-size: 14px;
+}
+.redpen-panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.redpen-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.redpen-item {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 8px;
+  padding: 6px 8px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+.redpen-item:hover {
+  background: var(--redpen-soft);
+  border-color: rgba(221, 34, 34, 0.2);
+}
+.redpen-num {
+  color: var(--redpen);
+  font-family: var(--kai);
+  font-weight: 700;
+  min-width: 1.2em;
+}
+.redpen-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.redpen-tag {
+  font-size: 12px;
+  color: var(--muted);
+}
+.redpen-quote {
+  overflow-wrap: anywhere;
+}
+.redpen-comment {
+  color: var(--redpen);
+  font-family: var(--kai);
+  font-size: 15px;
+}
+.redpen-more {
+  margin-top: 8px;
+  font-size: 13px;
+}
+.redpen-more summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.redpen-more ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.redpen-more li {
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+.redpen-more li .btn {
+  margin-left: 6px;
+}
 .lock-banner {
   background: #ede9fe;
   color: #5b21b6;
@@ -1187,6 +1377,24 @@ input.big {
 }
 .form .row input {
   flex: 1;
+}
+.role-models {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 12px;
+}
+.role-models summary {
+  cursor: pointer;
+  font-size: 14px;
+}
+.role-models[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 12px;
+}
+.role-models p {
+  margin: 0;
 }
 .preview-box {
   border: 1px solid var(--line);

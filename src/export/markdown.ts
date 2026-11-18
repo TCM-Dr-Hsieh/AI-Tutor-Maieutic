@@ -102,6 +102,7 @@ const MODE_NAME: Record<string, string> = {
   teach: "教我下一段",
   feynman: "挑毛病",
   assess: "評分",
+  review: "紅筆批改",
 };
 
 /** 完整版：AI 對話紀錄。 */

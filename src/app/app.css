@@ -780,6 +780,49 @@
   align-items: center;
   margin-bottom: 8px;
 }
+.redpen-card {
+  background: #fff;
+  border: 1px solid #f3c4c4;
+  border-left: 3px solid var(--redpen);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  box-shadow: var(--shadow);
+  align-self: stretch;
+}
+.bubble .redpen-card {
+  margin-top: 8px;
+  box-shadow: none;
+}
+.redpen-card-head {
+  font-weight: 700;
+  color: var(--redpen);
+  margin-bottom: 2px;
+}
+.redpen-card-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.redpen-card-list button {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  border-radius: 8px;
+  padding: 5px 6px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+.redpen-card-list button:hover {
+  background: var(--redpen-soft);
+}
 .assess-head > span:last-child {
   display: flex;
   flex-direction: column;
@@ -1236,6 +1279,47 @@
 }
 .pr-empty {
   color: #888;
+}
+.pr-rp {
+  color: #d22;
+}
+.pr-rp-cross {
+  text-decoration: underline wavy #d22;
+  text-underline-offset: 3px;
+}
+.pr-rp-underline {
+  text-decoration: underline #d22;
+  text-underline-offset: 3px;
+}
+.pr-rp-strike {
+  text-decoration: line-through #d22;
+}
+.pr-rp-comment,
+.pr-rp-suggest {
+  text-decoration: underline dotted #d22;
+  text-underline-offset: 3px;
+}
+.pr-rp-ref {
+  color: #d22;
+  font-weight: 700;
+  margin-left: 1px;
+}
+.pr-rp-notes {
+  margin-top: 14px;
+  border-left: 2px solid #d22;
+  padding-left: 12px;
+  color: #d22;
+  font-family: "DFKai-SB", "BiauKai", "標楷體", "Kaiti TC", "STKaiti", "KaiTi", serif;
+  break-inside: avoid;
+}
+.pr-rp-notes h3 {
+  font-family: var(--sans);
+  font-size: 14px;
+  margin: 0 0 4px;
+}
+.pr-rp-notes ol {
+  margin: 0;
+  padding-left: 22px;
 }
 .pr-chat,
 .pr-records {

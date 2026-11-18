@@ -6,6 +6,7 @@
  *                                     /figures/*.svg         圖檔（不可變，每次修改都是新檔）
  *                                     /history.json          diff 點
  *                                     /chat.json             AI 對話
+ *                                     /annotations.json      紅筆批改
  *                                     /meta.json             版本號、時間
  *
  * App 只開一個視窗（single-instance），所以不需要參考專案那套多分頁衝突保護；版本號留給之後的同步。
@@ -13,6 +14,7 @@
 import { joinPath, readText, tryReadJson, writeJson, writeText, type FileStore } from "../storage/fs";
 import { PROJECTS_DIR } from "../projects/projects";
 import { sessionKey, type Attempt, type AttemptIndex, type AttemptMeta, type SessionRef } from "./types";
+import { emptyAnnotations, normalizeAnnotations } from "./annotations";
 
 export const sessionDir = (projectId: string, s: SessionRef): string => joinPath(PROJECTS_DIR, projectId, "sessions", sessionKey(s));
 const indexPath = (projectId: string, s: SessionRef) => joinPath(sessionDir(projectId, s), "index.json");
@@ -76,7 +78,7 @@ export async function setLastAttempt(store: FileStore, projectId: string, s: Ses
 }
 
 export function emptyAttempt(id: string): Attempt {
-  return { id, markdown: "", figures: {}, checkpoints: [], chat: [], updatedAt: new Date().toISOString(), rev: 0 };
+  return { id, markdown: "", figures: {}, checkpoints: [], chat: [], annotations: emptyAnnotations(), updatedAt: new Date().toISOString(), rev: 0 };
 }
 
 export async function loadAttempt(store: FileStore, projectId: string, s: SessionRef, id: string): Promise<Attempt> {
@@ -94,6 +96,7 @@ export async function loadAttempt(store: FileStore, projectId: string, s: Sessio
     figures,
     checkpoints: (await tryReadJson(store, joinPath(dir, "history.json"))) ?? [],
     chat: (await tryReadJson(store, joinPath(dir, "chat.json"))) ?? [],
+    annotations: normalizeAnnotations(await tryReadJson(store, joinPath(dir, "annotations.json"))),
     updatedAt: meta.updatedAt ?? new Date().toISOString(),
     rev: meta.rev ?? 0,
   };
@@ -113,6 +116,7 @@ export async function saveAttempt(store: FileStore, projectId: string, s: Sessio
   await writeText(store, joinPath(dir, "note.md"), a.markdown);
   await writeJson(store, joinPath(dir, "history.json"), a.checkpoints);
   await writeJson(store, joinPath(dir, "chat.json"), a.chat);
+  if (a.annotations.marks.length || a.annotations.runs.length) await writeJson(store, joinPath(dir, "annotations.json"), a.annotations);
   const rev = a.rev + 1;
   await writeJson(store, joinPath(dir, "meta.json"), { rev, updatedAt: new Date().toISOString() });
   return rev;

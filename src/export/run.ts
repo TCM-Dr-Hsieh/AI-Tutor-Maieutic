@@ -9,6 +9,7 @@ import { listAttempts, loadAttempt } from "../session/attempts";
 import type { FileStore } from "../storage/fs";
 import { analysisMarkdown, chatMarkdown, transformNote, type ExportRenderer } from "./markdown";
 import { exportUnits, safeName, type ExportUnit } from "./paths";
+import { applyRedPen } from "./redPen";
 import type { ExportSink } from "./sinks";
 
 export interface CollectedAttempt {
@@ -71,7 +72,9 @@ export async function exportMarkdown(opts: {
     let dir = [...unit.dirs, safeName(meta.name)].join("/");
     for (let n = 2; used.has(dir); n++) dir = [...unit.dirs, safeName(`${meta.name}（${n}）`)].join("/");
     used.add(dir);
-    const { text, files } = await transformNote(attempt.markdown, attempt.figures, renderer);
+    // 紅筆：紅色 HTML 標記與註腳（精簡版、完整版都有）
+    const marked = applyRedPen(attempt.markdown, attempt.annotations, "md").markdown;
+    const { text, files } = await transformNote(marked, attempt.figures, renderer);
     await sink.write(`${dir}/note.md`, text);
     for (const f of files) await sink.write(`${dir}/${f.path}`, f.data);
     if (full) {

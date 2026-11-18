@@ -4,7 +4,8 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../i18n";
 import { renderMarkdown } from "../lib/markdown";
-import type { AgentTraceItem, ChatMessage } from "../session/types";
+import type { AgentTraceItem, ChatMessage, RedPenSummary } from "../session/types";
+import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, summaryText } from "../session/annotations";
 import AssessmentCard from "./AssessmentCard";
 
 export interface QuickAction {
@@ -36,6 +37,42 @@ export interface ChatPanelProps {
   onSend(text: string): void;
   onStop(): void;
   onClose?(): void;
+  /** 紅筆卡片：跳到白板上的那個標記 */
+  onJumpMark?(id: string): void;
+}
+
+/** 紅筆批改的結果：摘要＋每個標記（點一下跳到白板上的位置） */
+function RedPenCard(props: { summary: RedPenSummary; onJump?(id: string): void }) {
+  const { summary } = props;
+  return (
+    <div className="redpen-card">
+      <div className="redpen-card-head">
+        {t("redpen.cardTitle")}
+        {summary.trigger === "assess" ? "（評分前）" : ""}
+      </div>
+      <div className="small">{summaryText(summary.items)}</div>
+      {summary.items.length > 0 && (
+        <ol className="redpen-card-list">
+          {summary.items.map((it) => (
+            <li key={it.id}>
+              <button type="button" onClick={() => props.onJump?.(it.id)} title="跳到白板上的這個標記">
+                <span className="redpen-num">{MARK_ICON[it.type]}</span>
+                <span className="redpen-body">
+                  <span className="redpen-tag">
+                    {MARK_LABEL[it.type]}
+                    {it.severity ? `（${SEVERITY_LABEL[it.severity]}）` : ""}　{t("redpen.line", { line: it.line })}
+                  </span>
+                  <span className="redpen-quote">「{it.quote}」</span>
+                  {it.comment && <span className="redpen-comment">{it.comment}</span>}
+                  {it.suggestion && <span className="redpen-comment">可以補：{it.suggestion}</span>}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
 }
 
 function Trace({ items, open }: { items: AgentTraceItem[]; open?: boolean }) {
@@ -106,9 +143,13 @@ export default function ChatPanel(p: ChatPanelProps) {
               </div>
             ) : m.assessment ? (
               <AssessmentCard record={m.assessment} />
+            ) : m.redPen && m.redPen.trigger !== "agent" ? (
+              // 🖍 按鈕、評分前的批改：只顯示卡片（文字版留給匯出）
+              <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />
             ) : (
               <div className="bubble">
                 <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
+                {m.redPen && <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />}
                 {m.trace && <Trace items={m.trace} />}
               </div>
             )}

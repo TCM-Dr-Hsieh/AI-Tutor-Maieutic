@@ -9,6 +9,9 @@ export interface Settings {
   baseUrl: string;
   agentModel: string;
   imageModel: string;
+  /** 各角色的模型（SPEC §16.1）；空白 = 用家教 agent 的模型 */
+  redPenModel: string;
+  assessModel: string;
   protocol: ToolProtocol;
   maxSteps: number;
   /** 已同意把內容送給 consentBaseUrl 這個 AI 服務 */
@@ -24,6 +27,8 @@ export const DEFAULT_SETTINGS: Settings = {
   baseUrl: "https://openrouter.ai/api/v1",
   agentModel: "deepseek/deepseek-v4.1-flash-1017",
   imageModel: "bytedance-seed/seedream-5-0-flash",
+  redPenModel: "",
+  assessModel: "",
   protocol: "auto",
   maxSteps: 10,
   aiConsent: false,
@@ -62,6 +67,12 @@ export function sameSettings(a: Settings, b: Settings): boolean {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof Settings>;
   for (const k of keys) if (a[k] !== b[k]) return false;
   return true;
+}
+
+/** 某個角色實際使用的模型：沒有另外指定就用家教 agent 的模型 */
+export function roleModel(s: Settings, role: "redPen" | "assess"): string {
+  const own = role === "redPen" ? s.redPenModel : s.assessModel;
+  return own?.trim() || s.agentModel;
 }
 
 /** 是否已同意使用目前設定的 AI 服務（換了 API 網址就不算） */

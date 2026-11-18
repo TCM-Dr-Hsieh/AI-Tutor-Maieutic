@@ -8,6 +8,7 @@
 import { escapeHtml, hydrate, renderMarkdown } from "../lib/markdown";
 import type { PackJson } from "../pack/types";
 import type { CollectedAttempt } from "./run";
+import { applyRedPen, printHtml } from "./redPen";
 
 export interface PrintOptions {
   pack: PackJson;
@@ -16,7 +17,7 @@ export interface PrintOptions {
   scope: string;
 }
 
-const MODE_NAME: Record<string, string> = { hint: "提示", step: "寫一步", reveal: "看詳解", teach: "教我下一段", feynman: "挑毛病", assess: "評分" };
+const MODE_NAME: Record<string, string> = { hint: "提示", step: "寫一步", reveal: "看詳解", teach: "教我下一段", feynman: "挑毛病", assess: "評分", review: "紅筆批改" };
 
 function attemptHeader(it: CollectedAttempt): string {
   const latest = it.records[it.records.length - 1];
@@ -70,8 +71,13 @@ export async function buildPrintRoot(o: PrintOptions): Promise<{ root: HTMLEleme
         urls.push(url);
         return url;
       };
-      const board = it.attempt.markdown.trim() ? renderMarkdown(it.attempt.markdown, resolve) : `<p class="pr-empty">（白板是空的）</p>`;
-      return `<article class="pr-attempt" id="pr-${i}">${attemptHeader(it)}<div class="md pr-board">${board}</div>${o.full ? recordsHtml(it) + chatHtml(it) : ""}</article>`;
+      // 紅筆直接顯示紅色，旁註列在白板後面
+      const rp = applyRedPen(it.attempt.markdown, it.attempt.annotations, "print");
+      const board = it.attempt.markdown.trim() ? printHtml(renderMarkdown(rp.markdown, resolve)) : `<p class="pr-empty">（白板是空的）</p>`;
+      const notes = rp.notes.length
+        ? `<section class="pr-rp-notes"><h3>🖍 紅筆批改</h3><ol>${rp.notes.map((x) => `<li value="${x.n}">${escapeHtml(x.text.replace(/^🖍 /, ""))}</li>`).join("")}</ol></section>`
+        : "";
+      return `<article class="pr-attempt" id="pr-${i}">${attemptHeader(it)}<div class="md pr-board">${board}</div>${notes}${o.full ? recordsHtml(it) + chatHtml(it) : ""}</article>`;
     })
     .join("");
   root.innerHTML = `<section class="pr-cover">

@@ -49,6 +49,8 @@ describe("獨立程度（經典題目）", () => {
     expect(independenceScore(withModes({}), false).score).toBe(3);
     expect(independenceScore(withModes({ hint: 2 }), false).score).toBe(2);
     expect(independenceScore(withModes({ chat: 1 }), false).score).toBe(2);
+    // 寫到一半按 🖍 批改：和提示同級（評分前自動跑的批改沒有使用者訊息，不算）
+    expect(independenceScore(withModes({ review: 1 }), false)).toMatchObject({ score: 2, note: "用過 1 次紅筆批改" });
     expect(independenceScore(withModes({ hint: 1, step: 1 }), false).score).toBe(1);
     expect(independenceScore(withModes({ reveal: 1 }), true).score).toBe(0);
     expect(independenceScore(withModes({ reveal: 1 }), false).score).toBe(3);

@@ -1,6 +1,7 @@
 /** Session（教學筆記、經典題目）與每一刷（attempt）的型別。 */
 import type { Checkpoint } from "../lib/history";
 import type { AssessmentRecord } from "./analytics";
+import type { Annotations, MarkSeverity, MarkType } from "./annotations";
 
 export type SessionKind = "notes" | "problem";
 
@@ -40,6 +41,15 @@ export interface ChatMessage {
   error?: boolean;
   /** 這一則是評分結果：在對話裡顯示成卡片（同一份也寫進評分紀錄） */
   assessment?: AssessmentRecord;
+  /** 這一則附了紅筆批改的結果：在對話裡顯示成卡片，點一下跳到那一行 */
+  redPen?: RedPenSummary;
+}
+
+/** 對話裡的紅筆批改摘要（批改當時的快照；點選時用 id 找白板上目前的位置） */
+export interface RedPenSummary {
+  runId: string;
+  trigger: "button" | "agent" | "assess";
+  items: Array<{ id: string; type: MarkType; severity?: MarkSeverity; line: number; quote: string; comment: string; suggestion?: string | null }>;
 }
 
 export interface AttemptMeta {
@@ -64,6 +74,8 @@ export interface Attempt {
   figures: Record<string, string>;
   checkpoints: Checkpoint[];
   chat: ChatMessage[];
+  /** 紅筆批改（annotations.json） */
+  annotations: Annotations;
   updatedAt: string;
   /** 儲存版本號（同步時判斷衝突用） */
   rev: number;
