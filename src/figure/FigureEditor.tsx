@@ -8,7 +8,11 @@
  * - 視窗內 undo / redo；按「完成並存檔」才算一個 diff 點
  */
 import { useEffect, useRef, useState } from "react";
-import { Canvas, Ellipse, FabricImage, FabricObject, Group, IText, Line, PencilBrush, Rect, Triangle, type TPointerEventInfo } from "fabric";
+import { ActiveSelection, Canvas, Ellipse, FabricImage, FabricObject, Group, IText, Line, PencilBrush, Rect, Triangle, type TPointerEventInfo } from "fabric";
+import { addSlantControl, POINT_LIMITS, prepareObject, setPoints, toPolyPlane, WbPoly } from "./shapes";
+import { initialCurve, insertAt, insertOnLongest, isoTriangle, nearestSegment, nearestVertex, regularPolygon, removeLeastImportant, type CurveMode } from "./curves";
+import SelectionBar, { type SelectionInfo } from "./SelectionBar";
+import SciencePanel from "./SciencePanel";
 import { renderFigure, type FigureSpec } from "./dsl";
 import { texToSvg } from "./tex";
 import { readFigureMeta, stripFigureMeta, wrapFigure, type FigureMeta } from "./svgFile";
@@ -16,9 +20,12 @@ import { compressImage, readFileAsDataUrl, svgToPngDataUrl } from "./browser";
 
 FabricObject.customProperties = ["wbData"];
 
-type Tool = "select" | "pen" | "line" | "arrow" | "rect" | "ellipse" | "triangle" | "text";
+type Tool = "select" | "pen" | "line" | "arrow" | "curve" | "rect" | "ellipse" | "triangle" | "polygon" | "text";
 
-type WbData = { kind: "latex"; tex: string } | { kind: "dsl"; spec: FigureSpec; preset: "axes2d" | "axes3d" | "function" } | { kind: "ai"; prompt: string };
+/** App 自己的剪貼簿（SPEC §11.2）：App 開著時有效，可以從一張圖複製、貼到另一張圖 */
+let clipboard: { obj: FabricObject; pastes: number } | null = null;
+
+type WbData = { kind: "latex"; tex: string } | { kind: "dsl"; spec: FigureSpec; preset: "axes2d" | "axes3d" | "function" | "science" } | { kind: "ai"; prompt: string };
 
 export interface FigureAi {
   /** 把玩家的簡短描述改寫成完整的英文產圖 prompt */
@@ -44,6 +51,16 @@ export interface FigureEditorProps {
 const W = 860;
 const H = 560;
 const COLORS = ["#1f2937", "#dc2626", "#2563eb", "#059669", "#d97706", "#7c3aed", "#ffffff"];
+
+/** 選取中的物件 → 選取工具列要顯示的按鈕 */
+function selectionInfo(canvas: Canvas): SelectionInfo | null {
+  const objs = canvas.getActiveObjects();
+  if (!objs.length) return null;
+  const o = objs.length === 1 ? objs[0] : null;
+  if (o instanceof WbPoly)
+    return { count: 1, poly: { kind: o.shapeKind, closed: o.closed, curve: o.curve, arrowStart: o.arrowStart, arrowEnd: o.arrowEnd, boxMode: o.boxMode, points: o.points.length } };
+  return { count: objs.length };
+}
 
 function svgDataUrl(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -71,7 +88,12 @@ export default function FigureEditor(props: FigureEditorProps) {
   const [color, setColor] = useState("#1f2937");
   const [width, setWidth] = useState(3);
   const [caption, setCaption] = useState(props.initialCaption ?? "");
-  const [panel, setPanel] = useState<null | "latex" | "axes2d" | "axes3d" | "function" | "ai" | "beautify" | "refine">(null);
+  const [sides, setSides] = useState(5);
+  const sidesRef = useRef(5);
+  sidesRef.current = sides;
+  const [sel, setSel] = useState<SelectionInfo | null>(null);
+  const [canPaste, setCanPaste] = useState(!!clipboard);
+  const [panel, setPanel] = useState<null | "latex" | "axes2d" | "axes3d" | "function" | "science" | "ai" | "beautify" | "refine">(null);
   /** 選取中的 AI 圖（可以「🪄 微調這張圖」，SPEC §11） */
   const [selectedAi, setSelectedAi] = useState<FabricImage | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -92,6 +114,11 @@ export default function FigureEditor(props: FigureEditorProps) {
     const el = canvasElRef.current!;
     const canvas = new Canvas(el, { width: W, height: H, backgroundColor: "#ffffff", preserveObjectStacking: true, enableRetinaScaling: true });
     canvasRef.current = canvas;
+    // 開發模式的測試入口：自動化測試可以檢查畫布上的物件
+    if (import.meta.env.DEV) {
+      const dev = ((window as unknown as { __aiTutorDev?: Record<string, unknown> }).__aiTutorDev ??= {});
+      dev.figureCanvas = canvas;
+    }
     const fit = () => {
       const avail = hostRef.current?.clientWidth ?? W;
       const scale = Math.min(1, avail / W);
@@ -119,6 +146,7 @@ export default function FigureEditor(props: FigureEditorProps) {
         const meta = props.initialSvg ? readFigureMeta(props.initialSvg) : null;
         if (meta?.origin === "editor" && meta.fabric) {
           await canvas.loadFromJSON(meta.fabric as Record<string, unknown>);
+          canvas.forEachObject(prepareObject);
         } else if (props.initialSvg) {
           // agent 畫的圖或 AI 產圖：整張當成一個可移動、縮放的底圖
           const svg = stripFigureMeta(props.initialSvg);
@@ -150,7 +178,8 @@ export default function FigureEditor(props: FigureEditorProps) {
       let obj: FabricObject | null = null;
       // Fabric 7 預設以中心為原點；拖曳畫形狀時用左上角比較直觀
       const origin = { originX: "left" as const, originY: "top" as const };
-      if (t === "line" || t === "arrow") obj = new Line([p.x, p.y, p.x, p.y], { stroke: c, strokeWidth: w, strokeLineCap: "round", selectable: false });
+      if (t === "line" || t === "arrow" || t === "curve") obj = new Line([p.x, p.y, p.x, p.y], { stroke: c, strokeWidth: w, strokeLineCap: "round", selectable: false });
+      if (t === "polygon") obj = new Rect({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: 1, strokeDashArray: [5, 4], selectable: false });
       if (t === "rect") obj = new Rect({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
       if (t === "ellipse") obj = new Ellipse({ ...origin, left: p.x, top: p.y, rx: 1, ry: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
       if (t === "triangle") obj = new Triangle({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
@@ -192,13 +221,20 @@ export default function FigureEditor(props: FigureEditorProps) {
       if (tiny) return;
       obj.set({ selectable: true, evented: true });
       let created: FabricObject = obj;
-      if (toolRef.current === "arrow" && obj instanceof Line) {
-        const { x1 = 0, y1 = 0, x2 = 0, y2 = 0 } = obj;
-        const ang = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
-        const sw = obj.strokeWidth ?? 3;
-        const head = new Triangle({ left: x2, top: y2, width: 10 + sw * 3, height: 12 + sw * 3, fill: obj.stroke as string, angle: ang + 90, originX: "center", originY: "center" });
-        created = new Group([obj, head]);
-      }
+      const t = toolRef.current;
+      const style = { stroke: obj.stroke as string, strokeWidth: obj.strokeWidth ?? 3 };
+      const box = { left: obj.left ?? 0, top: obj.top ?? 0, width: obj.width ?? 0, height: obj.height ?? 0 };
+      // 線、曲線、三角形、多邊形：可以拖曳頂點的圖形（SPEC §11.2）
+      if (obj instanceof Line && (t === "line" || t === "arrow" || t === "curve")) {
+        const a = { x: obj.x1 ?? 0, y: obj.y1 ?? 0 };
+        const b = { x: obj.x2 ?? 0, y: obj.y2 ?? 0 };
+        created =
+          t === "curve"
+            ? new WbPoly(initialCurve(a, b), { ...style, fill: "", curve: "smooth", shapeKind: "curve" })
+            : new WbPoly([a, b], { ...style, fill: "", shapeKind: "line", arrowEnd: t === "arrow" });
+      } else if (t === "triangle") created = new WbPoly(isoTriangle(box), { ...style, fill: "transparent", closed: true, shapeKind: "triangle" });
+      else if (t === "polygon") created = new WbPoly(regularPolygon(sidesRef.current, box), { ...style, strokeWidth: styleRef.current.width, fill: "transparent", closed: true, shapeKind: "polygon" });
+      else if (obj instanceof Rect) addSlantControl(obj);
       canvas.add(created);
       // 畫完一個形狀就回到「選取」並選中它（同 Excalidraw / PowerPoint），
       // 這樣接著按住它是移動，而不是又畫出一個新的形狀。
@@ -212,6 +248,7 @@ export default function FigureEditor(props: FigureEditorProps) {
     // 雙擊公式 / 坐標軸 / 函數：重新編輯
     // 選到 AI 產的圖時，工具列顯示「🪄 微調這張圖」
     const onSelect = () => {
+      setSel(selectionInfo(canvas));
       const objs = canvas.getActiveObjects();
       const o = objs.length === 1 ? (objs[0] as FabricObject & { wbData?: WbData }) : null;
       setSelectedAi(o instanceof FabricImage && (o as FabricImage & { wbData?: WbData }).wbData?.kind === "ai" ? o : null);
@@ -219,30 +256,68 @@ export default function FigureEditor(props: FigureEditorProps) {
     canvas.on("selection:created", onSelect);
     canvas.on("selection:updated", onSelect);
     canvas.on("selection:cleared", onSelect);
+    canvas.on("object:modified", () => setSel(selectionInfo(canvas)));
     canvas.on("mouse:dblclick", (opt) => {
+      // 線、多邊形（頂點模式）：在點上按兩下刪點，在線上按兩下加點
+      if (opt.target instanceof WbPoly && !opt.target.boxMode && opt.target.shapeKind !== "triangle") {
+        const o = opt.target;
+        const local = toPolyPlane(o, pt(opt));
+        const tol = 14 / Math.max(0.2, Math.abs(o.scaleX ?? 1));
+        const [min, max] = POINT_LIMITS[o.shapeKind];
+        const v = nearestVertex(o.points, local, tol);
+        const endpoint = !o.closed && (v === 0 || v === o.points.length - 1);
+        if (v >= 0 && !endpoint && o.points.length > min) setPoints(o, o.points.filter((_, i) => i !== v));
+        else if (v < 0 && o.points.length < max) {
+          const seg = nearestSegment(o.points, local, o.closed, tol);
+          if (seg >= 0) setPoints(o, insertAt(o.points, seg, local));
+        }
+        canvas.fire("object:modified", { target: o } as never);
+        canvas.requestRenderAll();
+        setSel(selectionInfo(canvas));
+        return;
+      }
       const target = opt.target as (FabricObject & { wbData?: WbData }) | undefined;
       const data = target?.wbData;
       if (!target || !data) return;
       editingRef.current = target;
       if (data.kind === "latex") setPanel("latex");
-      if (data.kind === "dsl") setPanel(data.preset);
+      // 舊的「函數圖」也用科學繪圖開啟
+      if (data.kind === "dsl") setPanel(data.preset === "function" || data.preset === "science" ? "science" : data.preset);
     });
 
     // 貼上圖片
     const onPaste = async (e: ClipboardEvent) => {
+      const active = canvas.getActiveObject() as (FabricObject & { isEditing?: boolean }) | undefined;
+      if (active?.isEditing || (e.target as HTMLElement)?.closest?.("input,textarea,math-field")) return;
       const item = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith("image/"));
-      if (!item) return;
-      e.preventDefault();
-      const file = item.getAsFile();
-      if (file) await addImageFile(file);
+      if (item) {
+        e.preventDefault();
+        const file = item.getAsFile();
+        if (file) await addImageFile(file);
+      } else if (clipboard) {
+        e.preventDefault();
+        await pasteShapes();
+      }
     };
     window.addEventListener("paste", onPaste);
     const onKey = (e: KeyboardEvent) => {
       const active = canvas.getActiveObject() as (FabricObject & { isEditing?: boolean }) | undefined;
-      if ((e.key === "Delete" || e.key === "Backspace") && active && !active.isEditing && !(e.target as HTMLElement)?.closest("input,textarea,math-field")) {
-        canvas.getActiveObjects().forEach((o) => canvas.remove(o));
-        canvas.discardActiveObject();
-        canvas.requestRenderAll();
+      if (active?.isEditing || (e.target as HTMLElement)?.closest?.("input,textarea,math-field")) return;
+      if ((e.key === "Delete" || e.key === "Backspace") && active) {
+        e.preventDefault();
+        deleteSelected();
+        return;
+      }
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === "c" && active) void copyShapes();
+      else if (k === "x" && active) void copyShapes(true);
+      else if (k === "d" && active) {
+        e.preventDefault();
+        void duplicateShapes();
+      } else if (k === "a" && toolRef.current === "select") {
+        e.preventDefault();
+        selectAll();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -299,8 +374,10 @@ export default function FigureEditor(props: FigureEditorProps) {
     redoStack.current.push(undoStack.current.pop()!);
     restoring.current = true;
     await canvas.loadFromJSON(JSON.parse(undoStack.current[undoStack.current.length - 1]));
+    canvas.forEachObject(prepareObject);
     canvas.requestRenderAll();
     restoring.current = false;
+    setSel(null);
     setHistoryInfo({ canUndo: undoStack.current.length > 1, canRedo: true });
     setTool((t) => t);
   };
@@ -311,26 +388,124 @@ export default function FigureEditor(props: FigureEditorProps) {
     undoStack.current.push(next);
     restoring.current = true;
     await canvas.loadFromJSON(JSON.parse(next));
+    canvas.forEachObject(prepareObject);
     canvas.requestRenderAll();
     restoring.current = false;
+    setSel(null);
     setHistoryInfo({ canUndo: true, canRedo: redoStack.current.length > 0 });
   };
 
-  const deleteSelected = () => {
+  /** 一次加入或移除好幾個圖形時只算一個 undo 步驟 */
+  function batch(canvas: Canvas, fn: () => void) {
+    restoring.current = true;
+    try {
+      fn();
+    } finally {
+      restoring.current = false;
+    }
+    canvas.fire("object:modified", {} as never);
+  }
+  function deleteSelected() {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    canvas.getActiveObjects().forEach((o) => canvas.remove(o));
+    const objs = canvas.getActiveObjects();
+    if (!objs.length) return;
     canvas.discardActiveObject();
+    batch(canvas, () => objs.forEach((o) => canvas.remove(o)));
     canvas.requestRenderAll();
+    setSel(null);
+  }
+  /** 移到最上層／最下層（多選時整組一起移） */
+  const reorder = (dir: "front" | "back") => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const objs = canvas.getActiveObjects();
+    if (!objs.length) return;
+    const ordered = [...objs].sort((a, b) => canvas.getObjects().indexOf(a) - canvas.getObjects().indexOf(b));
+    if (dir === "front") ordered.forEach((o) => canvas.bringObjectToFront(o));
+    else [...ordered].reverse().forEach((o) => canvas.sendObjectToBack(o));
+    canvas.requestRenderAll();
+    canvas.fire("object:modified", { target: objs[0] } as never);
   };
-  const reorder = (dir: "up" | "down") => {
+  /** 複製到 App 的剪貼簿；cut 時一併刪除 */
+  async function copyShapes(cut = false) {
+    const canvas = canvasRef.current;
+    const active = canvas?.getActiveObject();
+    if (!canvas || !active) return;
+    clipboard = { obj: await active.clone(["wbData"]), pastes: 0 };
+    setCanPaste(true);
+    if (cut) deleteSelected();
+  }
+  /** 貼上（每次往右下多偏移一點），並選取貼上的圖形 */
+  async function pasteShapes() {
+    const canvas = canvasRef.current;
+    if (!canvas || !clipboard) return;
+    clipboard.pastes++;
+    const offset = 20 * clipboard.pastes;
+    const copy = await clipboard.obj.clone(["wbData"]);
+    canvas.discardActiveObject();
+    copy.set({ left: (copy.left ?? 0) + offset, top: (copy.top ?? 0) + offset, evented: true, selectable: true });
+    const added: FabricObject[] = [];
+    batch(canvas, () => {
+      if (copy instanceof ActiveSelection) {
+        copy.canvas = canvas;
+        copy.forEachObject((o) => {
+          prepareObject(o);
+          canvas.add(o);
+          added.push(o);
+        });
+        copy.setCoords();
+      } else {
+        prepareObject(copy);
+        canvas.add(copy);
+        added.push(copy);
+      }
+    });
+    setTool("select");
+    canvas.setActiveObject(added.length > 1 ? new ActiveSelection(added, { canvas }) : added[0]);
+    canvas.requestRenderAll();
+    setSel(selectionInfo(canvas));
+  }
+  /** 再製：複製並貼上 */
+  async function duplicateShapes() {
+    const saved = clipboard;
+    await copyShapes();
+    await pasteShapes();
+    // 再製不改變剪貼簿裡原本的東西
+    if (saved) clipboard = saved;
+  }
+  function selectAll() {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    setTool("select");
+    const objs = canvas.getObjects();
+    if (!objs.length) return;
+    canvas.discardActiveObject();
+    canvas.setActiveObject(objs.length > 1 ? new ActiveSelection(objs, { canvas }) : objs[0]);
+    canvas.requestRenderAll();
+    setSel(selectionInfo(canvas));
+  }
+  /** 選取的線或多邊形：增減點、箭頭、畫法、旋轉／縮放 */
+  const editPoly = (fn: (o: WbPoly) => void) => {
     const canvas = canvasRef.current;
     const o = canvas?.getActiveObject();
-    if (!canvas || !o) return;
-    if (dir === "up") canvas.bringObjectForward(o);
-    else canvas.sendObjectBackwards(o);
+    if (!canvas || !(o instanceof WbPoly)) return;
+    fn(o);
+    o.setCoords();
     canvas.requestRenderAll();
     canvas.fire("object:modified", { target: o } as never);
+    setSel(selectionInfo(canvas));
+  };
+  const polyActions = {
+    addPoint: () => editPoly((o) => o.points.length < POINT_LIMITS[o.shapeKind][1] && setPoints(o, insertOnLongest(o.points, o.closed).points)),
+    removePoint: () => editPoly((o) => setPoints(o, removeLeastImportant(o.points, o.closed, POINT_LIMITS[o.shapeKind][0]))),
+    toggleArrow: (end: "start" | "end") => editPoly((o) => o.set(end === "start" ? { arrowStart: !o.arrowStart } : { arrowEnd: !o.arrowEnd })),
+    setCurve: (c: CurveMode) => editPoly((o) => o.set({ curve: c })),
+    toggleBox: () =>
+      editPoly((o) => {
+        o.boxMode = !o.boxMode;
+        prepareObject(o);
+      }),
   };
 
   async function addImageFile(file: Blob) {
@@ -398,7 +573,7 @@ export default function FigureEditor(props: FigureEditorProps) {
     closePanel();
   };
 
-  const insertDsl = async (spec: FigureSpec, preset: "axes2d" | "axes3d" | "function") => {
+  const insertDsl = async (spec: FigureSpec, preset: "axes2d" | "axes3d" | "function" | "science") => {
     const r = renderFigure({ ...spec, background: "none" });
     if (r.warnings.length) setError(r.warnings.join("；"));
     await addImageUrl(svgDataUrl(r.svg), { kind: "dsl", spec, preset }, { replace: editingRef.current, maxFrac: 0.8 });
@@ -497,20 +672,31 @@ export default function FigureEditor(props: FigureEditorProps) {
     <div className="fe">
       <div className="fe-toolbar">
         <div className="fe-group">
-          {toolBtn("select", "↖ 選取", "選取、移動、縮放（Delete 刪除）")}
+          {toolBtn("select", "↖ 選取", "選取、移動；在空白處拖曳可以拉框多選")}
           {toolBtn("pen", "✎ 筆", "手繪")}
-          {toolBtn("line", "╱ 直線", "直線")}
-          {toolBtn("arrow", "➝ 箭頭", "箭頭")}
-          {toolBtn("rect", "▭ 矩形", "矩形")}
+          {toolBtn("line", "╱ 線", "線：畫好後可以加點變成折線、加箭頭、改成曲線")}
+          {toolBtn("arrow", "➝ 箭頭", "箭頭（線＋終點箭頭）")}
+          {toolBtn("curve", "〰 曲線", "曲線：平滑通過每一個點；3 個點時可以改成正圓弧")}
+          {toolBtn("rect", "▭ 矩形", "矩形：上邊的小菱形左右拖曳可以變成平行四邊形")}
           {toolBtn("ellipse", "◯ 圓", "圓／橢圓")}
-          {toolBtn("triangle", "△ 三角形", "三角形")}
+          {toolBtn("triangle", "△ 三角形", "三角形：三個頂點都可以拖曳")}
+          {toolBtn("polygon", "⬠ 多邊形", "多邊形：先選邊數，拉框畫出正多邊形，再拖曳頂點")}
+          {tool === "polygon" && (
+            <select value={sides} onChange={(e) => setSides(Number(e.target.value))} aria-label="多邊形的邊數" title="多邊形的邊數">
+              {Array.from({ length: 9 }, (_, i) => i + 4).map((n) => (
+                <option key={n} value={n}>
+                  {n} 邊
+                </option>
+              ))}
+            </select>
+          )}
           {toolBtn("text", "T 文字", "點一下放文字")}
         </div>
         <div className="fe-group">
           <button type="button" className="fe-tool" onClick={() => setPanel("latex")}>∑ 公式</button>
           <button type="button" className="fe-tool" onClick={() => setPanel("axes2d")}>⊥ 坐標軸</button>
           <button type="button" className="fe-tool" onClick={() => setPanel("axes3d")}>⟂ 3D 軸</button>
-          <button type="button" className="fe-tool" onClick={() => setPanel("function")}>ƒ 函數圖</button>
+          <button type="button" className="fe-tool" onClick={() => setPanel("science")} title="函數、方程式、不等式區域、參數式、3D 曲面與空間曲線">📈 科學繪圖</button>
           <label className="fe-tool file">
             🖼 圖片
             <input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && void addImageFile(e.target.files[0])} hidden />
@@ -538,17 +724,28 @@ export default function FigureEditor(props: FigureEditorProps) {
         <div className="fe-group">
           <button type="button" className="fe-tool" onClick={() => void undo()} disabled={!historyInfo.canUndo}>↶ 復原</button>
           <button type="button" className="fe-tool" onClick={() => void redo()} disabled={!historyInfo.canRedo}>↷ 重做</button>
-          <button type="button" className="fe-tool" onClick={() => reorder("up")}>上移</button>
-          <button type="button" className="fe-tool" onClick={() => reorder("down")}>下移</button>
-          <button type="button" className="fe-tool danger" onClick={deleteSelected}>🗑 刪除</button>
+          <button type="button" className="fe-tool" onClick={selectAll} title="全選（Ctrl+A）">☐ 全選</button>
+          <button type="button" className="fe-tool" onClick={() => void pasteShapes()} disabled={!canPaste} title="貼上（Ctrl+V）">📋 貼上</button>
         </div>
       </div>
 
+      <SelectionBar
+        info={sel}
+        canPaste={canPaste}
+        onDelete={deleteSelected}
+        onCopy={() => void copyShapes()}
+        onCut={() => void copyShapes(true)}
+        onPaste={() => void pasteShapes()}
+        onDuplicate={() => void duplicateShapes()}
+        onFront={() => reorder("front")}
+        onBack={() => reorder("back")}
+        poly={polyActions}
+      />
       <div className="fe-canvas-host" ref={hostRef}>
         <canvas ref={canvasElRef} />
         {busy && <div className="fe-busy">{busy}</div>}
       </div>
-      <p className="fe-hint">提示：雙擊公式、坐標軸、函數圖可以重新設定；可以直接貼上（Ctrl/⌘+V）圖片。</p>
+      <p className="fe-hint">提示：雙擊公式、坐標軸、科學繪圖可以重新設定；線與多邊形在線上按兩下加點、在點上按兩下刪點；可以直接貼上（Ctrl/⌘+V）圖片。</p>
 
       {error && (
         <div className="fe-error" role="alert">
@@ -565,6 +762,13 @@ export default function FigureEditor(props: FigureEditorProps) {
           initial={editing?.wbData?.kind === "dsl" ? editing.wbData.spec : undefined}
           onCancel={closePanel}
           onOk={(spec) => void insertDsl(spec, panel)}
+        />
+      )}
+      {panel === "science" && (
+        <SciencePanel
+          initial={editing?.wbData?.kind === "dsl" ? editing.wbData.spec : undefined}
+          onCancel={closePanel}
+          onOk={(spec) => void insertDsl(spec, "science")}
         />
       )}
       {(panel === "ai" || panel === "beautify" || panel === "refine") && (

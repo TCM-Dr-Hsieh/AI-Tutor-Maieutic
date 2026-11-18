@@ -5,11 +5,28 @@
  * - 一律使用「數學座標」（y 軸朝上）。沒給 view 時，程式依所有元素自動算出範圍。
  * - 點可以命名（name），其他元素用名稱引用，例如 segment from "A" to "B"，比較不容易寫錯座標。
  * - 文字裡用 $...$ 包住的部分以 LaTeX 渲染（支援 \ce{} 化學式），其他部分是一般文字（可中文）。
- * - 3D：用斜投影（x 軸朝左下、y 軸朝右、z 軸朝上），適合國中的長方體、坐標空間示意。
+ * - 3D：預設用斜投影（x 軸朝左下、y 軸朝右、z 軸朝上），適合國中的長方體、坐標空間示意；
+ *   給 view3d（方位角、仰角）或畫曲面、空間曲線時，改用可旋轉的正投影（SPEC §11.2）。
+ * - 科學繪圖：x = g(y)、方程式 F(x, y) = 0、不等式區域、參數式、曲面 z = f(x, y)、空間曲線。
  * - 純函式、不依賴 DOM，Node 與瀏覽器都能跑。
  */
 import { compile } from "mathjs";
 import { texHasError, texToSvg } from "./tex";
+import {
+  compileFn,
+  contourSegments,
+  DEFAULT_VIEW3D,
+  equationToZero,
+  joinSegments,
+  levelColor,
+  makeProjector,
+  parseInequality,
+  regionCells,
+  sampleCurve,
+  surfaceQuads,
+  type Quad,
+  type View3d,
+} from "./plot";
 
 export type Vec2 = [number, number];
 export type Vec3 = [number, number, number];
@@ -40,7 +57,14 @@ export type FigureElement =
   | { type: "point3d"; at: Pt3; name?: string; label?: string; labelPos?: Dir; hidden?: boolean; style?: Style }
   | { type: "segment3d"; from: Pt3; to: Pt3; arrow?: "none" | "end" | "start" | "both"; label?: string; style?: Style }
   | { type: "polygon3d"; points: Pt3[]; style?: Style }
-  | { type: "image"; href: string; from: Pt; to: Pt; opacity?: number };
+  | { type: "image"; href: string; from: Pt; to: Pt; opacity?: number }
+  // 科學繪圖（SPEC §11.2）
+  | { type: "xfunction"; expr: string; domain?: [number, number]; label?: string; style?: Style }
+  | { type: "implicit"; expr: string; label?: string; style?: Style }
+  | { type: "inequality"; exprs: string[]; label?: string; boundary?: boolean; style?: Style }
+  | { type: "parametric"; x: string; y: string; t: [number, number]; label?: string; samples?: number; style?: Style }
+  | { type: "surface"; expr: string; x: [number, number]; y: [number, number]; grid?: number; style?: Style }
+  | { type: "curve3d"; x: string; y: string; z: string; t: [number, number]; label?: string; samples?: number; style?: Style };
 
 export interface AxisOpt {
   label?: string;
@@ -55,6 +79,8 @@ export interface FigureSpec {
   view?: { xMin: number; xMax: number; yMin: number; yMax: number; aspect?: "equal" | "fit" };
   axes?: { x?: AxisOpt | boolean; y?: AxisOpt | boolean; grid?: boolean | number; origin?: boolean };
   axes3d?: { length?: number; labels?: [string, string, string] } | boolean;
+  /** 3D 的觀看角度（度）：給了就用可旋轉的正投影 */
+  view3d?: View3d;
   background?: string;
   elements: FigureElement[];
 }
@@ -113,6 +139,43 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
   const W = clamp(spec.width ?? 480, 160, 1200);
   const H = clamp(spec.height ?? 360, 120, 1200);
 
+  // ---- 0. 3D：曲面、空間曲線先算好，決定投影方式與 z 的縮放 ----
+  const surfaces = new Map<number, { quads: Quad[] }>();
+  const curves3 = new Map<number, number[][][]>();
+  let ext3 = 0;
+  let zExt = 0;
+  spec.elements.forEach((el, idx) => {
+    try {
+      if (el.type === "surface") {
+        const f = compileFn(el.expr.replace(/^\s*z\s*=\s*/, ""));
+        const xr = range2(el.x, [-3, 3]);
+        const yr = range2(el.y, [-3, 3]);
+        const r = surfaceQuads((x, y) => f({ x, y }), xr, yr, clamp(el.grid ?? 24, 6, 60));
+        surfaces.set(idx, r);
+        ext3 = Math.max(ext3, ...xr.map(Math.abs), ...yr.map(Math.abs));
+        zExt = Math.max(zExt, Math.abs(r.zMin), Math.abs(r.zMax));
+      } else if (el.type === "curve3d") {
+        const fx = compileFn(el.x);
+        const fy = compileFn(el.y);
+        const fz = compileFn(el.z);
+        const [t0, t1] = range2(el.t, [0, 2 * Math.PI]);
+        const pieces = sampleCurve([(t) => fx({ t }), (t) => fy({ t }), (t) => fz({ t })], t0, t1, clamp(el.samples ?? 400, 20, 4000), Infinity);
+        curves3.set(idx, pieces);
+        for (const piece of pieces) for (const q of piece) (ext3 = Math.max(ext3, Math.abs(q[0]), Math.abs(q[1]))), (zExt = Math.max(zExt, Math.abs(q[2])));
+      }
+    } catch (e) {
+      warnings.push(`elements[${idx}]（${el.type}）：${(e as Error).message}`);
+    }
+  });
+  const rotated = !!spec.view3d || surfaces.size > 0 || curves3.size > 0;
+  // z 比 x、y 大很多時壓扁一點，圖才看得清楚（3D 軸沒有刻度，不影響判讀）
+  const zScale = rotated && ext3 > 0 && zExt > 1.6 * ext3 ? (1.6 * ext3) / zExt : 1;
+  const projector = makeProjector(spec.view3d ?? DEFAULT_VIEW3D, zScale);
+  const proj3 = (p: Vec3): Vec2 => (rotated ? projector.project(p) : project3(p));
+  if (rotated && spec.axes3d && (spec.axes3d === true || spec.axes3d.length == null) && (ext3 || zExt)) {
+    spec.axes3d = { ...(spec.axes3d === true ? {} : spec.axes3d), length: Math.max(1, Math.max(ext3, zExt * zScale) * 1.25) };
+  }
+
   // ---- 1. 命名點 ----
   const named = new Map<string, Vec2>();
   const named3 = new Map<string, Vec3>();
@@ -120,7 +183,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
     if (el.type === "point" && el.name && isVec2(el.at)) named.set(el.name, el.at);
     if (el.type === "point3d" && el.name && isVec3(el.at)) {
       named3.set(el.name, el.at);
-      named.set(el.name, project3(el.at));
+      named.set(el.name, proj3(el.at));
     }
   }
   const resolve = (p: Pt | undefined, ctx: string): Vec2 | null => {
@@ -130,7 +193,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
     return null;
   };
   const resolve3 = (p: Pt3 | undefined, ctx: string): Vec2 | null => {
-    if (isVec3(p)) return project3(p);
+    if (isVec3(p)) return proj3(p);
     if (typeof p === "string" && named.has(p)) return named.get(p)!;
     warnings.push(`${ctx}：找不到 3D 點 ${JSON.stringify(p)}（請用 [x, y, z] 或已命名的點）`);
     return null;
@@ -140,7 +203,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
   let view = spec.view;
   if (!view || ![view.xMin, view.xMax, view.yMin, view.yMax].every((v) => typeof v === "number" && Number.isFinite(v)) || view.xMax <= view.xMin || view.yMax <= view.yMin) {
     if (spec.view) warnings.push("view 範圍不合法，改用自動範圍");
-    view = autoView(spec, named, resolve, resolve3);
+    view = autoView(spec, named, proj3, surfaces, curves3);
   }
   const aspect = view.aspect ?? "equal";
   let sx = (W - 2 * PAD) / (view.xMax - view.xMin);
@@ -160,10 +223,15 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
 
   const body: string[] = [];
   const labels: string[] = [];
+  /** 曲線末端的標籤：靠近右邊時放左邊、靠近上緣時放下面，避免被切掉 */
+  const curveDir = (px: number, py: number): Dir => (px > W * 0.72 ? (py < H * 0.25 ? "sw" : "nw") : py < H * 0.18 ? "se" : "ne");
 
   // ---- 3. 坐標軸 ----
   if (spec.axes) drawAxes2d(spec.axes, v, X, Y, body, labels, W, H);
-  if (spec.axes3d) drawAxes3d(spec.axes3d === true ? {} : spec.axes3d, P, body, labels);
+  // 3D 軸：有曲面、空間曲線時畫在最上面（不然會被曲面蓋住）
+  const axes3dBody: string[] = [];
+  if (spec.axes3d) drawAxes3d(spec.axes3d === true ? {} : spec.axes3d, P, proj3, axes3dBody, labels);
+  if (!rotated) body.push(...axes3dBody);
 
   // ---- 4. 元素 ----
   spec.elements.forEach((el, idx) => {
@@ -302,7 +370,110 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
             return;
           }
           body.push(`<path d="${parts.join(" ")}" ${strokeAttrs({ width: 2, ...el.style })} fill="none" clip-path="url(#plot-clip)"/>`);
-          if (el.label && lastPoint) labels.push(placeLabel(el.label, X(lastPoint[0]), Y(lastPoint[1]), "ne", 14, el.style?.color));
+          if (el.label && lastPoint) labels.push(placeLabel(el.label, X(lastPoint[0]), Y(lastPoint[1]), curveDir(X(lastPoint[0]), Y(lastPoint[1])), 14, el.style?.color));
+          return;
+        }
+        case "xfunction": {
+          const g = compileFn(el.expr.replace(/^\s*x\s*=\s*/, ""));
+          const [d0, d1] = el.domain ?? [v.yMin, v.yMax];
+          // 只畫看得到的部分（跑出 x 範圍的地方斷開）
+          const margin = (v.xMax - v.xMin) * 0.02;
+          const gx = (y: number) => {
+            const x = g({ y });
+            return x >= v.xMin - margin && x <= v.xMax + margin ? x : NaN;
+          };
+          const pieces = sampleCurve([gx, (y) => y], d0, d1, 400, (v.xMax - v.xMin) * 2);
+          if (!pieces.length) return void warnings.push(`${ctx}：x = ${el.expr} 在範圍內沒有可畫的點`);
+          body.push(`<path d="${pieces.map((pc) => polyD(pc as Vec2[], P)).join(" ")}" ${strokeAttrs({ width: 2, ...el.style })} fill="none" clip-path="url(#plot-clip)"/>`);
+          const last = pieces[pieces.length - 1][pieces[pieces.length - 1].length - 1];
+          if (el.label) labels.push(placeLabel(el.label, X(last[0]), Y(last[1]), curveDir(X(last[0]), Y(last[1])), 14, el.style?.color));
+          return;
+        }
+        case "implicit": {
+          const F = compileFn(equationToZero(el.expr));
+          const lines = joinSegments(contourSegments((x, y) => F({ x, y }), v, 140));
+          if (!lines.length) return void warnings.push(`${ctx}：${el.expr} 在範圍內沒有可畫的部分`);
+          body.push(`<path d="${lines.map((l) => polyD(l, P)).join(" ")}" ${strokeAttrs({ width: 2, ...el.style })} fill="none" clip-path="url(#plot-clip)"/>`);
+          if (el.label) {
+            const l = lines[0];
+            const q = l[Math.floor(l.length / 2)];
+            labels.push(placeLabel(el.label, X(q[0]), Y(q[1]), "ne", 14, el.style?.color));
+          }
+          return;
+        }
+        case "inequality": {
+          const conds = (Array.isArray(el.exprs) ? el.exprs : []).flatMap((e) => parseInequality(e));
+          if (!conds.length) return void warnings.push(`${ctx}：exprs 至少要有一條不等式`);
+          const gs = conds.map((c) => {
+            const g = compileFn(c.g);
+            return (x: number, y: number) => g({ x, y });
+          });
+          const color = el.style?.fill ?? el.style?.color ?? "#2563eb";
+          // 邊界線用 style.color（沒給就用藍色），不要跟著淺色的填色而看不清楚
+          const lineColor = el.style?.color ?? "#2563eb";
+          const { rects, polys } = regionCells(gs, v, 110);
+          if (!rects.length && !polys.length) warnings.push(`${ctx}：這些不等式在範圍內沒有共同的區域`);
+          // 區域：同色、整組一次透明（相鄰的格子不會疊出接縫）
+          const d = [
+            ...rects.map(([x0, y0, x1, y1]) => `M${fmt(X(x0))},${fmt(Y(y0))} H${fmt(X(x1))} V${fmt(Y(y1))} H${fmt(X(x0))} Z`),
+            ...polys.map((pg) => `${polyD(pg, P)} Z`),
+          ].join(" ");
+          // 明確給了淺色填色時透明度高一點（不然幾乎看不到）
+          const opacity = el.style?.opacity ?? (el.style?.fill ? 0.6 : 0.28);
+          body.push(`<g opacity="${fmt(opacity)}" clip-path="url(#plot-clip)"><path d="${d}" fill="${esc(color)}" stroke="${esc(color)}" stroke-width="0.8"/></g>`);
+          if (el.boundary !== false) {
+            // 邊界：< 、> 用虛線（不含邊界），≤、≥ 用實線
+            for (const [i, c] of conds.entries()) {
+              const lines = joinSegments(contourSegments(gs[i], v, 140));
+              if (lines.length)
+                body.push(`<path d="${lines.map((l) => polyD(l, P)).join(" ")}" ${strokeAttrs({ color: lineColor, width: 1.8, dashed: c.strict })} fill="none" clip-path="url(#plot-clip)"/>`);
+            }
+          }
+          if (el.label && (rects.length || polys.length)) {
+            const cs = [...rects.map((r) => [(r[0] + r[2]) / 2, (r[1] + r[3]) / 2]), ...polys.map((pg) => pg[0])];
+            const cx = cs.reduce((a, q) => a + q[0], 0) / cs.length;
+            const cy = cs.reduce((a, q) => a + q[1], 0) / cs.length;
+            labels.push(placeLabel(el.label, X(cx), Y(cy), "c", 14, el.style?.color));
+          }
+          return;
+        }
+        case "parametric": {
+          const fx = compileFn(el.x);
+          const fy = compileFn(el.y);
+          const [t0, t1] = range2(el.t, [0, 2 * Math.PI]);
+          const span = Math.max(v.xMax - v.xMin, v.yMax - v.yMin);
+          const pieces = sampleCurve([(t) => fx({ t }), (t) => fy({ t })], t0, t1, clamp(el.samples ?? 400, 20, 4000), span);
+          if (!pieces.length) return void warnings.push(`${ctx}：參數式在 t 的範圍內沒有可畫的點`);
+          body.push(`<path d="${pieces.map((pc) => polyD(pc as Vec2[], P)).join(" ")}" ${strokeAttrs({ width: 2, ...el.style })} fill="none" clip-path="url(#plot-clip)"/>`);
+          const last = pieces[pieces.length - 1][pieces[pieces.length - 1].length - 1];
+          if (el.label) labels.push(placeLabel(el.label, X(last[0]), Y(last[1]), curveDir(X(last[0]), Y(last[1])), 14, el.style?.color));
+          return;
+        }
+        case "surface": {
+          const r = surfaces.get(idx);
+          if (!r) return;
+          // 由遠到近畫（畫家演算法）
+          const items = r.quads
+            .map((q) => ({ q, depth: q.pts.reduce((a, p) => a + projector.depth(p), 0) / 4 }))
+            .sort((a, b) => a.depth - b.depth);
+          for (const { q } of items) {
+            const d = q.pts.map((p3, i) => {
+              const [px, py] = P(proj3(p3));
+              return `${i ? "L" : "M"}${fmt(px)},${fmt(py)}`;
+            });
+            body.push(`<path d="${d.join(" ")} Z" fill="${esc(el.style?.fill ?? levelColor(q.level))}" stroke="${esc(el.style?.color ?? "#475569")}" stroke-width="${fmt(el.style?.width ?? 0.5)}" fill-opacity="${fmt(el.style?.opacity ?? 0.92)}"/>`);
+          }
+          return;
+        }
+        case "curve3d": {
+          const pieces = curves3.get(idx);
+          if (!pieces?.length) return void warnings.push(`${ctx}：空間曲線在 t 的範圍內沒有可畫的點`);
+          body.push(`<path d="${pieces.map((pc) => polyD(pc.map((q) => proj3(q as Vec3)), P)).join(" ")}" ${strokeAttrs({ width: 2, ...el.style })} fill="none"/>`);
+          const lastPiece = pieces[pieces.length - 1];
+          if (el.label) {
+            const [lx, ly] = P(proj3(lastPiece[lastPiece.length - 1] as Vec3));
+            labels.push(placeLabel(el.label, lx, ly, curveDir(lx, ly), 14, el.style?.color));
+          }
           return;
         }
         case "text": {
@@ -339,6 +510,8 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
     }
   });
 
+  if (rotated) body.push(...axes3dBody);
+
   for (const l of labels) {
     const err = texHasError(l);
     if (err) warnings.push(`LaTeX 錯誤：${err}`);
@@ -364,11 +537,27 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo));
 }
 
+/** 範圍 [a, b]：不合法時用預設 */
+function range2(r: unknown, fallback: [number, number]): [number, number] {
+  return Array.isArray(r) && r.length === 2 && r.every((x) => typeof x === "number" && Number.isFinite(x)) && r[1] > r[0] ? [r[0], r[1]] : fallback;
+}
+
+/** 折線的 path（數學座標 → 畫面座標） */
+function polyD(pts: Vec2[], P: (p: Vec2) => Vec2): string {
+  return pts
+    .map((q, i) => {
+      const [px, py] = P(q);
+      return `${i ? "L" : "M"}${fmt(px)},${fmt(py)}`;
+    })
+    .join(" ");
+}
+
 function autoView(
   spec: FigureSpec,
   named: Map<string, Vec2>,
-  resolve: (p: Pt | undefined, ctx: string) => Vec2 | null,
-  resolve3: (p: Pt3 | undefined, ctx: string) => Vec2 | null,
+  proj3: (p: Vec3) => Vec2,
+  surfaces: Map<number, { quads: Quad[] }>,
+  curves3: Map<number, number[][][]>,
 ): NonNullable<FigureSpec["view"]> {
   const xs: number[] = [];
   const ys: number[] = [];
@@ -379,9 +568,9 @@ function autoView(
     }
   };
   const quiet = (p: Pt | undefined) => (isVec2(p) ? p : typeof p === "string" ? named.get(p) ?? null : null);
-  const quiet3 = (p: Pt3 | undefined) => (isVec3(p) ? project3(p) : typeof p === "string" ? named.get(p) ?? null : null);
-  void resolve;
-  void resolve3;
+  const quiet3 = (p: Pt3 | undefined) => (isVec3(p) ? proj3(p) : typeof p === "string" ? named.get(p) ?? null : null);
+  for (const q of surfaces.values()) for (const quad of q.quads) for (const p of quad.pts) add(proj3(p));
+  for (const pieces of curves3.values()) for (const pc of pieces) for (const p of pc) add(proj3(p as Vec3));
   for (const el of spec.elements) {
     switch (el.type) {
       case "point":
@@ -426,6 +615,36 @@ function autoView(
       case "angle":
         add(quiet(el.vertex));
         break;
+      case "xfunction": {
+        const [a, b] = el.domain ?? [-5, 5];
+        ys.push(a, b);
+        try {
+          const g = compileFn(el.expr.replace(/^\s*x\s*=\s*/, ""));
+          for (let i = 0; i <= 40; i++) {
+            const x = g({ y: a + ((b - a) * i) / 40 });
+            if (Number.isFinite(x)) xs.push(x);
+          }
+        } catch {
+          /* 交給主迴圈報錯 */
+        }
+        break;
+      }
+      case "parametric": {
+        try {
+          const fx = compileFn(el.x);
+          const fy = compileFn(el.y);
+          const [t0, t1] = range2(el.t, [0, 2 * Math.PI]);
+          for (let i = 0; i <= 80; i++) {
+            const t = t0 + ((t1 - t0) * i) / 80;
+            const x = fx({ t });
+            const y = fy({ t });
+            if (Number.isFinite(x) && Number.isFinite(y)) add([x, y]);
+          }
+        } catch {
+          /* 交給主迴圈報錯 */
+        }
+        break;
+      }
       case "function": {
         const [a, b] = el.domain ?? [-5, 5];
         xs.push(a, b);
@@ -444,9 +663,9 @@ function autoView(
   }
   if (spec.axes3d) {
     const len = (spec.axes3d === true ? undefined : spec.axes3d.length) ?? 4;
-    add(project3([len, 0, 0]));
-    add(project3([0, len, 0]));
-    add(project3([0, 0, len]));
+    add(proj3([len, 0, 0]));
+    add(proj3([0, len, 0]));
+    add(proj3([0, 0, len]));
     add([0, 0]);
   }
   if (spec.axes) {
@@ -704,17 +923,17 @@ function drawAxes2d(
   }
 }
 
-function drawAxes3d(opt: { length?: number; labels?: [string, string, string] }, P: (p: Vec2) => Vec2, body: string[], labels: string[]): void {
+function drawAxes3d(opt: { length?: number; labels?: [string, string, string] }, P: (p: Vec2) => Vec2, project: (p: Vec3) => Vec2, body: string[], labels: string[]): void {
   const len = opt.length ?? 4;
   const names = opt.labels ?? ["x", "y", "z"];
-  const o = P(project3([0, 0, 0]));
+  const o = P(project([0, 0, 0]));
   const ends: Vec3[] = [
     [len, 0, 0],
     [0, len, 0],
     [0, 0, len],
   ];
   ends.forEach((e, i) => {
-    const p = P(project3(e));
+    const p = P(project(e));
     body.push(`<line x1="${fmt(o[0])}" y1="${fmt(o[1])}" x2="${fmt(p[0])}" y2="${fmt(p[1])}" stroke="${INK}" stroke-width="1.6"/>`);
     body.push(arrowHead(o[0], o[1], p[0], p[1], INK, 9));
     const dir: Dir = i === 0 ? "sw" : i === 1 ? "e" : "n";
@@ -739,5 +958,10 @@ export const FIGURE_DSL_GUIDE = `繪圖 spec（JSON）規則：
   - {type:"text", at:[x,y], text:"文字或 $LaTeX$", size?:15, anchor?:"start|middle|end"}
   - {type:"rect", from:[x1,y1], to:[x2,y2]}
   - 3D：{type:"point3d", at:[x,y,z], name}、{type:"segment3d", from, to}、{type:"polygon3d", points:[...]}
+  - x = g(y)：{type:"xfunction", expr:"y^2-4", domain?:[yMin,yMax]}
+  - 方程式（隱函數）：{type:"implicit", expr:"x^2+y^2=4"}（圓、橢圓、雙曲線等；需要給 view）
+  - 不等式區域（交集塗色；< > 的邊界畫虛線、≤ ≥ 畫實線）：{type:"inequality", exprs:["x+y<=4","y>=0","x>=0"], label?:"可行解"}（需要給 view）
+  - 參數式：{type:"parametric", x:"cos(t)", y:"sin(t)", t:[0, 2*pi]}
+  - 3D 曲面 z = f(x, y)：{type:"surface", expr:"x^2-y^2", x:[-2,2], y:[-2,2], grid?:24}；空間曲線：{type:"curve3d", x:"cos(t)", y:"sin(t)", z:"t/4", t:[0, 12]}。搭配 axes3d:true，可給 view3d:{azimuth:30, elevation:25}（度）調整觀看角度。
 - style: {color:"#2563eb", width:2, dashed:true, fill:"#fde68a", opacity:0.5}
 - 文字中 $...$ 會用 LaTeX 渲染，支援 \\ce{} 化學式；一般中文直接寫。`;

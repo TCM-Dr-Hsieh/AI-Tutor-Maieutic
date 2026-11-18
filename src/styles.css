@@ -1709,6 +1709,63 @@ input.big {
   background: none;
   min-height: 34px;
 }
+/* 選取工具列（SPEC §11.2）：小圖示按鈕，固定高度（出現時畫布不會跳動） */
+.fe-selbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 2px;
+  min-height: 36px;
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--line);
+  background: #f8fafc;
+  scrollbar-width: thin;
+}
+.fe-selbar.empty {
+  background: transparent;
+}
+.fe-sel-count {
+  font-size: 12px;
+  color: var(--muted);
+  margin-right: 6px;
+  white-space: nowrap;
+}
+.fe-sel {
+  flex: 0 0 auto;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fe-sel:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: #c7d7fe;
+}
+.fe-sel.on {
+  background: var(--accent);
+  color: #fff;
+}
+.fe-sel.danger:hover:not(:disabled) {
+  background: #fee2e2;
+  border-color: #fecaca;
+}
+.fe-sel:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.fe-sel-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--line);
+  margin: 0 6px;
+}
 .fe-canvas-host {
   padding: 12px;
   display: flex;
@@ -1812,6 +1869,47 @@ input.big {
   max-height: 240px;
   width: auto;
   height: auto;
+}
+/* 📈 科學繪圖 */
+.science-panel .fe-preview svg {
+  max-height: 300px;
+}
+.science-panel .fe-preview {
+  max-height: 340px;
+}
+.fe-preview.rotatable {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.fe-preview.rotatable:active {
+  cursor: grabbing;
+}
+.sci-item {
+  flex-wrap: wrap;
+}
+.sci-color {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.seg button {
+  border: none;
+  background: #fff;
+  padding: 4px 14px;
+  font: inherit;
+  cursor: pointer;
+}
+.seg button.on {
+  background: var(--accent);
+  color: #fff;
 }
 .fe-footer {
   display: flex;
