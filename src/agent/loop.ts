@@ -218,7 +218,14 @@ async function runNative(opts: RunOptions, turn: TurnState, supportsImages: bool
 
 /** 這一輪提供哪些工具（依學習包、設定與白板介面） */
 function toolOptions(opts: RunOptions): ToolOptions {
-  return { chem: !!opts.chem, redPen: !!opts.host.redPenReview, quiz: !!opts.host.startQuiz, lectureImages: !!opts.host.lectureImage, imageGen: opts.imageGen !== false };
+  return {
+    chem: !!opts.chem,
+    redPen: !!opts.host.redPenReview,
+    quiz: !!opts.host.startQuiz,
+    lectureImages: !!opts.host.lectureImage,
+    imageGen: opts.imageGen !== false,
+    extra: opts.host.extraTools?.defs,
+  };
 }
 
 function toolDocsForJson(mode: AgentMode, o: ToolOptions): string {

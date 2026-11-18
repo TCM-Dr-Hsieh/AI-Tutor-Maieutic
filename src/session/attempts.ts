@@ -85,8 +85,12 @@ export function emptyAttempt(id: string): Attempt {
   return { id, markdown: "", figures: {}, checkpoints: [], chat: [], annotations: emptyAnnotations(), coverage: null, quizzes: [], updatedAt: new Date().toISOString(), rev: 0 };
 }
 
-export async function loadAttempt(store: FileStore, projectId: string, s: SessionRef, id: string): Promise<Attempt> {
-  const dir = attemptDir(projectId, s, id);
+export function loadAttempt(store: FileStore, projectId: string, s: SessionRef, id: string): Promise<Attempt> {
+  return loadAttemptAt(store, attemptDir(projectId, s, id), id);
+}
+
+/** 讀取一個資料夾裡的白板與對話（各刷、學習總導師的對話共用同一個格式） */
+export async function loadAttemptAt(store: FileStore, dir: string, id: string): Promise<Attempt> {
   if (!(await store.exists(dir))) return emptyAttempt(id);
   const markdown = (await store.exists(joinPath(dir, "note.md"))) ? await readText(store, joinPath(dir, "note.md")) : "";
   const figures: Record<string, string> = {};
@@ -112,8 +116,11 @@ export async function loadAttempt(store: FileStore, projectId: string, s: Sessio
  * 儲存一刷。圖檔不可變：已經寫過的路徑不再寫（written 由呼叫端保存）。
  * 回傳新的版本號。
  */
-export async function saveAttempt(store: FileStore, projectId: string, s: SessionRef, a: Attempt, written: Set<string>): Promise<number> {
-  const dir = attemptDir(projectId, s, a.id);
+export function saveAttempt(store: FileStore, projectId: string, s: SessionRef, a: Attempt, written: Set<string>): Promise<number> {
+  return saveAttemptAt(store, attemptDir(projectId, s, a.id), a, written);
+}
+
+export async function saveAttemptAt(store: FileStore, dir: string, a: Attempt, written: Set<string>): Promise<number> {
   for (const [path, svg] of Object.entries(a.figures)) {
     if (written.has(path) || !/^figures\/[^/]+$/.test(path)) continue;
     await writeText(store, joinPath(dir, path), svg);

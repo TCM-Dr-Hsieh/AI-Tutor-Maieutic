@@ -49,6 +49,8 @@ export interface ChatMessage {
   review?: { checked: number; passed: number; rejected: number; errors: number };
   /** 口試的訊息：學生的回答（answer）、口試官的題目／回饋／摘要（examiner） */
   quiz?: { id: string; n: number; kind: "answer" | "examiner"; result?: QuizResult; done?: boolean };
+  /** 學習總導師這一輪寫入的學習者畫像（append：追加的內容；summarize：整理後的全文） */
+  profile?: Array<{ mode: "append" | "summarize"; text: string; before: number; after: number }>;
 }
 
 /** 對話裡的紅筆批改摘要（批改當時的快照；點選時用 id 找白板上目前的位置） */

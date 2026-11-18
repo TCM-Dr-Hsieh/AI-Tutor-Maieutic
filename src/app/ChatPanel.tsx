@@ -45,6 +45,22 @@ export interface ChatPanelProps {
   badges?: string[];
   /** 輸入框的提示文字 */
   placeholder?: string;
+  /** 點了回覆裡的 #go/ 連結（學習總導師：跳到某一講、某一題） */
+  onLink?(href: string): void;
+}
+
+/** 學習總導師寫入學習者畫像：顯示寫了什麼 */
+function ProfileChip({ updates }: { updates: NonNullable<ChatMessage["profile"]> }) {
+  return (
+    <>
+      {updates.map((u, i) => (
+        <details key={i} className="profile-chip">
+          <summary>🧑 {u.mode === "append" ? "已更新學習者畫像" : `已整理學習者畫像（${u.before} → ${u.after} 字）`}</summary>
+          <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(u.text) }} />
+        </details>
+      ))}
+    </>
+  );
 }
 
 /** 嚴格模式：這一輪寫白板的審查結果 */
@@ -158,7 +174,17 @@ export default function ChatPanel(p: ChatPanelProps) {
         )}
       </div>
       {p.banner}
-      <div className="chat-list" ref={listRef}>
+      <div
+        className="chat-list"
+        ref={listRef}
+        onClick={(e) => {
+          const a = (e.target as HTMLElement).closest("a");
+          const href = a?.getAttribute("href") ?? "";
+          if (!href.startsWith("#go/")) return;
+          e.preventDefault();
+          if (!p.busy) p.onLink?.(href);
+        }}
+      >
         {p.messages.length === 0 && (
           <div className="chat-empty">
             {p.intro}
@@ -189,6 +215,7 @@ export default function ChatPanel(p: ChatPanelProps) {
                 {m.review && <ReviewChip review={m.review} />}
                 <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
                 {m.redPen && <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />}
+                {m.profile && <ProfileChip updates={m.profile} />}
                 {m.trace && <Trace items={m.trace} />}
               </div>
             )}

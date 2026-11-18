@@ -1,45 +1,44 @@
 /**
  * 匯出（SPEC §14）：範圍依左欄目前選取的節點；Markdown（資料夾或 .zip）或一份合成的 PDF；精簡或完整版。
  */
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import Modal from "../components/Modal";
 import { t } from "../i18n";
-import type { PackJson } from "../pack/types";
-import { safeName, scopeLabel } from "../export/paths";
-import type { AssessmentRecord } from "../session/analytics";
-import type { FileStore } from "../storage/fs";
-import type { NavTarget, ProjectIndex } from "./nav";
+import { safeName } from "../export/paths";
+import type { CollectedAttempt } from "../export/run";
 
 type Format = "md" | "pdf";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-export default function ExportDialog(props: {
-  store: FileStore;
-  projectId: string;
-  pack: PackJson;
-  index: ProjectIndex;
-  target: NavTarget;
-  records: AssessmentRecord[];
-  onClose(): void;
-}) {
-  const { store, projectId, pack, index, target, records } = props;
+/** 要匯出什麼：專案裡選取的範圍，或學習總導師的某個對話 */
+export interface ExportSource {
+  /** 匯出的根資料夾與 PDF 的標題 */
+  title: string;
+  /** 範圍的說明 */
+  scope: string;
+  collect(): Promise<CollectedAttempt[]>;
+}
+
+export default function ExportDialog(props: { source: ExportSource; onClose(): void }) {
+  const { source } = props;
+  const pack = { title: source.title };
+  const scope = source.scope;
   const [format, setFormat] = useState<Format>("md");
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
   const [result, setResult] = useState<{ text: string; reveal?: () => Promise<void> } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const scope = useMemo(() => scopeLabel(pack, target, index), [pack, target, index]);
 
   const run = async () => {
     setBusy(true);
     setError(null);
     setResult(null);
     try {
-      const [{ collectAttempts, exportMarkdown }] = await Promise.all([import("../export/run")]);
+      const { exportMarkdown } = await import("../export/run");
       setProgress(t("export.collecting"));
-      const items = await collectAttempts(store, projectId, pack, index, target, records);
+      const items = await source.collect();
       if (!items.length) throw new Error(t("export.nothing"));
       if (format === "md") {
         const [{ browserRenderer }, sinks] = await Promise.all([import("../export/render"), import("../export/sinks")]);

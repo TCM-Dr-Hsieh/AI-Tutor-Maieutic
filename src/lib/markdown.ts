@@ -153,7 +153,14 @@ let mermaidReady: Promise<typeof import("mermaid").default> | null = null;
 function loadMermaid() {
   if (!mermaidReady) {
     mermaidReady = import("mermaid").then((m) => {
-      m.default.initialize({ startOnLoad: false, securityLevel: "strict", theme: "neutral", fontFamily: "inherit" });
+      m.default.initialize({
+        startOnLoad: false,
+        securityLevel: "strict",
+        theme: "neutral",
+        fontFamily: "inherit",
+        // neutral 主題的 xychart 線條是淺灰色，幾乎看不到：改用清楚的顏色（學習總導師的分數趨勢圖）
+        themeVariables: { xyChart: { plotColorPalette: "#2f5bd3, #f59e0b, #047857, #c2410c, #8b5cf6, #0891b2" } },
+      });
       return m.default;
     });
   }

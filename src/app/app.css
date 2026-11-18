@@ -1573,3 +1573,76 @@
   align-items: center;
   margin: 6px 0 2px;
 }
+
+/* ---- 學習總導師（SPEC §12.5）---- */
+.mentor-btn.on {
+  background: rgba(255, 255, 255, 0.16);
+  font-weight: 600;
+}
+.mentor-list {
+  margin-top: 4px;
+}
+.mentor-head {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  padding: 2px 4px;
+}
+.profile-chip {
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #f5f3ff;
+  border: 1px solid #e3dcfb;
+  font-size: 12.5px;
+}
+.profile-chip summary {
+  cursor: pointer;
+  color: #6d28d9;
+  font-weight: 600;
+}
+.profile-chip .md {
+  margin-top: 4px;
+}
+.profile-page {
+  max-width: 860px;
+}
+.profile-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin: 8px 0;
+}
+.profile-text {
+  width: 100%;
+  min-height: 420px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font: 14px/1.7 var(--sans);
+  resize: vertical;
+  background: var(--panel);
+  color: var(--ink);
+}
+.profile-view {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  min-height: 120px;
+}
+.pick-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: grid;
+  gap: 6px;
+}
+.pick-list .btn {
+  width: 100%;
+  text-align: left;
+}

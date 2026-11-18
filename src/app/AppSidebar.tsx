@@ -1,9 +1,109 @@
-/** 左欄：學習總導師（M3）、我的專案（目前的專案底下展開章節樹）、匯入學習包、設定。 */
+/** 左欄：學習總導師（對話清單、學習者畫像）、我的專案（目前的專案底下展開章節樹）、匯入學習包、設定。 */
+import { useState } from "react";
 import { t } from "../i18n";
+import type { ConversationMeta } from "../mentor/store";
 import type { ProjectInfo } from "../projects/projects";
 import type { SessionRef } from "../session/types";
 import type { NavTarget, TreeNode } from "./nav";
 import ProjectTree from "./ProjectTree";
+
+/** 左欄的學習總導師：active 是目前開著的對話 id 或 "profile"；null = 沒有開著（清單收起） */
+export interface SidebarMentor {
+  active: string | null;
+  conversations: ConversationMeta[];
+  onOpen(): void;
+  onProfile(): void;
+  onSelect(id: string): void;
+  onNew(): void;
+  onRename(id: string, name: string): void;
+  onDelete(id: string, name: string): void;
+}
+
+/** 只顯示最近幾個對話，其餘收在「顯示全部」 */
+const RECENT = 5;
+
+function MentorSection({ m, locked }: { m: SidebarMentor; locked?: boolean }) {
+  const [all, setAll] = useState(false);
+  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
+  const open = m.active !== null;
+  const shown = all ? m.conversations : m.conversations.slice(0, RECENT);
+  // 正在看的對話一定要列出來
+  const current = m.conversations.find((c) => c.id === m.active);
+  if (current && !shown.includes(current)) shown.push(current);
+  return (
+    <section className="mentor-side">
+      <button type="button" className={`side-btn mentor-btn ${open ? "on" : ""}`} disabled={locked && !open} onClick={m.onOpen}>
+        {t("side.tutor")}
+      </button>
+      {open && (
+        <ul className="tree mentor-list">
+          <li>
+            <div className={`tree-row ${m.active === "profile" ? "on" : ""}`}>
+              <button type="button" className="tree-label" disabled={locked} onClick={m.onProfile}>
+                <span className="tree-text">{t("side.profile")}</span>
+              </button>
+            </div>
+          </li>
+          {shown.map((c) => (
+            <li key={c.id}>
+              <div className={`tree-row tree-attempt ${c.id === m.active ? "on" : ""}`}>
+                {editing?.id === c.id ? (
+                  <input
+                    className="tree-rename"
+                    autoFocus
+                    value={editing.name}
+                    maxLength={40}
+                    aria-label={t("tree.renameLabel")}
+                    onChange={(e) => setEditing({ id: c.id, name: e.target.value })}
+                    onBlur={() => {
+                      if (editing.name.trim() && editing.name.trim() !== c.name) m.onRename(c.id, editing.name);
+                      setEditing(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) (e.target as HTMLInputElement).blur();
+                      if (e.key === "Escape") setEditing(null);
+                    }}
+                  />
+                ) : (
+                  <button type="button" className="tree-label" disabled={locked && c.id !== m.active} onClick={() => m.onSelect(c.id)} title={c.name}>
+                    <span className="tree-dot" />
+                    <span className="tree-text">{c.name}</span>
+                  </button>
+                )}
+                {editing?.id !== c.id && (
+                  <span className="tree-actions">
+                    <button type="button" className="icon-btn small" title={t("tree.rename")} aria-label={`${t("tree.rename")}：${c.name}`} onClick={() => setEditing({ id: c.id, name: c.name })}>
+                      ✎
+                    </button>
+                    <button type="button" className="icon-btn small" title={t("tree.delete")} aria-label={`${t("tree.delete")}：${c.name}`} disabled={locked} onClick={() => m.onDelete(c.id, c.name)}>
+                      🗑
+                    </button>
+                  </span>
+                )}
+              </div>
+            </li>
+          ))}
+          {m.conversations.length > RECENT && (
+            <li>
+              <div className="tree-row">
+                <button type="button" className="tree-label tree-new" onClick={() => setAll(!all)}>
+                  <span className="tree-text">{all ? t("side.showLess") : t("side.showAll", { n: m.conversations.length })}</span>
+                </button>
+              </div>
+            </li>
+          )}
+          <li>
+            <div className="tree-row">
+              <button type="button" className="tree-label tree-new" disabled={locked} onClick={m.onNew}>
+                <span className="tree-text">{t("side.newConversation")}</span>
+              </button>
+            </div>
+          </li>
+        </ul>
+      )}
+    </section>
+  );
+}
 
 export default function AppSidebar(props: {
   projects: ProjectInfo[];
@@ -26,6 +126,7 @@ export default function AppSidebar(props: {
   onHome(): void;
   /** 窄螢幕的抽屜模式：關閉抽屜 */
   onClose?(): void;
+  mentor: SidebarMentor;
 }) {
   return (
     <nav className="sidebar" aria-label="選單">
@@ -44,11 +145,7 @@ export default function AppSidebar(props: {
         )}
       </div>
 
-      <section>
-        <button type="button" className="side-btn" disabled title={t("side.tutorSoon")}>
-          {t("side.tutor")} <span className="badge">{t("side.tutorSoon")}</span>
-        </button>
-      </section>
+      <MentorSection m={props.mentor} locked={props.locked} />
 
       <section>
         <h4>{t("side.projects")}</h4>

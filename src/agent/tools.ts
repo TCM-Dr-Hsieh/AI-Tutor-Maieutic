@@ -56,6 +56,11 @@ export interface WhiteboardHost {
   reviewWrite?(change: { mode: AgentMode; before: string; after: string; figures: Record<string, string> }): Promise<{ pass: boolean; feedback: string }>;
   /** 本專案講義的圖片（SPEC §11）：講義裡寫的路徑或學習包內的路徑 → 圖片；找不到回傳 null */
   lectureImage?(ref: string): Promise<{ path: string; caption: string; dataUrl: string; width: number; height: number } | null>;
+  /**
+   * 額外的工具（學習總導師的唯讀資料工具，SPEC §12.5）。提供時，白板工具只留 edit_whiteboard、draw_figure、
+   * view_figure、calculate，再加上這些工具。
+   */
+  extraTools?: { defs: ToolDef[]; run(name: string, args: Record<string, unknown>): Promise<ToolOutcome> };
 }
 
 export interface ToolOutcome {
@@ -84,6 +89,8 @@ export interface ToolOptions {
   lectureImages?: boolean;
   /** 有產圖模型（免費模式沒有）；false 時不提供 generate_image、edit_image */
   imageGen?: boolean;
+  /** 學習總導師的額外工具（見 WhiteboardHost.extraTools） */
+  extra?: ToolDef[];
 }
 
 export interface TurnState extends ToolOptions {
@@ -323,7 +330,11 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
   },
 };
 
+/** 學習總導師可以用的白板工具 */
+const MENTOR_BOARD_TOOLS = ["edit_whiteboard", "draw_figure", "view_figure", "calculate"];
+
 export function toolsForMode(mode: AgentMode, opts: ToolOptions = {}): ToolDef[] {
+  if (opts.extra) return [...MENTOR_BOARD_TOOLS.map((n) => TOOL_DEFS[n]), ...opts.extra, TOOL_DEFS.reply];
   const { chem = false, redPen = false, quiz = false, lectureImages = false, imageGen = true } = opts;
   const readOnly = READ_ONLY_MODES.includes(mode);
   const chatOnly = mode === "chat" ? [...(redPen ? ["red_pen_review"] : []), ...(quiz ? ["start_quiz"] : [])] : [];
@@ -456,6 +467,7 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
       summary: turn.mode === "teach" ? "拒絕：本輪已教完一個概念" : "拒絕：本輪已寫完一步",
     };
   }
+  if (turn.extra?.some((t) => t.function.name === name) && host.extraTools) return host.extraTools.run(name, args);
   // 嚴格模式：寫上白板前先審查（SPEC §12.4）
   if (host.reviewWrite && REVIEW_MODES.includes(turn.mode) && REVIEW_TOOLS.has(name)) return reviewedWrite(name, args, host, turn);
   return runTool(name, args, host, turn);

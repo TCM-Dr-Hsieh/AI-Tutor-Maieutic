@@ -11,7 +11,7 @@ import type { CollectedAttempt } from "./run";
 import { applyRedPen, printHtml } from "./redPen";
 
 export interface PrintOptions {
-  pack: PackJson;
+  pack: Pick<PackJson, "title">;
   items: CollectedAttempt[];
   full: boolean;
   scope: string;

@@ -17,6 +17,7 @@
     "image:smoke": "tsx scripts/image-smoke.ts",
     "strict:smoke": "tsx scripts/strict-smoke.ts",
     "free:eval": "tsx scripts/free-eval.ts",
+    "mentor:smoke": "tsx scripts/mentor-smoke.ts",
     "render:samples": "tsx scripts/render-samples.ts",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

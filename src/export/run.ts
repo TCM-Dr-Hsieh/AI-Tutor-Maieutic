@@ -55,7 +55,7 @@ export interface ExportResult {
 }
 
 export async function exportMarkdown(opts: {
-  pack: PackJson;
+  pack: Pick<PackJson, "title">;
   items: CollectedAttempt[];
   full: boolean;
   sink: ExportSink;

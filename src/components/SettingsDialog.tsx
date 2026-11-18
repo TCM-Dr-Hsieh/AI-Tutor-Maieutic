@@ -1,6 +1,6 @@
 import { useState } from "react";
 import Modal from "./Modal";
-import { DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, type Settings } from "../lib/settings";
+import { DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, MENTOR_LIMIT_RANGE, mentorLimit, type Settings } from "../lib/settings";
 import { isTauri } from "../lib/secrets";
 import { FREE_LIMIT_TEXT, isFreeModel, pickFreePreset, type FreePreset, type Probe } from "../lib/freeModels";
 import { chatCompletion, LlmError } from "../agent/openrouter";
@@ -51,6 +51,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
       coverageModel: p.roles.coverage ?? "",
       quizModel: p.roles.quiz ?? "",
       reviewModel: p.roles.review ?? "",
+      mentorModel: p.roles.mentor ?? "",
       // 沒有免費的產圖模型：留空，產圖功能停用
       imageModel: "",
     }));
@@ -83,7 +84,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
   // 換了 API 網址（資料會送到別的服務）就要重新同意
   const setBaseUrl = (url: string) => setS((x) => ({ ...x, baseUrl: url, aiConsent: url === props.settings.baseUrl ? hasAiConsent(props.settings) : false }));
   // 免費模式：家教 agent 用的是免費模型（對話視窗顯示「🆓 免費模式」）
-  const save = () => props.onSave({ ...s, freeMode: isFreeModel(s.agentModel), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined });
+  const save = () => props.onSave({ ...s, freeMode: isFreeModel(s.agentModel), mentorToolLimit: mentorLimit(s), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined });
   return (
     <Modal
       title="⚙ 設定"
@@ -193,7 +194,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
           <span className="muted small">不用儲值也能用，但有次數限制（{FREE_LIMIT_TEXT}），而且不能用 AI 產圖。</span>
           {freeMsg && <span className="ok-text small">{freeMsg}</span>}
         </div>
-        <details className="role-models" open={!!(s.redPenModel || s.assessModel || s.coverageModel || s.quizModel || s.reviewModel)}>
+        <details className="role-models" open={!!(s.redPenModel || s.assessModel || s.coverageModel || s.quizModel || s.reviewModel || s.mentorModel)}>
           <summary>各角色模型（選填）</summary>
           <p className="muted small">空白表示使用家教 agent 的模型。例如紅筆批改用比較便宜的模型、評分用比較強的模型。</p>
           <label>
@@ -216,6 +217,10 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
             🛡 內容審查員（嚴格模式用；建議用比較強的模型）
             <input value={s.reviewModel} placeholder={s.agentModel} onChange={(e) => up("reviewModel", e.target.value.trim())} />
           </label>
+          <label>
+            🧭 學習總導師（要讀大量資料做分析；建議用比較強的模型）
+            <input value={s.mentorModel} placeholder={s.agentModel} onChange={(e) => up("mentorModel", e.target.value.trim())} />
+          </label>
         </details>
         <div className="row">
           <label>
@@ -229,6 +234,18 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
           <label>
             每輪最多步驟
             <input type="number" min={3} max={20} value={s.maxSteps} onChange={(e) => up("maxSteps", Math.max(3, Math.min(20, Number(e.target.value) || 10)))} />
+          </label>
+          <label title="總導師每次讀取資料（進度、評分、某一刷的內容）最多幾個字；超過就截斷並註明。模型的上下文更大時可以拉高。">
+            總導師每次讀取的字數上限
+            <input
+              type="number"
+              min={MENTOR_LIMIT_RANGE.min}
+              max={MENTOR_LIMIT_RANGE.max}
+              step={1000}
+              value={s.mentorToolLimit}
+              onChange={(e) => up("mentorToolLimit", Number(e.target.value) || DEFAULT_SETTINGS.mentorToolLimit)}
+              onBlur={() => up("mentorToolLimit", mentorLimit(s))}
+            />
           </label>
         </div>
         <label className="inline-check">

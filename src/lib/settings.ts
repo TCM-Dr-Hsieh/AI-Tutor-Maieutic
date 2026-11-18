@@ -15,6 +15,10 @@ export interface Settings {
   coverageModel: string;
   quizModel: string;
   reviewModel: string;
+  /** 學習總導師（SPEC §12.5） */
+  mentorModel: string;
+  /** 總導師每次工具結果的字數上限（超過就截斷並註明；模型更強時可以拉高） */
+  mentorToolLimit: number;
   /** 嚴格模式（SPEC §12.4）：家教寫上白板前先送內容審查員 */
   strictMode: boolean;
   /** 免費模式（SPEC §16.3）：用「使用免費模型」套用的整組免費模型 */
@@ -39,6 +43,8 @@ export const DEFAULT_SETTINGS: Settings = {
   coverageModel: "",
   quizModel: "",
   reviewModel: "",
+  mentorModel: "",
+  mentorToolLimit: 8000,
   strictMode: false,
   freeMode: false,
   protocol: "auto",
@@ -82,8 +88,15 @@ export function sameSettings(a: Settings, b: Settings): boolean {
 }
 
 /** 某個角色實際使用的模型：沒有另外指定就用家教 agent 的模型 */
-export type ModelRole = "redPen" | "assess" | "coverage" | "quiz" | "review";
-const ROLE_KEY: Record<ModelRole, keyof Settings> = { redPen: "redPenModel", assess: "assessModel", coverage: "coverageModel", quiz: "quizModel", review: "reviewModel" };
+export type ModelRole = "redPen" | "assess" | "coverage" | "quiz" | "review" | "mentor";
+const ROLE_KEY: Record<ModelRole, keyof Settings> = { redPen: "redPenModel", assess: "assessModel", coverage: "coverageModel", quiz: "quizModel", review: "reviewModel", mentor: "mentorModel" };
+
+/** 總導師每次工具結果的字數上限：範圍 2000～100000 */
+export const MENTOR_LIMIT_RANGE = { min: 2000, max: 100000 } as const;
+export function mentorLimit(s: Settings): number {
+  const n = Number(s.mentorToolLimit);
+  return Number.isFinite(n) ? Math.min(MENTOR_LIMIT_RANGE.max, Math.max(MENTOR_LIMIT_RANGE.min, Math.round(n))) : DEFAULT_SETTINGS.mentorToolLimit;
+}
 
 export function roleModel(s: Settings, role: ModelRole): string {
   const own = s[ROLE_KEY[role]];

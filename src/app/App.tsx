@@ -3,6 +3,7 @@
  * 檢查點 1：專案清單、匯入學習包、專案封面、設定。
  * 檢查點 2：專案樹、麵包屑、講義、教學影片。
  * 檢查點 3：教學筆記與經典題目的 session（白板＋AI 家教、多刷）、評分與「已完成(n)」。
+ * M3 檢查點 6：學習總導師（左欄最上方；對話、學習者畫像、跳到節點的連結）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConsentDialog from "../components/ConsentDialog";
@@ -22,7 +23,22 @@ import { getStore } from "../storage";
 import { ConsentDeclinedError, type AiAccess, type AiConnection } from "./ai";
 import AppSidebar from "./AppSidebar";
 import ConfirmDialog from "./ConfirmDialog";
-import ExportDialog from "./ExportDialog";
+import ExportDialog, { type ExportSource } from "./ExportDialog";
+import { scopeLabel } from "../export/paths";
+import MentorView from "../mentor/MentorView";
+import ProfileEditor from "../mentor/ProfileEditor";
+import { parseGoLink } from "../mentor/data";
+import { collectConversation } from "../mentor/export";
+import { reportPrompt, type MentorAction } from "../mentor/prompt";
+import {
+  createConversation,
+  deleteConversation,
+  listConversations,
+  renameConversation,
+  setLastConversation,
+  shortDate,
+  type ConversationMeta,
+} from "../mentor/store";
 import ImportPackDialog from "./ImportPackDialog";
 import { ancestorKeys, buildTree, navKey, parseNavKey, sessionOfTarget, sessionTarget, targetExists, type NavTarget, type ProjectIndex } from "./nav";
 import ProjectCover from "./ProjectCover";
@@ -36,7 +52,19 @@ type Dialog =
   | { kind: "settings" }
   | { kind: "export" }
   | { kind: "delete"; project: ProjectInfo }
-  | { kind: "deleteAttempt"; session: SessionRef; id: string; name: string };
+  | { kind: "deleteAttempt"; session: SessionRef; id: string; name: string }
+  | { kind: "deleteConversation"; id: string; name: string };
+
+/** 報告對話的名稱「<專案> 完整分析 11/18」：名稱最多 40 字，太長時縮短專案名稱、保留後面的日期 */
+function reportName(title: string, date: string): string {
+  const full = t("mentor.reportName", { title, date });
+  if (full.length <= 40) return full;
+  const room = 40 - (full.length - title.length) - 1;
+  return t("mentor.reportName", { title: `${title.slice(0, Math.max(4, room))}…`, date });
+}
+
+/** 學習總導師：某個對話，或學習者畫像 */
+type MentorTarget = { kind: "conversation"; id: string } | { kind: "profile" };
 
 const HOME: NavTarget = { kind: "project" };
 
@@ -70,6 +98,11 @@ export default function App() {
   devKeyRef.current = devKey;
   /** 同一個 session 同時只建立一次「第 1 刷」（開發模式的 StrictMode 會執行 effect 兩次） */
   const creating = useRef(new Map<string, Promise<AttemptMeta>>());
+  /** 學習總導師：開著的對話或畫像（null = 在專案裡） */
+  const [mentor, setMentor] = useState<MentorTarget | null>(null);
+  const [conversations, setConversations] = useState<ConversationMeta[]>([]);
+  /** 📋 開的新對話：打開後自動送出的訊息 */
+  const [mentorAuto, setMentorAuto] = useState<{ id: string; text: string; mode: MentorAction } | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -157,6 +190,7 @@ export default function App() {
   const navigate = useCallback(
     (next: NavTarget) => {
       if (aiBusyRef.current) return;
+      setMentor(null);
       setTarget(next);
       const keys = new Set(ancestorKeys(next));
       if (next.kind !== "project") keys.add(navKey(next));
@@ -207,6 +241,7 @@ export default function App() {
 
   const selectProject = (id: string) => {
     if (aiBusyRef.current) return;
+    setMentor(null);
     setCurrentId(id);
     setTarget(HOME);
     setExpanded(new Set());
@@ -281,6 +316,110 @@ export default function App() {
     }
   };
 
+  // ---- 學習總導師 ----
+  const reloadConversations = useCallback(async () => {
+    const r = await listConversations(store);
+    setConversations(r.list);
+    return r;
+  }, [store]);
+
+  useEffect(() => {
+    void reloadConversations().catch((e: unknown) => setError((e as Error).message));
+  }, [reloadConversations]);
+
+  const openConversation = (id: string) => {
+    if (aiBusyRef.current) return;
+    setMentor({ kind: "conversation", id });
+    closeDrawer();
+    void setLastConversation(store, id);
+  };
+
+  const newConversation = async (name?: string, auto?: { text: string; mode: MentorAction }) => {
+    if (aiBusyRef.current) return;
+    try {
+      await sessionHandle.current?.flush();
+      const c = await createConversation(store, name);
+      await reloadConversations();
+      setMentorAuto(auto ? { id: c.id, ...auto } : null);
+      openConversation(c.id);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  /** 點「🧭 學習總導師」：打開上次的對話；還沒有對話就開一個新的 */
+  const openMentor = async () => {
+    if (aiBusyRef.current) return;
+    try {
+      const { list, lastId } = await reloadConversations();
+      if (!list.length) await newConversation();
+      else openConversation(lastId ?? list[0].id);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  /** 📋：開一個新對話產生這個專案的報告（自動命名「<專案> 完整分析 11/18」） */
+  const mentorReport = (projectId: string) => {
+    const p = projects?.find((x) => x.id === projectId);
+    const title = p?.pack?.title ?? projectId;
+    void newConversation(reportName(title, shortDate(new Date())), { text: reportPrompt(title, projectId), mode: "report" });
+  };
+
+  /** 對話裡的連結 #go/<專案 id>/<節點代碼>：切到那個專案、跳到那個位置 */
+  const followLink = (href: string) => {
+    if (aiBusyRef.current) return;
+    const link = parseGoLink(href);
+    const p = link && projects?.find((x) => x.id === link.projectId);
+    const next = link && parseNavKey(link.code);
+    if (!p?.pack || !next || !targetExists(p.pack, next)) {
+      setError(t("mentor.linkMissing"));
+      return;
+    }
+    setMentor(null);
+    if (p.id !== currentId) {
+      setCurrentId(p.id);
+      setAttempts(null);
+      void touchProject(store, p.id);
+    }
+    setTarget(next);
+    const keys = new Set(ancestorKeys(next));
+    if (next.kind !== "project") keys.add(navKey(next));
+    setExpanded(keys);
+    closeDrawer();
+    if (next.kind !== "project") void setLastNav(store, p.id, navKey(next));
+  };
+
+  const confirmDeleteConversation = async (id: string) => {
+    const isCurrent = mentor?.kind === "conversation" && mentor.id === id;
+    setBusy(true);
+    try {
+      if (isCurrent) await sessionHandle.current?.discard();
+      await deleteConversation(store, id);
+      const { list } = await reloadConversations();
+      if (isCurrent) setMentor(list.length ? { kind: "conversation", id: list[0].id } : null);
+      setDialog(null);
+    } catch (e) {
+      setError((e as Error).message);
+      setDialog(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const currentConversation = mentor?.kind === "conversation" ? conversations.find((c) => c.id === mentor.id) : undefined;
+
+  /** 匯出的範圍：總導師的對話，或專案裡選取的節點 */
+  const exportSource: ExportSource | null = currentConversation
+    ? { title: t("mentor.name"), scope: `${t("mentor.name")}：${currentConversation.name}`, collect: () => collectConversation(store, currentConversation) }
+    : !mentor && current && pack && index
+      ? {
+          title: pack.title,
+          scope: scopeLabel(pack, target, index),
+          collect: async () => (await import("../export/run")).collectAttempts(store, current.id, pack, index, target, records),
+        }
+      : null;
+
   // ---- AI：設定與同意 ----
   const ensureConsent = useCallback((): Promise<boolean> => {
     if (hasAiConsent(settingsRef.current)) return Promise.resolve(true);
@@ -348,7 +487,7 @@ export default function App() {
         projects={projects ?? []}
         currentId={currentId}
         tree={tree}
-        selectedKey={navKey(target)}
+        selectedKey={mentor ? "" : navKey(target)}
         expanded={expanded}
         locked={aiBusy}
         onToggle={toggle}
@@ -366,7 +505,7 @@ export default function App() {
           closeDrawer();
         }}
         onExport={
-          current && pack && index
+          exportSource
             ? () => {
                 void sessionHandle.current?.flush();
                 setDialog({ kind: "export" });
@@ -374,8 +513,23 @@ export default function App() {
               }
             : undefined
         }
+        mentor={{
+          active: mentor ? (mentor.kind === "profile" ? "profile" : mentor.id) : null,
+          conversations,
+          onOpen: () => void openMentor(),
+          onProfile: () => {
+            if (aiBusyRef.current) return;
+            setMentor({ kind: "profile" });
+            closeDrawer();
+          },
+          onSelect: openConversation,
+          onNew: () => void newConversation(),
+          onRename: (id, name) => void renameConversation(store, id, name).then(reloadConversations).catch((e: unknown) => setError((e as Error).message)),
+          onDelete: (id, name) => !aiBusyRef.current && setDialog({ kind: "deleteConversation", id, name }),
+        }}
         onHome={() => {
           if (aiBusyRef.current) return;
+          setMentor(null);
           setCurrentId(null);
           setTarget(HOME);
           closeDrawer();
@@ -399,7 +553,23 @@ export default function App() {
             </button>
           </div>
         )}
-        {projects === null ? (
+        {mentor?.kind === "profile" ? (
+          <ProfileEditor store={store} />
+        ) : currentConversation ? (
+          <MentorView
+            key={currentConversation.id}
+            store={store}
+            conversation={currentConversation}
+            ai={ai}
+            projects={(projects ?? []).filter((p) => p.pack).map((p) => ({ id: p.id, title: p.pack!.title }))}
+            autoRun={mentorAuto?.id === currentConversation.id ? mentorAuto : undefined}
+            onAutoRunDone={() => setMentorAuto(null)}
+            onBusyChange={sessionSupport.onBusyChange}
+            onHandle={sessionSupport.onHandle}
+            onLink={followLink}
+            onReport={mentorReport}
+          />
+        ) : projects === null ? (
           <p className="loading">{t("app.loading")}</p>
         ) : current && pack ? (
           <ProjectView
@@ -456,8 +626,17 @@ export default function App() {
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === "export" && current && pack && index && (
-        <ExportDialog store={store} projectId={current.id} pack={pack} index={index} target={target} records={records} onClose={() => setDialog(null)} />
+      {dialog?.kind === "export" && exportSource && <ExportDialog source={exportSource} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "deleteConversation" && (
+        <ConfirmDialog
+          title={t("mentor.deleteTitle")}
+          message={t("mentor.deleteBody", { name: dialog.name })}
+          confirmLabel={t("common.delete")}
+          danger
+          busy={busy}
+          onCancel={() => setDialog(null)}
+          onConfirm={() => void confirmDeleteConversation(dialog.id)}
+        />
       )}
       {dialog?.kind === "delete" && (
         <ConfirmDialog
