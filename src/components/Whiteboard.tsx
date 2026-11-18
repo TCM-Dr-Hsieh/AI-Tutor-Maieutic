@@ -105,7 +105,7 @@ export default function Whiteboard(p: WhiteboardProps) {
         edit: (kind, from, to, content, extra) => openEditor(kind, from, to, content, extra),
         // 圖片上的按鈕：✂ 裁切、🪄 AI 微調、🏷 重新標註（依圖檔來源）。預覽建立後不會因為鎖定狀態改變而重畫，
         // 所以按鈕一律顯示，AI 正在使用白板時按了不動作
-        figureActions: (path) => figureActionsFor(propsRef.current.getFigure(path), !!propsRef.current.figureAi),
+        figureActions: (path) => figureActionsFor(propsRef.current.getFigure(path), !!propsRef.current.figureAi, propsRef.current.figureAi?.canGenerate ?? false),
         figureAction: (action, from, to, path, caption) => {
           if (!propsRef.current.locked) imagesRef.current?.figureAction(action, from, to, path, caption);
         },

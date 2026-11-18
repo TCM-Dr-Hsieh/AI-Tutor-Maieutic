@@ -164,7 +164,7 @@ describe("評分使用涵蓋度與口試", () => {
 });
 
 describe("家教 agent 的 start_quiz", () => {
-  const names = (mode: Parameters<typeof toolsForMode>[0], quiz: boolean) => toolsForMode(mode, false, false, quiz).map((t) => t.function.name);
+  const names = (mode: Parameters<typeof toolsForMode>[0], quiz: boolean) => toolsForMode(mode, { quiz }).map((t) => t.function.name);
   it("只在自由對話、教學筆記（有 startQuiz）時提供", () => {
     expect(names("chat", true)).toContain("start_quiz");
     expect(names("chat", false)).not.toContain("start_quiz");

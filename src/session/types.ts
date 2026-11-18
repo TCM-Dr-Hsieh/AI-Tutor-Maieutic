@@ -45,6 +45,8 @@ export interface ChatMessage {
   assessment?: AssessmentRecord;
   /** 這一則附了紅筆批改的結果：在對話裡顯示成卡片，點一下跳到那一行 */
   redPen?: RedPenSummary;
+  /** 嚴格模式：這一輪寫白板經過幾次審查（通過、沒通過、審查員出錯） */
+  review?: { checked: number; passed: number; rejected: number; errors: number };
   /** 口試的訊息：學生的回答（answer）、口試官的題目／回饋／摘要（examiner） */
   quiz?: { id: string; n: number; kind: "answer" | "examiner"; result?: QuizResult; done?: boolean };
 }

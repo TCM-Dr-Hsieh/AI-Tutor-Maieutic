@@ -35,12 +35,13 @@ export interface ImageFlowsProps {
 }
 
 /** 白板上這張圖可以用哪些額外按鈕 */
-export function figureActionsFor(svg: string | undefined, hasAi: boolean): FigureAction[] {
+export function figureActionsFor(svg: string | undefined, hasAi: boolean, canGenerate = true): FigureAction[] {
   const meta = svg ? readFigureMeta(svg) : null;
   const out: FigureAction[] = [];
   if (canCrop(meta)) out.push("crop");
   if (hasAi && isAiImage(meta)) {
-    out.push("refine");
+    // AI 微調要產圖模型（免費模式沒有）；重新標註用的是家教的模型
+    if (canGenerate) out.push("refine");
     if (meta?.labels?.length) out.push("relabel");
   }
   return out;

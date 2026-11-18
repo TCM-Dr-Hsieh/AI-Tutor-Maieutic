@@ -15,6 +15,8 @@
     "redpen:smoke": "tsx scripts/redpen-smoke.ts",
     "quiz:smoke": "tsx scripts/quiz-smoke.ts",
     "image:smoke": "tsx scripts/image-smoke.ts",
+    "strict:smoke": "tsx scripts/strict-smoke.ts",
+    "free:eval": "tsx scripts/free-eval.ts",
     "render:samples": "tsx scripts/render-samples.ts",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

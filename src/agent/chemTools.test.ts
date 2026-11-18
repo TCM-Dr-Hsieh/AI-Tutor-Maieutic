@@ -21,7 +21,7 @@ function memoryHost(initial = "# 筆記\n") {
   return { host, figures, md: () => md };
 }
 
-const names = (mode: Parameters<typeof toolsForMode>[0], chem: boolean) => toolsForMode(mode, chem).map((t) => t.function.name);
+const names = (mode: Parameters<typeof toolsForMode>[0], chem: boolean) => toolsForMode(mode, { chem }).map((t) => t.function.name);
 
 describe("化學工具", () => {
   it("只有自然科學的學習包才提供；唯讀模式不能畫", () => {

@@ -9,7 +9,7 @@
  */
 import { LlmError, chatCompletion, ensureActive, modelCapabilities, type ChatMsg, type ContentPart, type LlmConfig, type ToolCall } from "./openrouter";
 import { jsonProtocolAddendum, problemContextText, systemPrompt, turnMessageText, type ProblemContext } from "./prompt";
-import { executeTool, toolsForMode, type AgentMode, type ToolOutcome, type TurnState, type WhiteboardHost } from "./tools";
+import { executeTool, toolsForMode, type AgentMode, type ToolOptions, type ToolOutcome, type TurnState, type WhiteboardHost } from "./tools";
 import { numberLines } from "../lib/lineOps";
 import type { AgentTraceItem } from "../session/types";
 import type { ToolProtocol } from "../lib/settings";
@@ -48,6 +48,8 @@ export interface RunOptions {
   mode: AgentMode;
   userText: string;
   timeline: string;
+  /** 有產圖模型（免費模式沒有） */
+  imageGen?: boolean;
   /** 白板上目前有效的紅筆標記（附在每一輪的訊息裡） */
   redPen?: string;
   /** 剛剛的涵蓋度檢查結果（💡 提示前自動檢查） */
@@ -139,7 +141,7 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
     trace.push(item);
     opts.onTrace?.(item);
   };
-  const turn: TurnState = { mode: opts.mode, boardEdits: 0, chem: !!opts.chem, redPen: !!opts.host.redPenReview, quiz: !!opts.host.startQuiz, lectureImages: !!opts.host.lectureImage };
+  const turn: TurnState = { mode: opts.mode, boardEdits: 0, ...toolOptions(opts) };
   if (protocol === "json") {
     const reply = await runJson(opts, turn, supportsImages, push, actions);
     return { reply: reply.text, trace, actions, steps: reply.steps, protocol };
@@ -162,7 +164,7 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
 type Push = (item: AgentTraceItem) => void;
 
 async function runNative(opts: RunOptions, turn: TurnState, supportsImages: boolean, push: Push, actions: string[]): Promise<{ text: string; steps: number }> {
-  const tools = toolsForMode(opts.mode, !!opts.chem, !!opts.host.redPenReview, !!opts.host.startQuiz, !!opts.host.lectureImage);
+  const tools = toolsForMode(opts.mode, toolOptions(opts));
   const messages = baseMessages(opts, systemFor(opts), supportsImages);
   for (let step = 1; step <= opts.maxSteps; step++) {
     const last = step === opts.maxSteps;
@@ -214,14 +216,19 @@ async function runNative(opts: RunOptions, turn: TurnState, supportsImages: bool
   return { text: "（這一輪的步驟用完了，我先停在這裡。你可以再問我一次。）", steps: opts.maxSteps };
 }
 
-function toolDocsForJson(mode: AgentMode, chem = false, redPen = false, quiz = false, lectureImages = false): string {
-  return toolsForMode(mode, chem, redPen, quiz, lectureImages)
+/** 這一輪提供哪些工具（依學習包、設定與白板介面） */
+function toolOptions(opts: RunOptions): ToolOptions {
+  return { chem: !!opts.chem, redPen: !!opts.host.redPenReview, quiz: !!opts.host.startQuiz, lectureImages: !!opts.host.lectureImage, imageGen: opts.imageGen !== false };
+}
+
+function toolDocsForJson(mode: AgentMode, o: ToolOptions): string {
+  return toolsForMode(mode, o)
     .map((t) => `- ${t.function.name}：${t.function.description}\n  參數 schema：${JSON.stringify(t.function.parameters)}`)
     .join("\n");
 }
 
 async function runJson(opts: RunOptions, turn: TurnState, supportsImages: boolean, push: Push, actions: string[]): Promise<{ text: string; steps: number }> {
-  const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode, !!opts.chem, !!opts.host.redPenReview, !!opts.host.startQuiz, !!opts.host.lectureImage)), supportsImages);
+  const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode, toolOptions(opts))), supportsImages);
   for (let step = 1; step <= opts.maxSteps; step++) {
     if (step === opts.maxSteps) messages.push({ role: "user", content: "這是最後一步，請輸出 action = reply。" });
     const res = await chatCompletion(opts.llm, {

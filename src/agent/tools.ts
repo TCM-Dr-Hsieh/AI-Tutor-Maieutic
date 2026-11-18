@@ -49,6 +49,11 @@ export interface WhiteboardHost {
   redPenReview?(focus: string): Promise<string>;
   /** 開始口試（SPEC §12.4）：這一輪結束後由口試官出第一題；回傳給 agent 看的說明 */
   startQuiz?(): string;
+  /**
+   * 嚴格模式（SPEC §12.4）：家教要寫上白板的內容（新版白板與這次新增的圖檔）先送內容審查員；
+   * 回傳是否通過與審查意見。審查員出錯時丟出錯誤（不寫入）。
+   */
+  reviewWrite?(change: { mode: AgentMode; before: string; after: string; figures: Record<string, string> }): Promise<{ pass: boolean; feedback: string }>;
   /** 本專案講義的圖片（SPEC §11）：講義裡寫的路徑或學習包內的路徑 → 圖片；找不到回傳 null */
   lectureImage?(ref: string): Promise<{ path: string; caption: string; dataUrl: string; width: number; height: number } | null>;
 }
@@ -67,20 +72,34 @@ export interface ToolOutcome {
   modified?: boolean;
 }
 
-export interface TurnState {
+/** 依學習包與設定提供的工具 */
+export interface ToolOptions {
+  /** 化學工具（自然科學的學習包） */
+  chem?: boolean;
+  /** 紅筆批改工具（自由對話時） */
+  redPen?: boolean;
+  /** 開始口試的工具（教學筆記的自由對話） */
+  quiz?: boolean;
+  /** 從講義插入圖片的工具 */
+  lectureImages?: boolean;
+  /** 有產圖模型（免費模式沒有）；false 時不提供 generate_image、edit_image */
+  imageGen?: boolean;
+}
+
+export interface TurnState extends ToolOptions {
   mode: AgentMode;
   boardEdits: number;
   drawCalls?: number;
-  /** 提供化學工具（自然科學的學習包） */
-  chem?: boolean;
-  /** 提供紅筆批改工具（自由對話時） */
-  redPen?: boolean;
   redPenCalls?: number;
-  /** 提供開始口試的工具（教學筆記的自由對話） */
-  quiz?: boolean;
-  /** 提供從講義插入圖片的工具 */
-  lectureImages?: boolean;
+  /** 嚴格模式：這一輪沒通過審查的次數 */
+  reviewRejects?: number;
 }
+
+/** 嚴格模式審查的模式與工具（從講義插入的圖是原始教材，不審查） */
+const REVIEW_MODES: readonly AgentMode[] = ["teach", "step", "reveal", "chat"];
+const REVIEW_TOOLS = new Set(["edit_whiteboard", "draw_figure", "draw_chem", "generate_image", "annotate_image", "edit_image"]);
+/** 第一次＋重寫 2 次，還是不通過就不寫入 */
+const MAX_REVIEW_REJECTS = 3;
 
 const MAX_STEP_EDITS = 2;
 /** 每一輪最多呼叫幾次畫圖類工具（避免 agent 為了完美一直重畫，學生等太久） */
@@ -304,7 +323,8 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
   },
 };
 
-export function toolsForMode(mode: AgentMode, chem = false, redPen = false, quiz = false, lectureImages = false): ToolDef[] {
+export function toolsForMode(mode: AgentMode, opts: ToolOptions = {}): ToolDef[] {
+  const { chem = false, redPen = false, quiz = false, lectureImages = false, imageGen = true } = opts;
   const readOnly = READ_ONLY_MODES.includes(mode);
   const chatOnly = mode === "chat" ? [...(redPen ? ["red_pen_review"] : []), ...(quiz ? ["start_quiz"] : [])] : [];
   const names = readOnly
@@ -312,9 +332,9 @@ export function toolsForMode(mode: AgentMode, chem = false, redPen = false, quiz
     : [
         "edit_whiteboard",
         "draw_figure",
-        "generate_image",
+        ...(imageGen ? ["generate_image"] : []),
         "annotate_image",
-        "edit_image",
+        ...(imageGen ? ["edit_image"] : []),
         ...(lectureImages ? ["insert_lecture_image"] : []),
         "view_figure",
         "calculate",
@@ -394,7 +414,7 @@ export function latexWarnings(before: string, after: string): string[] {
 
 export async function executeTool(name: string, rawArgs: Record<string, unknown>, host: WhiteboardHost, turn: TurnState): Promise<ToolOutcome> {
   const args = repairLatexEscapes(rawArgs);
-  const allowed = toolsForMode(turn.mode, turn.chem, turn.redPen, turn.quiz, turn.lectureImages).some((t) => t.function.name === name);
+  const allowed = toolsForMode(turn.mode, turn).some((t) => t.function.name === name);
   if (!allowed) {
     const why =
       turn.mode === "hint"
@@ -405,7 +425,9 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
             ? "只有學生在自由對話中要求批改時才能用紅筆批改；學生可以自己按「🖍 批改」。"
             : name === "start_quiz"
               ? "只有教學筆記的自由對話中、學生要求時才能開始口試；學生可以自己按「🙋 考考我」。"
-              : `沒有這個工具：${name}`;
+              : name === "generate_image" || name === "edit_image"
+                ? "目前沒有產圖模型（免費模式），不能產圖。請改用 draw_figure 畫精確的示意圖，或用文字說明。"
+                : `沒有這個工具：${name}`;
     return { ok: false, content: `錯誤：${why}`, summary: `拒絕 ${name}` };
   }
   if (name === "draw_figure" || name === "draw_chem" || name === "generate_image" || name === "annotate_image" || name === "edit_image") {
@@ -434,6 +456,79 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
       summary: turn.mode === "teach" ? "拒絕：本輪已教完一個概念" : "拒絕：本輪已寫完一步",
     };
   }
+  // 嚴格模式：寫上白板前先審查（SPEC §12.4）
+  if (host.reviewWrite && REVIEW_MODES.includes(turn.mode) && REVIEW_TOOLS.has(name)) return reviewedWrite(name, args, host, turn);
+  return runTool(name, args, host, turn);
+}
+
+/**
+ * 嚴格模式的寫入：先在「暫存的白板」上執行工具，把要寫的內容（新版白板與新圖檔）交給內容審查員；
+ * 通過才真的寫入，沒通過就退回審查意見讓家教重寫（最多重寫 2 次）。
+ */
+async function reviewedWrite(name: string, args: Record<string, unknown>, host: WhiteboardHost, turn: TurnState): Promise<ToolOutcome> {
+  if ((turn.reviewRejects ?? 0) >= MAX_REVIEW_REJECTS) {
+    return {
+      ok: false,
+      content: "錯誤：這一輪的內容已經 3 次沒有通過審查，不能再寫入白板。請用 reply 告訴學生這段內容沒有通過審查、所以沒有寫上白板，並簡單說明原因。",
+      summary: "拒絕：本輪審查未通過",
+    };
+  }
+  const before = host.getMarkdown();
+  let proposed: { md: string; note: string } | null = null;
+  const staged: Record<string, string> = {};
+  const draft: WhiteboardHost = {
+    ...host,
+    getMarkdown: () => proposed?.md ?? before,
+    applyAgentEdit: (md, note) => {
+      proposed = { md, note };
+    },
+    saveFigure: (p, svg) => {
+      staged[p] = svg;
+    },
+    getFigure: (p) => staged[p] ?? host.getFigure(p),
+  };
+  const edits = turn.boardEdits;
+  const out = await runTool(name, args, draft, turn);
+  const change = proposed as { md: string; note: string } | null;
+  const saveStaged = () => Object.entries(staged).forEach(([p, svg]) => host.saveFigure(p, svg));
+  if (!out.ok || !change || change.md === before) {
+    // 沒有改白板（例如只畫好圖、還沒插入）：圖檔先存起來，之後插入白板時再審
+    saveStaged();
+    return out;
+  }
+  let verdict: { pass: boolean; feedback: string };
+  try {
+    verdict = await host.reviewWrite!({ mode: turn.mode, before, after: change.md, figures: staged });
+  } catch (e) {
+    turn.boardEdits = edits;
+    return {
+      ok: false,
+      content: `🛡 內容審查員沒有回應（${(e as Error).message}），這次沒有寫入白板。請用 reply 告訴學生這次沒辦法審查，所以沒有寫上白板，請他再試一次。`,
+      summary: "審查失敗，未寫入",
+    };
+  }
+  if (verdict.pass) {
+    saveStaged();
+    host.applyAgentEdit(change.md, change.note);
+    return { ...out, content: `${out.content}
+
+🛡 內容審查通過。${verdict.feedback && verdict.feedback !== "（沒有問題）" ? `\n審查員的建議（不必修改）：\n${verdict.feedback}` : ""}`, summary: `${out.summary}（已審查）` };
+  }
+  // 沒通過：白板與圖檔都不變
+  turn.boardEdits = edits;
+  turn.reviewRejects = (turn.reviewRejects ?? 0) + 1;
+  const left = MAX_REVIEW_REJECTS - turn.reviewRejects;
+  return {
+    ok: false,
+    content:
+      left > 0
+        ? `🛡 內容審查沒有通過，白板沒有改變。審查意見：\n${verdict.feedback}\n\n請依意見修正後再寫一次（還可以再試 ${left} 次）。和詳解不同但正確的做法是可以的，請針對「要改」的地方修正。\n\n${boardView(host)}`
+        : `🛡 內容審查第 3 次沒有通過，這次不寫入白板。審查意見：\n${verdict.feedback}\n\n請用 reply 告訴學生這段內容沒有通過審查、所以沒有寫上白板，並簡單說明原因；這一輪不要再寫白板。`,
+    summary: left > 0 ? "審查未通過" : "審查未通過，未寫入",
+  };
+}
+
+async function runTool(name: string, args: Record<string, unknown>, host: WhiteboardHost, turn: TurnState): Promise<ToolOutcome> {
   try {
     switch (name) {
       case "edit_whiteboard":

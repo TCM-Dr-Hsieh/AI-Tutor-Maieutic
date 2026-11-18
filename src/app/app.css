@@ -897,6 +897,31 @@
   align-items: center;
   margin-bottom: 8px;
 }
+.chat-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.review-chip {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: #ecfdf5;
+  color: var(--ok);
+  font-size: 12px;
+  font-weight: 600;
+}
+.review-chip.blocked {
+  background: #fff4ed;
+  color: var(--danger);
+}
 .redpen-card {
   background: #fff;
   border: 1px solid #f3c4c4;

@@ -41,8 +41,27 @@ export interface ChatPanelProps {
   onJumpMark?(id: string): void;
   /** 對話上方的狀態列（例如「口試中」） */
   banner?: ReactNode;
+  /** 標題旁的小標示（例如「🛡 嚴格模式」「🆓 免費模式」） */
+  badges?: string[];
   /** 輸入框的提示文字 */
   placeholder?: string;
+}
+
+/** 嚴格模式：這一輪寫白板的審查結果 */
+function ReviewChip({ review }: { review: NonNullable<ChatMessage["review"]> }) {
+  const blocked = review.passed === 0;
+  const text = blocked
+    ? review.errors && !review.rejected
+      ? "🛡 審查員沒有回應，沒有寫入"
+      : "🛡 未通過，沒有寫入"
+    : review.rejected
+      ? `🛡 已審查（重寫 ${review.rejected} 次）`
+      : "🛡 已審查";
+  return (
+    <div className={`review-chip ${blocked ? "blocked" : ""}`} title="嚴格模式：家教寫上白板的內容先經過內容審查員對照講義或詳解；展開「AI 做了什麼」可以看審查意見">
+      {text}
+    </div>
+  );
 }
 
 /** 紅筆批改的結果：摘要＋每個標記（點一下跳到白板上的位置） */
@@ -122,7 +141,14 @@ export default function ChatPanel(p: ChatPanelProps) {
     <aside className="chat" aria-label={p.title}>
       <div className="chat-head">
         <div>
-          <div className="chat-title">{p.title}</div>
+          <div className="chat-title">
+            {p.title}
+            {p.badges?.map((b) => (
+              <span key={b} className="chat-badge">
+                {b}
+              </span>
+            ))}
+          </div>
           <div className="muted tiny">{p.subtitle}</div>
         </div>
         {p.onClose && (
@@ -160,6 +186,7 @@ export default function ChatPanel(p: ChatPanelProps) {
               <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />
             ) : (
               <div className="bubble">
+                {m.review && <ReviewChip review={m.review} />}
                 <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
                 {m.redPen && <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />}
                 {m.trace && <Trace items={m.trace} />}

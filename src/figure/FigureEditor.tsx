@@ -34,6 +34,8 @@ export interface FigureAi {
   generate(prompt: string, referencePng?: string, signal?: AbortSignal): Promise<{ dataUrl: string; width: number; height: number }>;
   /** AI 微調（SPEC §11）：把「原始 prompt＋圖說＋要改的地方」改寫成完整的英文產圖 prompt */
   refinePrompt(original: string, caption: string, request: string, subjectHint: string, signal?: AbortSignal): Promise<string>;
+  /** 有產圖模型（免費模式沒有：AI 產圖、AI 美化、AI 微調停用） */
+  canGenerate: boolean;
   /** 🏷 請 AI 重新標註：標籤文字不變，重新放到圖上正確的位置 */
   relabel(imageDataUrl: string, labels: Array<{ text: string; at: number[]; pointTo?: number[] }>, signal?: AbortSignal): Promise<Array<{ text: string; at: number[]; pointTo?: number[] }>>;
 }
@@ -662,6 +664,9 @@ export default function FigureEditor(props: FigureEditorProps) {
     }
   };
 
+  // 沒有產圖模型（免費模式）：AI 產圖類的按鈕停用並說明原因
+  const noGen = !!props.ai && !props.ai.canGenerate;
+  const noGenTip = noGen ? "目前沒有產圖模型（免費模式不能產圖）；到「設定」換成付費的產圖模型就能用" : undefined;
   const toolBtn = (t: Tool, label: string, title: string) => (
     <button type="button" className={`fe-tool ${tool === t ? "on" : ""}`} onClick={() => setTool(t)} title={title}>
       {label}
@@ -701,10 +706,10 @@ export default function FigureEditor(props: FigureEditorProps) {
             🖼 圖片
             <input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && void addImageFile(e.target.files[0])} hidden />
           </label>
-          <button type="button" className="fe-tool ai" onClick={() => setPanel("ai")}>✨ AI 產圖</button>
-          <button type="button" className="fe-tool ai" onClick={() => setPanel("beautify")}>🪄 AI 美化</button>
+          <button type="button" className="fe-tool ai" disabled={noGen} title={noGenTip} onClick={() => setPanel("ai")}>✨ AI 產圖</button>
+          <button type="button" className="fe-tool ai" disabled={noGen} title={noGenTip} onClick={() => setPanel("beautify")}>🪄 AI 美化</button>
           {selectedAi && (
-            <button type="button" className="fe-tool ai" onClick={() => setPanel("refine")} title="說出要改的地方，以這張圖為參考重畫；你畫的其他東西都保留">
+            <button type="button" className="fe-tool ai" disabled={noGen} onClick={() => setPanel("refine")} title={noGenTip ?? "說出要改的地方，以這張圖為參考重畫；你畫的其他東西都保留"}>
               🪄 微調這張圖
             </button>
           )}

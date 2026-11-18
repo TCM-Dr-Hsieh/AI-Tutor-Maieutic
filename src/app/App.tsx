@@ -442,6 +442,7 @@ export default function App() {
       {dialog?.kind === "settings" && (
         <SettingsDialog
           settings={settings}
+          devKey={devKey}
           hasDevKey={!!devKey}
           onSave={(s) => {
             // 換了 API 網址、金鑰或撤回同意：進行中的 AI 請求在送出下一個請求前會停止（見 connect 的 guard）

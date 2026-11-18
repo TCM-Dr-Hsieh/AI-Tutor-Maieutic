@@ -1510,6 +1510,12 @@ input.big {
 .form .row input {
   flex: 1;
 }
+.free-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
 .role-models {
   border: 1px solid var(--line);
   border-radius: 8px;

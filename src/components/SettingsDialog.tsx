@@ -2,13 +2,61 @@ import { useState } from "react";
 import Modal from "./Modal";
 import { DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, type Settings } from "../lib/settings";
 import { isTauri } from "../lib/secrets";
+import { FREE_LIMIT_TEXT, isFreeModel, pickFreePreset, type FreePreset, type Probe } from "../lib/freeModels";
+import { chatCompletion, LlmError } from "../agent/openrouter";
 
-export default function SettingsDialog(props: { settings: Settings; hasDevKey?: boolean; onSave(s: Settings): void; onClose(): void }) {
+export default function SettingsDialog(props: { settings: Settings; hasDevKey?: boolean; devKey?: string; onSave(s: Settings): void; onClose(): void }) {
   // 勾選框顯示的是「對目前這個 API 網址」的同意
   const [s, setS] = useState<Settings>({ ...props.settings, aiConsent: hasAiConsent(props.settings) });
   const [show, setShow] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connectMsg, setConnectMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [freeAsk, setFreeAsk] = useState<FreePreset | null>(null);
+  const [freeBusy, setFreeBusy] = useState(false);
+  const [freeMsg, setFreeMsg] = useState<string | null>(null);
+
+  /** 🆓 使用免費模型：先查 OpenRouter 上還有哪些模型，再跳出確認視窗（SPEC §16.3） */
+  const askFree = async () => {
+    setFreeMsg(null);
+    setFreeBusy(true);
+    try {
+      // 已經同意使用 AI 服務、也有金鑰時，實際試送一個很短的請求（只有「hi」，不含學習內容），
+      // 跳過被 OpenRouter 隱私設定擋下的模型
+      const key = s.apiKey || (props.devKey ?? "");
+      const probe: Probe | undefined =
+        key && s.aiConsent
+          ? async (model) => {
+              try {
+                await chatCompletion({ apiKey: key, baseUrl: s.baseUrl }, { model, messages: [{ role: "user", content: "hi" }], max_tokens: 1 });
+                return "ok";
+              } catch (e) {
+                const status = e instanceof LlmError ? e.status : 0;
+                return status === 404 ? "policy" : status === 429 ? "ok" : "error";
+              }
+            }
+          : undefined;
+      setFreeAsk(await pickFreePreset(s.baseUrl, probe));
+    } catch (e) {
+      setFreeMsg(`查不到免費模型：${(e as Error).message}`);
+    } finally {
+      setFreeBusy(false);
+    }
+  };
+  const applyFree = (p: FreePreset) => {
+    setS((x) => ({
+      ...x,
+      agentModel: p.agentModel,
+      redPenModel: p.roles.redPen ?? "",
+      assessModel: p.roles.assess ?? "",
+      coverageModel: p.roles.coverage ?? "",
+      quizModel: p.roles.quiz ?? "",
+      reviewModel: p.roles.review ?? "",
+      // 沒有免費的產圖模型：留空，產圖功能停用
+      imageModel: "",
+    }));
+    setFreeAsk(null);
+    setFreeMsg("已套用免費模型，按「儲存」後生效。");
+  };
 
   const connect = async () => {
     setConnectMsg(null);
@@ -34,7 +82,8 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
   const up = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((x) => ({ ...x, [k]: v }));
   // 換了 API 網址（資料會送到別的服務）就要重新同意
   const setBaseUrl = (url: string) => setS((x) => ({ ...x, baseUrl: url, aiConsent: url === props.settings.baseUrl ? hasAiConsent(props.settings) : false }));
-  const save = () => props.onSave({ ...s, consentBaseUrl: s.aiConsent ? s.baseUrl : undefined });
+  // 免費模式：家教 agent 用的是免費模型（對話視窗顯示「🆓 免費模式」）
+  const save = () => props.onSave({ ...s, freeMode: isFreeModel(s.agentModel), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined });
   return (
     <Modal
       title="⚙ 設定"
@@ -57,6 +106,42 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
         </>
       }
     >
+      {freeAsk && (
+        <Modal
+          title="🆓 使用免費模型"
+          onClose={() => setFreeAsk(null)}
+          footer={
+            <>
+              <div className="spacer" />
+              <button type="button" className="btn" onClick={() => setFreeAsk(null)}>取消</button>
+              <button type="button" className="btn primary" onClick={() => applyFree(freeAsk)}>使用免費模型</button>
+            </>
+          }
+        >
+          <p>
+            所有角色（家教、紅筆、涵蓋度、口試、評分、內容審查）都會使用：<code>{freeAsk.agentModel}</code>
+            {freeAsk.fallback && "（推薦的模型目前不能用，改用 OpenRouter 自動挑選的免費模型，每次可能不同，品質也可能不穩）"}
+          </p>
+          {!!freeAsk.policyBlocked?.length && (
+            <p className="warn small">
+              這些推薦的模型被你的 OpenRouter 隱私設定擋下了（供應商可能保留或用你的內容訓練模型）：{freeAsk.policyBlocked.join("、")}。
+              {freeAsk.fallback && !freeAsk.allBlocked && "OpenRouter 自動挑選時也可能挑到被擋下的模型，偶爾會失敗，再試一次即可。"}
+            </p>
+          )}
+          {freeAsk.allBlocked && (
+            <p className="warn small">
+              你的 OpenRouter 隱私設定目前擋下了推薦的免費模型，OpenRouter 自動挑選的免費模型試了兩次也都被擋下，套用之後大概不能用。若能接受供應商可能保留或用你的內容訓練模型，請先到 OpenRouter 網站的 Settings → Privacy 開啟對應的選項，再回來按一次。
+            </p>
+          )}
+          <ul>
+            <li>次數限制：{FREE_LIMIT_TEXT}。家教每一輪約呼叫 3～10 次，所以一天大約可以問 5～15 輪；開啟嚴格模式會用得更快。</li>
+            <li>隱私：部分免費模型的供應商會保留你送出的內容，甚至拿去訓練模型。請不要在白板或對話中寫姓名、學校、電話等個人資料。</li>
+            <li>速度：免費模型通常比較慢，家教回一輪可能要半分鐘到一分鐘以上。</li>
+            <li>不能用的功能：AI 產圖、AI 美化、AI 微調（沒有免費的產圖模型）。請 AI 重新標註、紅筆、口試等其他功能照常可用。</li>
+          </ul>
+          <p className="muted small">之後可以按「還原預設模型」換回付費模型。</p>
+        </Modal>
+      )}
       <div className="form">
         <label>
           API 金鑰（OpenRouter 或相容服務）
@@ -99,9 +184,16 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
         </label>
         <label>
           產圖模型
-          <input value={s.imageModel} onChange={(e) => up("imageModel", e.target.value.trim())} />
+          <input value={s.imageModel} placeholder="（空白：不使用 AI 產圖）" onChange={(e) => up("imageModel", e.target.value.trim())} />
         </label>
-        <details className="role-models" open={!!(s.redPenModel || s.assessModel || s.coverageModel || s.quizModel)}>
+        <div className="free-row">
+          <button type="button" className="btn small" disabled={freeBusy || !isDefaultEndpoint(s.baseUrl)} onClick={() => void askFree()} title={isDefaultEndpoint(s.baseUrl) ? "一次套用整組免費模型" : "只有 OpenRouter 有免費模型"}>
+            {freeBusy ? "查詢免費模型中…" : "🆓 使用免費模型"}
+          </button>
+          <span className="muted small">不用儲值也能用，但有次數限制（{FREE_LIMIT_TEXT}），而且不能用 AI 產圖。</span>
+          {freeMsg && <span className="ok-text small">{freeMsg}</span>}
+        </div>
+        <details className="role-models" open={!!(s.redPenModel || s.assessModel || s.coverageModel || s.quizModel || s.reviewModel)}>
           <summary>各角色模型（選填）</summary>
           <p className="muted small">空白表示使用家教 agent 的模型。例如紅筆批改用比較便宜的模型、評分用比較強的模型。</p>
           <label>
@@ -119,6 +211,10 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
           <label>
             📝 評分員
             <input value={s.assessModel} placeholder={s.agentModel} onChange={(e) => up("assessModel", e.target.value.trim())} />
+          </label>
+          <label>
+            🛡 內容審查員（嚴格模式用；建議用比較強的模型）
+            <input value={s.reviewModel} placeholder={s.agentModel} onChange={(e) => up("reviewModel", e.target.value.trim())} />
           </label>
         </details>
         <div className="row">
@@ -140,6 +236,9 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
         </label>
         <label className="inline-check">
           <input type="checkbox" checked={s.pubchem !== false} onChange={(e) => up("pubchem", e.target.checked)} /> 允許用化合物名稱查詢結構（PubChem，只送出化合物名稱）
+        </label>
+        <label className="inline-check">
+          <input type="checkbox" checked={s.strictMode} onChange={(e) => up("strictMode", e.target.checked)} /> 🛡 嚴格模式：家教寫上白板的內容（文字與圖）先由內容審查員對照講義或詳解檢查，沒通過就重寫或不寫入（每次寫白板多 5～15 秒，費用約多一倍）
         </label>
       </div>
     </Modal>

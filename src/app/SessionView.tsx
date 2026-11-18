@@ -65,6 +65,9 @@ import {
 import NotesObjectives from "./NotesObjectives";
 import { listLectureImages, packImageDataUrl, resolveLectureImage, type LectureImageGroup } from "../session/lectureImages";
 import { relabelImage } from "../figure/relabel";
+import { changedLines, reviewContent, verdictText, type ReviewFigure } from "../session/contentReview";
+import { FIGURE_LINE_RE, readFigureMeta, type FigureMeta } from "../figure/svgFile";
+import { modelCapabilities } from "../agent/openrouter";
 import { refinePrompt } from "../figure/refine";
 import type { LectureImageSource } from "../components/ImageFlows";
 import { roleModel } from "../lib/settings";
@@ -114,6 +117,33 @@ function historyFrom(chat: ChatMessage[]): HistoryTurn[] {
     }
   }
   return out;
+}
+
+/** 內容審查員看的圖的種類 */
+function figureKind(meta: FigureMeta | null): string {
+  switch (meta?.origin) {
+    case "dsl":
+      return "繪圖";
+    case "chem":
+      return "化學圖";
+    case "ai-image":
+      return "AI 產圖";
+    case "editor":
+      return "圖案視窗畫的圖";
+    case "import":
+      return "匯入的圖片";
+    default:
+      return "圖";
+  }
+}
+
+/** 內容審查員看的圖的描述：繪圖 spec、化學圖 JSON、產圖 prompt 與標籤 */
+function describeFigure(meta: FigureMeta | null): string {
+  if (!meta) return "";
+  if (meta.origin === "dsl" && meta.spec) return `繪圖 spec：${JSON.stringify(meta.spec)}`;
+  if (meta.origin === "chem" && meta.chem) return `化學圖 JSON：${JSON.stringify(meta.chem)}`;
+  if (meta.origin === "ai-image") return `產圖 prompt：${meta.prompt ?? ""}\n標籤：${(meta.labels ?? []).map((l) => `「${l.text}」指向 [${(l.pointTo ?? l.at).join(", ")}]`).join("；") || "（沒有）"}`;
+  return "";
 }
 
 export default function SessionView(props: SessionViewProps) {
@@ -335,6 +365,7 @@ export default function SessionView(props: SessionViewProps) {
     if (!ai.hasKey) return null;
     const conn = (signal?: AbortSignal) => ai.connect(signal ?? new AbortController().signal, t("session.purposeImage"));
     return {
+      canGenerate: !!ai.settings.imageModel.trim(),
       async expandPrompt(description, subject, signal) {
         const { settings, llm } = await conn(signal);
         const res = await chatCompletion(llm, {
@@ -748,6 +779,47 @@ export default function SessionView(props: SessionViewProps) {
           setLiveTrace((cur2) => [...cur2, { kind: "error", title: (e as Error).message }]);
         }
       }
+      // 嚴格模式：寫上白板前先送內容審查員（SPEC §12.4）
+      const review = { checked: 0, passed: 0, rejected: 0, errors: 0 };
+      if (conn.settings.strictMode)
+        host.reviewWrite = async ({ mode: writeMode, before, after, figures }) => {
+          const changed = changedLines(before, after);
+          if (!changed.length) return { pass: true, feedback: "" };
+          const lines = after.split("\n");
+          // 這次新增的行裡放的圖（從講義插入的圖是原始教材，不審查）
+          const figs: ReviewFigure[] = [];
+          for (const path of new Set(changed.map((n) => FIGURE_LINE_RE.exec(lines[n - 1] ?? "")?.[2]).filter((x): x is string => !!x))) {
+            const svg = figures[path] ?? attRef.current!.figures[path];
+            const meta = svg ? readFigureMeta(svg) : null;
+            if (!svg || meta?.origin === "lecture") continue;
+            figs.push({ path, caption: meta?.caption ?? "", kind: figureKind(meta), description: describeFigure(meta), png: await svgToPngDataUrl(stripFigureMeta(svg)) });
+          }
+          const model = roleModel(conn.settings, "review");
+          const canSeeImages = (await modelCapabilities(conn.llm, model))?.images ?? true;
+          try {
+            const verdict = await reviewContent(conn.llm, model, {
+              mode: writeMode,
+              kind: session.kind,
+              language: pack.language,
+              lectureTitle: m.lecture.title,
+              objectives: m.lecture.objectives,
+              lectureBody: m.lecture.body,
+              problem: m.problem && { title: m.problem.title, question: m.problem.question, answer: m.problem.answer },
+              board: lines,
+              changed,
+              figures: figs,
+              canSeeImages,
+            });
+            review.checked++;
+            if (verdict.pass) review.passed++;
+            else review.rejected++;
+            const note = figs.length && !verdict.imagesChecked ? "\n（審查員的模型不能讀圖，圖只審了描述）" : "";
+            return { pass: verdict.pass, feedback: verdictText(verdict) + note };
+          } catch (e) {
+            review.errors++;
+            throw e;
+          }
+        };
       const lastQuiz = latestDoneQuiz(attRef.current!.quizzes);
       const redPen = marksForPrompt(attRef.current!.annotations, board.getText());
       const res = await runAgentTurn({
@@ -761,13 +833,14 @@ export default function SessionView(props: SessionViewProps) {
         userText: text,
         timeline: formatTimelineForAI(board.checkpoints),
         redPen: redPen || undefined,
+        imageGen: !!conn.settings.imageModel.trim(),
         coverage: coverageText,
         quiz: lastQuiz ? quizForPrompt(lastQuiz) : undefined,
         host,
         chem,
         onTrace: (item) => setLiveTrace((cur) => [...cur, item]),
       });
-      updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, redPen: turnReview }]);
+      updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, redPen: turnReview, ...(review.checked || review.errors ? { review } : {}) }]);
       startQuizAfter = pendingQuiz;
     } catch (e) {
       const err = e as Error;
@@ -981,6 +1054,7 @@ export default function SessionView(props: SessionViewProps) {
         modeIcon={MODE_ICON}
         onAction={onAction}
         onSend={(text) => void (quiz ? answerQuiz(text) : runTurn(text, "chat"))}
+        badges={[...(ai.settings.strictMode ? ["🛡 嚴格模式"] : []), ...(ai.settings.freeMode ? ["🆓 免費模式"] : [])]}
         onJumpMark={jumpToMark}
         placeholder={quiz ? t("quiz.placeholder") : undefined}
         banner={

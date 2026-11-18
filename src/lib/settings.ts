@@ -14,6 +14,11 @@ export interface Settings {
   assessModel: string;
   coverageModel: string;
   quizModel: string;
+  reviewModel: string;
+  /** 嚴格模式（SPEC §12.4）：家教寫上白板前先送內容審查員 */
+  strictMode: boolean;
+  /** 免費模式（SPEC §16.3）：用「使用免費模型」套用的整組免費模型 */
+  freeMode: boolean;
   protocol: ToolProtocol;
   maxSteps: number;
   /** 已同意把內容送給 consentBaseUrl 這個 AI 服務 */
@@ -33,6 +38,9 @@ export const DEFAULT_SETTINGS: Settings = {
   assessModel: "",
   coverageModel: "",
   quizModel: "",
+  reviewModel: "",
+  strictMode: false,
+  freeMode: false,
   protocol: "auto",
   maxSteps: 10,
   aiConsent: false,
@@ -74,8 +82,8 @@ export function sameSettings(a: Settings, b: Settings): boolean {
 }
 
 /** 某個角色實際使用的模型：沒有另外指定就用家教 agent 的模型 */
-export type ModelRole = "redPen" | "assess" | "coverage" | "quiz";
-const ROLE_KEY: Record<ModelRole, keyof Settings> = { redPen: "redPenModel", assess: "assessModel", coverage: "coverageModel", quiz: "quizModel" };
+export type ModelRole = "redPen" | "assess" | "coverage" | "quiz" | "review";
+const ROLE_KEY: Record<ModelRole, keyof Settings> = { redPen: "redPenModel", assess: "assessModel", coverage: "coverageModel", quiz: "quizModel", review: "reviewModel" };
 
 export function roleModel(s: Settings, role: ModelRole): string {
   const own = s[ROLE_KEY[role]];

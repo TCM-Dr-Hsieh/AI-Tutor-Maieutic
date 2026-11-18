@@ -2,6 +2,8 @@
  * OpenAI 相容的 Chat Completions 客戶端（預設 OpenRouter）。瀏覽器與 Node 都能用。
  * 玩家自備金鑰，請求直接從玩家裝置送出。
  */
+import { DATA_POLICY_MESSAGE, FREE_QUOTA_MESSAGE, isFreeModel } from "../lib/freeModels";
+
 export type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
 
 export interface ToolCall {
@@ -88,6 +90,13 @@ async function postJson(cfg: LlmConfig, path: string, body: unknown, attempt = 0
     if ((status === 429 || status >= 500) && attempt < 2) {
       await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
       return postJson(cfg, path, body, attempt + 1);
+    }
+    // 隱私設定擋下（多半是免費模型：供應商可能用輸入內容訓練，OpenRouter 帳號沒有允許）
+    if (status === 404 && /data policy|guardrail/i.test(err?.message ?? text)) throw new LlmError(DATA_POLICY_MESSAGE, status);
+    // 次數用完：給好懂的說明（免費模型有每分鐘、每天的上限，SPEC §16.3）
+    if (status === 429) {
+      const model = String((body as { model?: unknown })?.model ?? "");
+      throw new LlmError(isFreeModel(model) ? FREE_QUOTA_MESSAGE : "請求太頻繁或額度用完了（429），請稍後再試。", status);
     }
     throw new LlmError(`API 錯誤 ${status}：${err?.message ?? text.slice(0, 300)}`, status);
   }

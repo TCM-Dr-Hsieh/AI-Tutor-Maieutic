@@ -117,7 +117,7 @@ describe("家教 agent 的圖片工具", () => {
   const turn = (): TurnState => ({ mode: "chat", boardEdits: 0, lectureImages: true });
 
   it("insert_lecture_image 只在有講義圖片、可以改白板的模式提供", () => {
-    const names = (mode: Parameters<typeof toolsForMode>[0], li: boolean) => toolsForMode(mode, false, false, false, li).map((t) => t.function.name);
+    const names = (mode: Parameters<typeof toolsForMode>[0], li: boolean) => toolsForMode(mode, { lectureImages: li }).map((t) => t.function.name);
     expect(names("chat", true)).toContain("insert_lecture_image");
     expect(names("chat", false)).not.toContain("insert_lecture_image");
     expect(names("hint", true)).not.toContain("insert_lecture_image");
