@@ -57,7 +57,7 @@ async function turn(store: MemoryStore, board: { text: string }, userText: strin
     },
   };
   const tools: string[] = [];
-  const mt = mentorTools({ store, guide, limit: DEFAULT_SETTINGS.mentorToolLimit, now });
+  const mt = mentorTools({ store, guide, limit: DEFAULT_SETTINGS.readLimit, now });
   host.extraTools = { defs: mt.defs, run: (name, args) => (tools.push(name), mt.run(name, args)) };
   const t0 = Date.now();
   const res = await runAgentTurn({

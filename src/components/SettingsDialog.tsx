@@ -1,6 +1,6 @@
 import { useState } from "react";
 import Modal from "./Modal";
-import { DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, MENTOR_LIMIT_RANGE, mentorLimit, type Settings } from "../lib/settings";
+import { DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
 import { isTauri } from "../lib/secrets";
 import { FREE_LIMIT_TEXT, isFreeModel, pickFreePreset, type FreePreset, type Probe } from "../lib/freeModels";
 import { chatCompletion, LlmError } from "../agent/openrouter";
@@ -84,7 +84,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
   // 換了 API 網址（資料會送到別的服務）就要重新同意
   const setBaseUrl = (url: string) => setS((x) => ({ ...x, baseUrl: url, aiConsent: url === props.settings.baseUrl ? hasAiConsent(props.settings) : false }));
   // 免費模式：家教 agent 用的是免費模型（對話視窗顯示「🆓 免費模式」）
-  const save = () => props.onSave({ ...s, freeMode: isFreeModel(s.agentModel), mentorToolLimit: mentorLimit(s), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined });
+  const save = () => props.onSave({ ...s, freeMode: isFreeModel(s.agentModel), readLimit: readLimit(s), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined });
   return (
     <Modal
       title="⚙ 設定"
@@ -235,16 +235,16 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
             每輪最多步驟
             <input type="number" min={3} max={20} value={s.maxSteps} onChange={(e) => up("maxSteps", Math.max(3, Math.min(20, Number(e.target.value) || 10)))} />
           </label>
-          <label title="總導師每次讀取資料（進度、評分、某一刷的內容）最多幾個字；超過就截斷並註明。模型的上下文更大時可以拉高。">
-            總導師每次讀取的字數上限
+          <label title="AI 每次讀取資料（總導師讀的進度、評分、某一刷的內容，以及對話裡附上的文件）最多幾個字；超過就截斷並註明。模型的上下文更大時可以拉高。">
+            AI 每次讀取的字數上限
             <input
               type="number"
-              min={MENTOR_LIMIT_RANGE.min}
-              max={MENTOR_LIMIT_RANGE.max}
+              min={READ_LIMIT_RANGE.min}
+              max={READ_LIMIT_RANGE.max}
               step={1000}
-              value={s.mentorToolLimit}
-              onChange={(e) => up("mentorToolLimit", Number(e.target.value) || DEFAULT_SETTINGS.mentorToolLimit)}
-              onBlur={() => up("mentorToolLimit", mentorLimit(s))}
+              value={s.readLimit}
+              onChange={(e) => up("readLimit", Number(e.target.value) || DEFAULT_SETTINGS.readLimit)}
+              onBlur={() => up("readLimit", readLimit(s))}
             />
           </label>
         </div>
@@ -254,6 +254,22 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
         <label className="inline-check">
           <input type="checkbox" checked={s.pubchem !== false} onChange={(e) => up("pubchem", e.target.checked)} /> 允許用化合物名稱查詢結構（PubChem，只送出化合物名稱）
         </label>
+        <fieldset className="speech-group">
+          <legend>🎤 語音輸入（白板與對話框）</legend>
+          <label className="inline-check">
+            <input type="radio" checked={s.speechMode !== "asr"} onChange={() => up("speechMode", "browser")} /> 瀏覽器內建：免費、即時（預設）
+          </label>
+          <label className="inline-check">
+            <input type="radio" checked={s.speechMode === "asr"} onChange={() => up("speechMode", "asr")} /> AI 語音辨識：錄音後送語音辨識模型，比較準（每分鐘不到 0.0005 美元；錄音會送到上面的 AI 服務）
+          </label>
+          {s.speechMode === "asr" && (
+            <label>
+              語音辨識模型
+              <input value={s.asrModel} placeholder={DEFAULT_SETTINGS.asrModel} onChange={(e) => up("asrModel", e.target.value.trim())} />
+            </label>
+          )}
+          {s.speechMode === "asr" && isFreeModel(s.agentModel) && <p className="muted small">免費模式沒有免費的語音辨識模型，會改用瀏覽器內建。</p>}
+        </fieldset>
         <label className="inline-check">
           <input type="checkbox" checked={s.strictMode} onChange={(e) => up("strictMode", e.target.checked)} /> 🛡 嚴格模式：家教寫上白板的內容（文字與圖）先由內容審查員對照講義或詳解檢查，沒通過就重寫或不寫入（每次寫白板多 5～15 秒，費用約多一倍）
         </label>

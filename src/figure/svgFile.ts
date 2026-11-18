@@ -36,6 +36,8 @@ export interface FigureMeta {
   parent?: string;
   /** ai-image：每次產圖的 prompt（最新的在最後） */
   promptHistory?: string[];
+  /** editor：存檔時保留整張畫布（不裁掉空白邊） */
+  fullCanvas?: boolean;
   createdBy: "student" | "agent";
   createdAt: string;
 }

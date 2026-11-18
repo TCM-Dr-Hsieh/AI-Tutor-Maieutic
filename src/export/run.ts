@@ -5,8 +5,9 @@ import type { NavTarget, ProjectIndex } from "../app/nav";
 import type { PackJson } from "../pack/types";
 import { sessionKey, type Attempt, type AttemptMeta } from "../session/types";
 import type { AssessmentRecord } from "../session/analytics";
-import { listAttempts, loadAttempt } from "../session/attempts";
-import type { FileStore } from "../storage/fs";
+import { attemptDir, listAttempts, loadAttempt } from "../session/attempts";
+import { joinPath, type FileStore } from "../storage/fs";
+import type { Attachment } from "../attach/types";
 import { analysisMarkdown, chatMarkdown, transformNote, type ExportRenderer } from "./markdown";
 import { exportUnits, safeName, type ExportUnit } from "./paths";
 import { applyRedPen } from "./redPen";
@@ -18,6 +19,23 @@ export interface CollectedAttempt {
   attempt: Attempt;
   /** 這一刷的評分紀錄（時間順序） */
   records: AssessmentRecord[];
+  /** 讀這一刷資料夾裡的檔案（對話附件，SPEC §12.6）；路徑相對於這一刷的資料夾 */
+  readFile?(rel: string): Promise<Uint8Array>;
+}
+
+/** 這一刷對話裡的附件，以及匯出到 appendix/ 的檔名（同名時加編號；副檔名用實際存的格式） */
+export function appendixNames(chat: Array<{ attachments?: Attachment[] }>): Array<{ a: Attachment; file: string }> {
+  const used = new Set<string>();
+  const out: Array<{ a: Attachment; file: string }> = [];
+  for (const a of chat.flatMap((m) => m.attachments ?? [])) {
+    const ext = /\.([a-z0-9]+)$/i.exec(a.path)?.[1] ?? "bin";
+    const base = safeName(a.name.replace(/\.[^.]+$/, "")) || "附件";
+    let file = `${base}.${ext}`;
+    for (let n = 2; used.has(file.toLowerCase()); n++) file = `${base}（${n}）.${ext}`;
+    used.add(file.toLowerCase());
+    out.push({ a, file });
+  }
+  return out;
 }
 
 /** 依選取的節點收集要匯出的各刷（略過已刪除的、白板與對話都是空的）。 */
@@ -41,7 +59,8 @@ export async function collectAttempts(
       const recs = records.filter(
         (r) => r.attemptId === meta.id && sessionKey({ kind: r.sessionKind, node: r.nodePath, pid: r.problemId }) === key,
       );
-      out.push({ unit, meta, attempt, records: recs });
+      const dir = attemptDir(projectId, unit.session, meta.id);
+      out.push({ unit, meta, attempt, records: recs, readFile: (rel) => store.readBytes(joinPath(dir, rel)) });
     }
   }
   return out;
@@ -79,7 +98,18 @@ export async function exportMarkdown(opts: {
     for (const f of files) await sink.write(`${dir}/${f.path}`, f.data);
     if (full) {
       const title = [...unit.crumbs, meta.name].join(" › ");
-      await sink.write(`${dir}/chat.md`, chatMarkdown(title, attempt.chat));
+      // 對話附件（含手寫圖）放在 appendix/，chat.md 用連結指過去（SPEC §14.2）
+      const links = new Map<string, string>();
+      for (const { a, file } of appendixNames(attempt.chat)) {
+        try {
+          if (!items[i].readFile) break;
+          await sink.write(`${dir}/appendix/${file}`, await items[i].readFile!(a.path));
+          links.set(a.id, `appendix/${file}`);
+        } catch {
+          /* 附件不見了：chat.md 只列檔名 */
+        }
+      }
+      await sink.write(`${dir}/chat.md`, chatMarkdown(title, attempt.chat, links));
       await sink.write(`${dir}/analysis.md`, analysisMarkdown(title, records));
     }
   }

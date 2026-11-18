@@ -25,7 +25,8 @@ export default function ConsentDialog(props: { baseUrl: string; onAgree(): void;
       <ul>
         <li>學習包的講義、題目、參考答案與圖片</li>
         <li>你的白板內容（含圖）與修改紀錄</li>
-        <li>你在對話框輸入的文字</li>
+        <li>你在對話框輸入的文字、附上的圖片與文件（含手寫草稿）</li>
+        <li>選用「AI 語音辨識」時，你的錄音</li>
       </ul>
       <p className="muted small">請不要在白板或對話中寫入姓名、學校、電話等個人資料。費用由你設定的 API 金鑰擁有者負擔。你可以隨時在「設定」取消同意。</p>
     </Modal>

@@ -107,12 +107,20 @@ const MODE_NAME: Record<string, string> = {
 };
 
 /** 完整版：AI 對話紀錄。 */
-export function chatMarkdown(title: string, chat: ChatMessage[]): string {
+/** 完整版：這一刷的 AI 對話。links：附件 id → appendix/ 裡的相對路徑 */
+export function chatMarkdown(title: string, chat: ChatMessage[], links: Map<string, string> = new Map()): string {
   const parts = [`# ${title}：AI 對話`, ""];
   if (!chat.length) parts.push("（沒有對話）");
   for (const m of chat) {
     const time = new Date(m.time).toLocaleString();
-    if (m.role === "user") parts.push(`## 🧑 學生${m.quiz ? "（口試回答）" : m.mode && m.mode !== "chat" ? `（${MODE_NAME[m.mode] ?? m.mode}）` : ""}　${time}`, "", m.text, "");
+    if (m.role === "user") {
+      parts.push(`## 🧑 學生${m.quiz ? "（口試回答）" : m.mode && m.mode !== "chat" ? `（${MODE_NAME[m.mode] ?? m.mode}）` : ""}　${time}`, "", m.text, "");
+      for (const a of m.attachments ?? []) {
+        const href = links.get(a.id);
+        const label = a.sketch ? `手寫草稿（${a.name}）` : a.name;
+        parts.push(href ? (a.kind === "image" ? `![${label}](${encodeURI(href)})` : `📎 [${label}](${encodeURI(href)})`) : `📎 ${label}（檔案不見了）`, "");
+      }
+    }
     else if (m.quiz) parts.push(`## 🙋 口試官　${time}`, "", m.text, "");
     else if (m.assessment) parts.push(`## 📝 評分　${time}`, "", `${m.assessment.score}／10（詳見 analysis.md）`, "");
     else parts.push(`## 🤖 AI 家教　${time}`, "", m.text, "");

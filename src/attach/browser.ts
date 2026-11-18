@@ -1,0 +1,102 @@
+/**
+ * 對話附件在畫面上的接線（SPEC §12.6）：送出時存檔、顯示縮圖與轉好的文字、語音辨識、PDF 頁面轉圖。
+ * 家教（SessionView）與學習總導師（MentorView）共用。
+ */
+import type { PendingFile, AttachmentAccessUi } from "../app/ChatAttachments";
+import type { AiAccess } from "../app/ai";
+import type { VoiceAccess } from "../components/useVoice";
+import { transcribeAudio } from "../agent/openrouter";
+import { imageNaturalSize, prepareRaster, readFileAsDataUrl } from "../figure/browser";
+import { DEFAULT_SETTINGS } from "../lib/settings";
+import type { FileStore } from "../storage/fs";
+import { renderPdfPage } from "./extract";
+import { base64ToBytes, bytesToBase64, bytesToDataUrl, readAttachmentBytes, readDocText, saveAttachment, type PrepareImage } from "./store";
+import { IMAGE_MAX_SIDE, type Attachment } from "./types";
+import { toTaiwanTraditional } from "../lib/zhConvert";
+
+/** AI 語音辨識：第一次等 20 秒，沒回應就重送一次再等 40 秒 */
+const ASR_TIMEOUTS_MS = [20_000, 40_000];
+
+/** 圖片：縮到長邊 1600、重新編碼（有透明存 PNG，否則 JPEG）；手寫草稿保留 PNG（線條不要有 JPEG 的雜訊） */
+function prepareImage(keepPng: boolean): PrepareImage {
+  return async (file) => {
+    const dataUrl = bytesToDataUrl(file.bytes, file.type || "image/png");
+    if (keepPng && file.type === "image/png") {
+      const size = await imageNaturalSize(dataUrl);
+      return { bytes: file.bytes, mime: "image/png", ext: "png", ...size };
+    }
+    const r = await prepareRaster(dataUrl, undefined, IMAGE_MAX_SIDE);
+    const b64 = r.dataUrl.slice(r.dataUrl.indexOf(",") + 1);
+    return { bytes: base64ToBytes(b64), mime: r.format === "png" ? "image/png" : "image/jpeg", ext: r.format === "png" ? "png" : "jpg", width: r.width, height: r.height };
+  };
+}
+
+/** 送出時把等待中的附件存進這一刷（或總導師對話）的資料夾；任何一個失敗就丟出錯誤 */
+export async function savePending(store: FileStore, dir: string, files: PendingFile[]): Promise<Attachment[]> {
+  const out: Attachment[] = [];
+  for (const f of files) {
+    const bytes = new Uint8Array(await f.blob.arrayBuffer());
+    out.push(await saveAttachment(store, dir, { name: f.name, type: f.type, bytes }, { prepareImage: prepareImage(!!f.sketch), sketch: f.sketch }));
+  }
+  return out;
+}
+
+/** 對話裡附件的縮圖網址與轉好的文字（網址快取起來，換一刷時釋放） */
+export function attachmentUi(store: FileStore, dir: string): AttachmentAccessUi & { dispose(): void } {
+  const urls = new Map<string, Promise<string>>();
+  return {
+    url(a) {
+      let u = urls.get(a.path);
+      if (!u) {
+        u = readAttachmentBytes(store, dir, a.path).then((b) => URL.createObjectURL(new Blob([b.slice().buffer], { type: a.mime })));
+        urls.set(a.path, u);
+      }
+      return u;
+    },
+    async text(a) {
+      const doc = await readDocText(store, dir, a);
+      if (!doc) return "（讀不到轉好的文字）";
+      const blank = new Set(doc.blankPages ?? []);
+      return doc.parts.map((p, i) => `【${p.title}】\n${p.text || (doc.format === "pdf" && blank.has(i + 1) ? "（這一頁沒有文字，可能是掃描頁）" : "（空白）")}`).join("\n\n");
+    },
+    dispose() {
+      for (const u of urls.values()) void u.then((x) => URL.revokeObjectURL(x)).catch(() => undefined);
+      urls.clear();
+    },
+  };
+}
+
+/** PDF 某一頁 → 圖片（給 AI 看） */
+export const renderPdfPageForAi = (bytes: Uint8Array, page: number) => renderPdfPage(bytes, page, IMAGE_MAX_SIDE);
+
+/** 語音輸入用哪一層：設定選 AI 語音辨識、有金鑰、不是免費模式時用 ASR，否則用瀏覽器內建 */
+export function voiceAccess(ai: AiAccess): VoiceAccess {
+  const asr = ai.settings.speechMode === "asr" && ai.hasKey && !ai.settings.freeMode;
+  return {
+    mode: asr ? "asr" : "browser",
+    transcribe: asr
+      ? async (wav) => {
+          // 供應商的回應時間很不穩（實測 1 秒～3 分鐘）：20 秒沒回應就重送一次，再等 40 秒
+          const audio = bytesToBase64(wav);
+          for (const [i, ms] of ASR_TIMEOUTS_MS.entries()) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), ms);
+            try {
+              const { settings, llm } = await ai.connect(controller.signal, "語音辨識");
+              const text = await transcribeAudio(llm, settings.asrModel.trim() || DEFAULT_SETTINGS.asrModel, audio, "wav", "zh");
+              // 辨識模型常輸出簡體字：轉成繁體（台灣用語）
+              return await toTaiwanTraditional(text);
+            } catch (e) {
+              if (!controller.signal.aborted) throw e;
+              if (i === ASR_TIMEOUTS_MS.length - 1) throw new Error("語音辨識服務一直沒有回應，請再試一次，或到「設定」改用瀏覽器內建。");
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+          return "";
+        }
+      : undefined,
+  };
+}
+
+export { readFileAsDataUrl };

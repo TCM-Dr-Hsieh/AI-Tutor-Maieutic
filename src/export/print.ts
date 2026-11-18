@@ -29,14 +29,22 @@ function attemptHeader(it: CollectedAttempt): string {
   </header>`;
 }
 
-function chatHtml(it: CollectedAttempt): string {
+/** images：附件 id → 圖片網址（完整版的對話裡直接顯示圖片；文件只列檔名） */
+function chatHtml(it: CollectedAttempt, images: Map<string, string>): string {
   if (!it.attempt.chat.length) return "";
   const rows = it.attempt.chat
     .map((m) => {
       if (m.assessment) return `<div class="pr-msg pr-ai"><b>📝 評分</b>：${m.assessment.score}／10</div>`;
       const who =
         m.role === "user" ? `🧑 學生${m.quiz ? "（口試回答）" : m.mode && MODE_NAME[m.mode] ? `（${MODE_NAME[m.mode]}）` : ""}` : m.quiz ? "🙋 口試官" : "🤖 AI 家教";
-      return `<div class="pr-msg ${m.role === "user" ? "pr-user" : "pr-ai"}"><div class="pr-who">${who}</div><div class="md">${renderMarkdown(m.text)}</div></div>`;
+      const att = (m.attachments ?? [])
+        .map((a) => {
+          const url = images.get(a.id);
+          const label = escapeHtml(a.sketch ? "手寫草稿" : a.name);
+          return url ? `<figure class="pr-attach"><img src="${url}" alt="${label}"><figcaption>${label}</figcaption></figure>` : `<div class="pr-attach-doc">📎 ${label}</div>`;
+        })
+        .join("");
+      return `<div class="pr-msg ${m.role === "user" ? "pr-user" : "pr-ai"}"><div class="pr-who">${who}</div><div class="md">${renderMarkdown(m.text)}</div>${att}</div>`;
     })
     .join("");
   return `<section class="pr-chat"><h3>AI 對話</h3>${rows}</section>`;
@@ -62,6 +70,23 @@ export async function buildPrintRoot(o: PrintOptions): Promise<{ root: HTMLEleme
   const urls: string[] = [];
   const root = document.createElement("div");
   root.id = "print-root";
+  // 完整版：先讀對話附件裡的圖片
+  const chatImages = new Map<string, string>();
+  if (o.full) {
+    for (const it of o.items) {
+      for (const a of it.attempt.chat.flatMap((m) => m.attachments ?? [])) {
+        if (a.kind !== "image" || !it.readFile) continue;
+        try {
+          const bytes = await it.readFile(a.path);
+          const url = URL.createObjectURL(new Blob([bytes.slice().buffer], { type: a.mime }));
+          urls.push(url);
+          chatImages.set(a.id, url);
+        } catch {
+          /* 圖不見了：只列檔名 */
+        }
+      }
+    }
+  }
   const toc = o.items.map((it, i) => `<li><a href="#pr-${i}">${escapeHtml([...it.unit.crumbs, it.meta.name].join(" › "))}</a></li>`).join("");
   const sections = o.items
     .map((it, i) => {
@@ -78,7 +103,7 @@ export async function buildPrintRoot(o: PrintOptions): Promise<{ root: HTMLEleme
       const notes = rp.notes.length
         ? `<section class="pr-rp-notes"><h3>🖍 紅筆批改</h3><ol>${rp.notes.map((x) => `<li value="${x.n}">${escapeHtml(x.text.replace(/^🖍 /, ""))}</li>`).join("")}</ol></section>`
         : "";
-      return `<article class="pr-attempt" id="pr-${i}">${attemptHeader(it)}<div class="md pr-board">${board}</div>${notes}${o.full ? recordsHtml(it) + chatHtml(it) : ""}</article>`;
+      return `<article class="pr-attempt" id="pr-${i}">${attemptHeader(it)}<div class="md pr-board">${board}</div>${notes}${o.full ? recordsHtml(it) + chatHtml(it, chatImages) : ""}</article>`;
     })
     .join("");
   root.innerHTML = `<section class="pr-cover">

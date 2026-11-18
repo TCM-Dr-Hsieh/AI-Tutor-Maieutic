@@ -17,8 +17,11 @@ export interface Settings {
   reviewModel: string;
   /** 學習總導師（SPEC §12.5） */
   mentorModel: string;
-  /** 總導師每次工具結果的字數上限（超過就截斷並註明；模型更強時可以拉高） */
-  mentorToolLimit: number;
+  /** AI 每次讀取資料的字數上限（總導師的資料、對話附件；超過就截斷並註明；模型更強時可以拉高） */
+  readLimit: number;
+  /** 語音輸入（SPEC §12.6）：browser = 瀏覽器內建（免費、即時）；asr = 錄音後送 AI 語音辨識模型 */
+  speechMode: "browser" | "asr";
+  asrModel: string;
   /** 嚴格模式（SPEC §12.4）：家教寫上白板前先送內容審查員 */
   strictMode: boolean;
   /** 免費模式（SPEC §16.3）：用「使用免費模型」套用的整組免費模型 */
@@ -44,7 +47,9 @@ export const DEFAULT_SETTINGS: Settings = {
   quizModel: "",
   reviewModel: "",
   mentorModel: "",
-  mentorToolLimit: 8000,
+  readLimit: 8000,
+  speechMode: "browser",
+  asrModel: "qwen/qwen3-asr-1.7b",
   strictMode: false,
   freeMode: false,
   protocol: "auto",
@@ -63,7 +68,7 @@ export function loadSettings(): Settings {
   } catch {
     saved = {};
   }
-  return { ...DEFAULT_SETTINGS, ...saved };
+  return { ...DEFAULT_SETTINGS, ...migrate(saved) };
 }
 
 /**
@@ -74,7 +79,7 @@ export function readStoredSettings(raw?: string | null): Settings | null {
   try {
     const text = raw === undefined ? localStorage.getItem(KEY) : raw;
     if (!text) return null;
-    return { ...DEFAULT_SETTINGS, ...(JSON.parse(text) as Partial<Settings>) };
+    return { ...DEFAULT_SETTINGS, ...migrate(JSON.parse(text) as Partial<Settings>) };
   } catch {
     return null;
   }
@@ -91,11 +96,17 @@ export function sameSettings(a: Settings, b: Settings): boolean {
 export type ModelRole = "redPen" | "assess" | "coverage" | "quiz" | "review" | "mentor";
 const ROLE_KEY: Record<ModelRole, keyof Settings> = { redPen: "redPenModel", assess: "assessModel", coverage: "coverageModel", quiz: "quizModel", review: "reviewModel", mentor: "mentorModel" };
 
-/** 總導師每次工具結果的字數上限：範圍 2000～100000 */
-export const MENTOR_LIMIT_RANGE = { min: 2000, max: 100000 } as const;
-export function mentorLimit(s: Settings): number {
-  const n = Number(s.mentorToolLimit);
-  return Number.isFinite(n) ? Math.min(MENTOR_LIMIT_RANGE.max, Math.max(MENTOR_LIMIT_RANGE.min, Math.round(n))) : DEFAULT_SETTINGS.mentorToolLimit;
+/** AI 每次讀取資料的字數上限：範圍 2000～100000 */
+export const READ_LIMIT_RANGE = { min: 2000, max: 100000 } as const;
+export function readLimit(s: Settings): number {
+  const n = Number(s.readLimit);
+  return Number.isFinite(n) ? Math.min(READ_LIMIT_RANGE.max, Math.max(READ_LIMIT_RANGE.min, Math.round(n))) : DEFAULT_SETTINGS.readLimit;
+}
+
+/** 舊版的設定欄位改名：mentorToolLimit → readLimit */
+function migrate(saved: Partial<Settings> & { mentorToolLimit?: number }): Partial<Settings> {
+  const { mentorToolLimit, ...rest } = saved;
+  return rest.readLimit === undefined && typeof mentorToolLimit === "number" ? { ...rest, readLimit: mentorToolLimit } : rest;
 }
 
 export function roleModel(s: Settings, role: ModelRole): string {

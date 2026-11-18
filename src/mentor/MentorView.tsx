@@ -6,7 +6,7 @@
  * - 儲存：修改後 500 毫秒存一次；切到背景、關頁、離開時立刻存。
  * 父元件以對話 id 當 key：換一個對話就是重新掛載。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Whiteboard from "../components/Whiteboard";
 import Modal from "../components/Modal";
 import type { BoardChange, BoardController } from "../editor/board";
@@ -17,18 +17,23 @@ import type { WhiteboardHost } from "../agent/tools";
 import { svgToPngDataUrl } from "../figure/browser";
 import { stripFigureMeta } from "../figure/svgFile";
 import { t } from "../i18n";
-import { mentorLimit, roleModel } from "../lib/settings";
+import { readLimit, roleModel } from "../lib/settings";
 import { uid } from "../session/attempts";
 import type { AgentTraceItem, Attempt, ChatMessage } from "../session/types";
 import type { FileStore } from "../storage/fs";
 import { ConsentDeclinedError, type AiAccess } from "../app/ai";
 import ChatPanel, { type QuickAction } from "../app/ChatPanel";
+import PaneDivider from "../app/PaneDivider";
 import type { SessionHandle } from "../app/SessionView";
 import { loadAllProjects, projectsOverview } from "./data";
 import { guideToc } from "./guide";
 import { GUIDE } from "./guideText";
 import { MENTOR_PROMPTS, MENTOR_STEPS, mentorContext, mentorSystemPrompt, type MentorAction } from "./prompt";
-import { loadConversation, readProfile, saveConversation, type ConversationMeta } from "./store";
+import { conversationDir, loadConversation, readProfile, saveConversation, type ConversationMeta } from "./store";
+import { attachmentUi, renderPdfPageForAi, savePending, voiceAccess } from "../attach/browser";
+import { attachmentAccess, turnAttachments, withAttachmentNames } from "../attach/agent";
+import { allAttachments } from "../attach/store";
+import type { PendingFile } from "../app/ChatAttachments";
 import { mentorTools, type ProfileUpdate } from "./tools";
 
 
@@ -58,7 +63,7 @@ function historyOf(chat: ChatMessage[]): HistoryTurn[] {
     const next = chat[i + 1];
     if (m.role !== "user") continue;
     if (next?.role === "assistant" && !next.error) {
-      out.push({ user: m.text, mode: "chat", reply: next.text, actions: next.actions ?? [] });
+      out.push({ user: withAttachmentNames(m), mode: "chat", reply: next.text, actions: next.actions ?? [] });
       i++;
     }
   }
@@ -90,6 +95,11 @@ export default function MentorView(props: MentorViewProps) {
   const figureUrls = useRef<Record<string, string>>({});
   const propsRef = useRef(props);
   propsRef.current = props;
+  /** 這個對話的資料夾（附件存在 attachments/） */
+  const dir = conversationDir(conversation.id);
+  const attachUi = useMemo(() => attachmentUi(store, dir), [store, dir]);
+  useEffect(() => () => attachUi.dispose(), [attachUi]);
+  const voice = useMemo(() => voiceAccess(props.ai), [props.ai]);
 
   // ---- 載入 ----
   useEffect(() => {
@@ -225,7 +235,7 @@ export default function MentorView(props: MentorViewProps) {
     };
   };
 
-  const runTurn = async (text: string, tag?: MentorAction) => {
+  const runTurn = async (text: string, tag?: MentorAction, files: PendingFile[] = []) => {
     const { ai } = propsRef.current;
     const board = boardRef.current;
     if (busyRef.current || !board || !attRef.current) return;
@@ -243,13 +253,18 @@ export default function MentorView(props: MentorViewProps) {
       setBanner(null);
       board.flushTyping();
       const history = historyOf(attRef.current.chat);
-      updateChat((c) => [...c, { id: uid(), role: "user", text, mode: tag, time: new Date().toISOString() }]);
+      // 附件先存進這個對話的資料夾（文件轉成文字）；失敗就不送出
+      const saved = await savePending(store, dir, files);
+      updateChat((c) => [...c, { id: uid(), role: "user", text: text || t("attach.only"), mode: tag, time: new Date().toISOString(), ...(saved.length ? { attachments: saved } : {}) }]);
       setLiveTrace([]);
       const now = new Date();
       const [profile, projects] = await Promise.all([readProfile(store), loadAllProjects(store)]);
       const ctx = mentorContext({ now, profile, overview: projectsOverview(projects, now), guideToc: guideToc(GUIDE) });
       const host = makeHost(conn.llm);
-      host.extraTools = mentorTools({ store, guide: GUIDE, limit: mentorLimit(conn.settings), now, onProfile: (u) => updates.push(u) });
+      host.extraTools = mentorTools({ store, guide: GUIDE, limit: readLimit(conn.settings), now, onProfile: (u) => updates.push(u) });
+      const all = allAttachments(attRef.current!.chat);
+      const att = all.length ? await turnAttachments(store, dir, all, saved, readLimit(conn.settings)) : null;
+      if (all.length) host.attachments = attachmentAccess(store, dir, all, { limit: readLimit(conn.settings), renderPdfPage: renderPdfPageForAi });
       const res = await runAgentTurn({
         llm: conn.llm,
         model: roleModel(conn.settings, "mentor"),
@@ -260,6 +275,8 @@ export default function MentorView(props: MentorViewProps) {
         mode: "chat",
         userText: text,
         timeline: formatTimelineForAI(board.checkpoints),
+        attachments: att?.text || undefined,
+        userImages: att?.images,
         imageGen: false,
         host,
         onTrace: (item) => setLiveTrace((cur) => [...cur, item]),
@@ -317,6 +334,7 @@ export default function MentorView(props: MentorViewProps) {
 
   return (
     <div className={`session mentor ${chatOpen ? "drawer-chat" : ""}`}>
+      <PaneDivider which="chat" />
       <div className="session-main">
         <div className="session-bar">
           <div className="mentor-head">
@@ -345,6 +363,7 @@ export default function MentorView(props: MentorViewProps) {
           addFigure={addFigure}
           figureAi={null}
           subjectHint={t("mentor.name")}
+          voice={voice}
           onChange={onBoardChange}
           onReady={onBoardReady}
         />
@@ -360,7 +379,9 @@ export default function MentorView(props: MentorViewProps) {
         actions={actions}
         modeIcon={MODE_ICON}
         onAction={onAction}
-        onSend={(text) => void runTurn(text)}
+        onSend={(text, files) => void runTurn(text, undefined, files)}
+        attachments={{ access: attachUi }}
+        voice={voice}
         badges={props.ai.settings.freeMode ? ["🆓 免費模式"] : []}
         onLink={(href) => {
           setChatOpen(false);

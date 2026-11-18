@@ -115,6 +115,16 @@ export async function chatCompletion(cfg: LlmConfig, body: Record<string, unknow
  * 產圖（OpenRouter：chat/completions + modalities）。referenceImages 給 data URL，可用來「美化」草圖。
  * 回傳 data URL。
  */
+/**
+ * 語音辨識（SPEC §12.6）：OpenRouter 的 /audio/transcriptions，音檔用 base64（不是 data URL）。
+ * 回傳辨識出的文字。
+ */
+export async function transcribeAudio(cfg: LlmConfig, model: string, audioBase64: string, format = "wav", language = "zh"): Promise<string> {
+  const json = await postJson(cfg, "/audio/transcriptions", { model, input_audio: { data: audioBase64, format }, language });
+  const text = typeof json.text === "string" ? json.text : "";
+  return text.trim();
+}
+
 export async function generateImage(cfg: LlmConfig, model: string, prompt: string, referenceImages: string[] = []): Promise<string> {
   const content: ContentPart[] = [{ type: "text", text: prompt }];
   for (const url of referenceImages) content.push({ type: "image_url", image_url: { url } });

@@ -70,14 +70,19 @@ import { FIGURE_LINE_RE, readFigureMeta, type FigureMeta } from "../figure/svgFi
 import { modelCapabilities } from "../agent/openrouter";
 import { refinePrompt } from "../figure/refine";
 import type { LectureImageSource } from "../components/ImageFlows";
-import { roleModel } from "../lib/settings";
-import { loadAttempt, saveAttempt, uid } from "../session/attempts";
+import { readLimit, roleModel } from "../lib/settings";
+import { attemptDir, loadAttempt, saveAttempt, uid } from "../session/attempts";
+import { attachmentUi, renderPdfPageForAi, savePending, voiceAccess } from "../attach/browser";
+import { attachmentAccess, turnAttachments, withAttachmentNames } from "../attach/agent";
+import { allAttachments } from "../attach/store";
+import type { PendingFile } from "./ChatAttachments";
 import { imagesAsDataUrls, loadOverrides, loadSessionMaterial, saveSessionGuidance, type SessionMaterial } from "../session/material";
 import { sessionKey, type AgentTraceItem, type Attempt, type AttemptMeta, type ChatMessage, type RedPenSummary, type SessionRef } from "../session/types";
 import type { FileStore } from "../storage/fs";
 import { ConsentDeclinedError, type AiAccess, type AiConnection } from "./ai";
 import ChatPanel, { type QuickAction } from "./ChatPanel";
 import ConfirmDialog from "./ConfirmDialog";
+import PaneDivider from "./PaneDivider";
 import { usePackMarkdown } from "./usePackMarkdown";
 import { lookupCompound } from "../chem/pubchem";
 import { checkStructureAnswer, findStudentStructures } from "../chem/answer";
@@ -112,7 +117,7 @@ function historyFrom(chat: ChatMessage[]): HistoryTurn[] {
     // 評分、紅筆批改、口試不是和家教的對話（紅筆與口試的結果每一輪另外附上）
     if (m.role !== "user" || m.mode === "assess" || m.mode === "review" || m.mode === "quiz" || m.quiz) continue;
     if (next?.role === "assistant" && !next.error && !next.assessment && !next.quiz) {
-      out.push({ user: m.text, mode: (m.mode as AgentMode) ?? "chat", reply: next.text, actions: next.actions ?? [] });
+      out.push({ user: withAttachmentNames(m), mode: (m.mode as AgentMode) ?? "chat", reply: next.text, actions: next.actions ?? [] });
       i++;
     }
   }
@@ -178,6 +183,11 @@ export default function SessionView(props: SessionViewProps) {
   const figureUrls = useRef<Record<string, string>>({});
   const propsRef = useRef(props);
   propsRef.current = props;
+  /** 這一刷的資料夾（附件存在 attachments/） */
+  const dir = attemptDir(projectId, session, attempt.id);
+  const attachUi = useMemo(() => attachmentUi(store, dir), [store, dir]);
+  useEffect(() => () => attachUi.dispose(), [attachUi]);
+  const voice = useMemo(() => voiceAccess(ai), [ai]);
 
   // ---- 載入 ----
   useEffect(() => {
@@ -732,15 +742,26 @@ export default function SessionView(props: SessionViewProps) {
     }
   };
 
-  const runTurn = async (text: string, mode: AgentMode) => {
+  const runTurn = async (text: string, mode: AgentMode, files: PendingFile[] = []) => {
     const started = await begin(t("session.purposeTutor"));
     if (!started) return;
+    if (files.length) setBusyLabel(t("attach.saving"));
     const { conn } = started;
     const m = material!;
     const board = boardRef.current!;
     board.flushTyping();
     const history = historyFrom(attRef.current!.chat);
-    updateChat((c) => [...c, { id: uid(), role: "user", text, mode, time: new Date().toISOString() }]);
+    // 附件先存進這一刷的資料夾（文件轉成文字）；失敗就不送出
+    let saved: Awaited<ReturnType<typeof savePending>> = [];
+    try {
+      saved = await savePending(store, dir, files);
+    } catch (e) {
+      setBanner((e as Error).message);
+      end();
+      return;
+    }
+    setBusyLabel(undefined);
+    updateChat((c) => [...c, { id: uid(), role: "user", text: text || t("attach.only"), mode, time: new Date().toISOString(), ...(saved.length ? { attachments: saved } : {}) }]);
     setLiveTrace([]);
     let startQuizAfter = false;
     try {
@@ -820,6 +841,11 @@ export default function SessionView(props: SessionViewProps) {
             throw e;
           }
         };
+      // 對話附件：這一則附上的圖片與文件（短的整份、長的目錄），以及之前的附件清單；AI 需要時用工具再讀
+      const all = allAttachments(attRef.current!.chat);
+      const limit = readLimit(conn.settings);
+      const att = all.length ? await turnAttachments(store, dir, all, saved, limit) : null;
+      if (all.length) host.attachments = attachmentAccess(store, dir, all, { limit, renderPdfPage: renderPdfPageForAi });
       const lastQuiz = latestDoneQuiz(attRef.current!.quizzes);
       const redPen = marksForPrompt(attRef.current!.annotations, board.getText());
       const res = await runAgentTurn({
@@ -836,6 +862,8 @@ export default function SessionView(props: SessionViewProps) {
         imageGen: !!conn.settings.imageModel.trim(),
         coverage: coverageText,
         quiz: lastQuiz ? quizForPrompt(lastQuiz) : undefined,
+        attachments: att?.text || undefined,
+        userImages: att?.images,
         host,
         chem,
         onTrace: (item) => setLiveTrace((cur) => [...cur, item]),
@@ -983,6 +1011,7 @@ export default function SessionView(props: SessionViewProps) {
 
   return (
     <div className={`session ${chatOpen ? "drawer-chat" : ""}`}>
+      <PaneDivider which="chat" />
       <div className="session-main">
         <div className="session-bar">
           {session.kind === "notes" ? (
@@ -1037,6 +1066,7 @@ export default function SessionView(props: SessionViewProps) {
           chemLookup={ai.settings.pubchem !== false ? (name) => lookupCompound(name) : undefined}
           redPen={redPenProps}
           lectureImages={lectureImages}
+          voice={voice}
           onChange={onBoardChange}
           onReady={onBoardReady}
         />
@@ -1053,7 +1083,9 @@ export default function SessionView(props: SessionViewProps) {
         actions={actions}
         modeIcon={MODE_ICON}
         onAction={onAction}
-        onSend={(text) => void (quiz ? answerQuiz(text) : runTurn(text, "chat"))}
+        onSend={(text, files) => void (quiz ? answerQuiz(text) : runTurn(text, "chat", files))}
+        attachments={{ disabled: quiz ? t("attach.quizOff") : undefined, access: attachUi }}
+        voice={voice}
         badges={[...(ai.settings.strictMode ? ["🛡 嚴格模式"] : []), ...(ai.settings.freeMode ? ["🆓 免費模式"] : [])]}
         onJumpMark={jumpToMark}
         placeholder={quiz ? t("quiz.placeholder") : undefined}

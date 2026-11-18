@@ -56,6 +56,10 @@ export interface RunOptions {
   coverage?: string;
   /** 這一刷最近一次口試的紀錄與摘要 */
   quiz?: string;
+  /** 對話附件（SPEC §12.6）：這一則附上的文件內容或目錄、之前的附件清單 */
+  attachments?: string;
+  /** 學生這一則訊息附上的圖片（只在這一輪附上） */
+  userImages?: Array<{ label: string; dataUrl: string }>;
   host: WhiteboardHost;
   onTrace?: (item: AgentTraceItem) => void;
 }
@@ -101,10 +105,20 @@ function baseMessages(opts: RunOptions, system: string, supportsImages: boolean)
     const did = turn.actions.length ? `\n\n（這一輪我做了：${turn.actions.join("；")}）` : "";
     msgs.push({ role: "assistant", content: `${turn.reply}${did}` });
   }
-  msgs.push({
-    role: "user",
-    content: turnMessageText({ mode: opts.mode, userText: opts.userText, numberedBoard: numberLines(opts.host.getMarkdown()), timeline: opts.timeline, redPen: opts.redPen, coverage: opts.coverage, quiz: opts.quiz }),
+  const turnText = turnMessageText({
+    mode: opts.mode,
+    userText: opts.userText,
+    numberedBoard: numberLines(opts.host.getMarkdown()),
+    timeline: opts.timeline,
+    redPen: opts.redPen,
+    coverage: opts.coverage,
+    quiz: opts.quiz,
+    attachments: opts.attachments,
   });
+  const userImages = opts.userImages ?? [];
+  if (!userImages.length) msgs.push({ role: "user", content: turnText });
+  else if (supportsImages) msgs.push({ role: "user", content: [{ type: "text", text: turnText }, ...imageParts(userImages)] });
+  else msgs.push({ role: "user", content: `${turnText}\n\n（學生附上 ${userImages.length} 張圖片，但目前的模型無法讀圖。請在 reply 中告訴學生：要讓 AI 看圖，請到「設定」換成能讀圖的模型。）` });
   return msgs;
 }
 
@@ -225,6 +239,7 @@ function toolOptions(opts: RunOptions): ToolOptions {
     lectureImages: !!opts.host.lectureImage,
     imageGen: opts.imageGen !== false,
     extra: opts.host.extraTools?.defs,
+    attachments: !!opts.host.attachments,
   };
 }
 

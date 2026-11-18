@@ -18,6 +18,8 @@ export interface ImageDialogProps {
   confirmLabel: string;
   /** 視窗下方的說明（例如 AI 圖裁切會刪掉超出範圍的標籤） */
   note?: string;
+  /** 不顯示圖說欄位（圖案視窗裡裁切單張圖片時） */
+  hideCaption?: boolean;
   busy?: boolean;
   error?: string | null;
   /** crop 是整張圖時給 undefined */
@@ -123,10 +125,12 @@ export default function ImageDialog(p: ImageDialogProps) {
         </div>
         <p className="muted small">拖曳四個角調整範圍，拖曳中間移動；不需要裁切就直接按「{p.confirmLabel}」。</p>
         {p.note && <p className="warn small">{p.note}</p>}
-        <label className="image-caption">
-          圖說
-          <input value={caption} maxLength={80} placeholder="例如：骨髓切片" onChange={(e) => setCaption(e.target.value)} />
-        </label>
+        {!p.hideCaption && (
+          <label className="image-caption">
+            圖說
+            <input value={caption} maxLength={80} placeholder="例如：骨髓切片" onChange={(e) => setCaption(e.target.value)} />
+          </label>
+        )}
         {p.error && <p className="warn small">{p.error}</p>}
       </div>
     </Modal>

@@ -9,6 +9,7 @@ import { FIGURE_DSL_GUIDE, renderFigure, type FigureSpec } from "../figure/dsl";
 import { FIGURE_LINE_RE, figureMarkdown, newFigurePath, readFigureMeta, stripFigureMeta, wrapFigure } from "../figure/svgFile";
 import type { ToolDef } from "./openrouter";
 import type { CompoundHit } from "../chem/pubchem";
+import type { AttachmentAccess } from "../attach/agent";
 import { CHEM_TOOL_DEFS, chemCheck, drawChem, lookupTool } from "./chemTools";
 import { baseImageOf, cleanLabels, derivedMeta, imageFigureSvg, photoFigure, type Label } from "../figure/imageFigure";
 export { imageFigureSvg } from "../figure/imageFigure";
@@ -61,6 +62,8 @@ export interface WhiteboardHost {
    * view_figure、calculate，再加上這些工具。
    */
   extraTools?: { defs: ToolDef[]; run(name: string, args: Record<string, unknown>): Promise<ToolOutcome> };
+  /** 對話裡的附件（SPEC §12.6）：讀文件、看圖片或 PDF 某一頁、把對話裡的圖片放上白板 */
+  attachments?: AttachmentAccess;
 }
 
 export interface ToolOutcome {
@@ -91,6 +94,8 @@ export interface ToolOptions {
   imageGen?: boolean;
   /** 學習總導師的額外工具（見 WhiteboardHost.extraTools） */
   extra?: ToolDef[];
+  /** 這個對話有附件：提供 read_attachment、view_attachment（寫入模式另有 insert_chat_image） */
+  attachments?: boolean;
 }
 
 export interface TurnState extends ToolOptions {
@@ -316,6 +321,56 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
       parameters: { type: "object", properties: {} },
     },
   },
+  read_attachment: {
+    type: "function",
+    function: {
+      name: "read_attachment",
+      description:
+        "讀學生在對話裡附上的文件（PDF、Word、試算表、txt、md）轉好的文字。range 是要讀的段：PDF 是頁碼、試算表是第幾個工作表、Word 與文字檔是第幾段（見目錄），例如 \"3-5\" 或 \"1,4\"；不給就讀全部（太長會截斷）。",
+      parameters: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "附件的檔名（見附件清單）" },
+          range: { type: "string", description: "要讀的頁或段，例如 \"3-5\"" },
+        },
+        required: ["name"],
+      },
+    },
+  },
+  view_attachment: {
+    type: "function",
+    function: {
+      name: "view_attachment",
+      description:
+        "看附件的圖片：學生附上的圖片或手寫草稿；PDF 的某一頁（page，轉成圖片，用在掃描頁、表格或公式讀起來怪怪的、或學生說某一頁讀錯時）；Word 的第幾張內嵌圖片（image）。",
+      parameters: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "附件的檔名" },
+          page: { type: "integer", description: "PDF 的頁碼（1 起算）" },
+          image: { type: "integer", description: "Word 的第幾張內嵌圖片（1 起算，文字中標成 [圖 n]）" },
+        },
+        required: ["name"],
+      },
+    },
+  },
+  insert_chat_image: {
+    type: "function",
+    function: {
+      name: "insert_chat_image",
+      description:
+        "把學生在對話裡附上的圖片（或手寫草稿）原樣放上白板。只有學生要求放上白板時才用；要完善手寫草稿時，請改用 draw_figure、Mermaid 或化學工具畫出正式的版本。",
+      parameters: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "附件的檔名" },
+          caption: { type: "string", description: "圖說（15 字以內）" },
+          insert_before_line: { type: "integer", description: "插在原始第幾行之前（文末用 總行數+1）" },
+        },
+        required: ["name", "insert_before_line"],
+      },
+    },
+  },
   reply: {
     type: "function",
     function: {
@@ -334,9 +389,10 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
 const MENTOR_BOARD_TOOLS = ["edit_whiteboard", "draw_figure", "view_figure", "calculate"];
 
 export function toolsForMode(mode: AgentMode, opts: ToolOptions = {}): ToolDef[] {
-  if (opts.extra) return [...MENTOR_BOARD_TOOLS.map((n) => TOOL_DEFS[n]), ...opts.extra, TOOL_DEFS.reply];
-  const { chem = false, redPen = false, quiz = false, lectureImages = false, imageGen = true } = opts;
   const readOnly = READ_ONLY_MODES.includes(mode);
+  const attach = opts.attachments ? ["read_attachment", "view_attachment", ...(readOnly ? [] : ["insert_chat_image"])].map((n) => TOOL_DEFS[n]) : [];
+  if (opts.extra) return [...MENTOR_BOARD_TOOLS.map((n) => TOOL_DEFS[n]), ...opts.extra, ...attach, TOOL_DEFS.reply];
+  const { chem = false, redPen = false, quiz = false, lectureImages = false, imageGen = true } = opts;
   const chatOnly = mode === "chat" ? [...(redPen ? ["red_pen_review"] : []), ...(quiz ? ["start_quiz"] : [])] : [];
   const names = readOnly
     ? ["calculate", "view_figure", "reply"]
@@ -354,7 +410,7 @@ export function toolsForMode(mode: AgentMode, opts: ToolOptions = {}): ToolDef[]
       ];
   const chemNames = !chem ? [] : readOnly ? ["chem_check", "lookup_compound"] : ["draw_chem", "chem_check", "lookup_compound"];
   // reply 放在最後
-  return [...names.slice(0, -1).map((n) => TOOL_DEFS[n]), ...chemNames.map((n) => CHEM_TOOL_DEFS[n]), TOOL_DEFS.reply];
+  return [...names.slice(0, -1).map((n) => TOOL_DEFS[n]), ...chemNames.map((n) => CHEM_TOOL_DEFS[n]), ...attach, TOOL_DEFS.reply];
 }
 
 // ---------------------------------------------------------------------------
@@ -436,7 +492,9 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
             ? "只有學生在自由對話中要求批改時才能用紅筆批改；學生可以自己按「🖍 批改」。"
             : name === "start_quiz"
               ? "只有教學筆記的自由對話中、學生要求時才能開始口試；學生可以自己按「🙋 考考我」。"
-              : name === "generate_image" || name === "edit_image"
+              : name === "insert_chat_image" && READ_ONLY_MODES.includes(turn.mode)
+                ? "這個模式不能修改白板，不能把圖片放上白板。"
+                : name === "generate_image" || name === "edit_image"
                 ? "目前沒有產圖模型（免費模式），不能產圖。請改用 draw_figure 畫精確的示意圖，或用文字說明。"
                 : `沒有這個工具：${name}`;
     return { ok: false, content: `錯誤：${why}`, summary: `拒絕 ${name}` };
@@ -456,6 +514,7 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
     name === "annotate_image" || // 會用新版本取代白板上的圖
     name === "edit_image" ||
     name === "insert_lecture_image" ||
+    name === "insert_chat_image" ||
     ((name === "draw_figure" || name === "draw_chem" || name === "generate_image") && (args.insert_before_line != null || args.replace_path != null));
   if (modifies && STEPWISE_MODES.includes(turn.mode) && turn.boardEdits >= MAX_STEP_EDITS) {
     return {
@@ -557,6 +616,20 @@ async function runTool(name: string, args: Record<string, unknown>, host: Whiteb
         return countEdit(await editImage(args, host, turn.mode), turn);
       case "insert_lecture_image":
         return countEdit(await insertLectureImage(args, host, turn.mode), turn);
+      case "insert_chat_image":
+        return countEdit(await insertChatImage(args, host, turn.mode), turn);
+      case "read_attachment": {
+        if (!host.attachments) return { ok: false, content: "錯誤：這個對話沒有附件", summary: "讀附件失敗" };
+        const r = await host.attachments.read(String(args.name ?? ""), args.range != null ? String(args.range) : undefined);
+        return { ok: r.ok, content: r.text, summary: r.ok ? `讀附件 ${String(args.name)}${args.range ? `（${String(args.range)}）` : ""}` : "讀附件失敗" };
+      }
+      case "view_attachment": {
+        if (!host.attachments) return { ok: false, content: "錯誤：這個對話沒有附件", summary: "看附件失敗" };
+        const page = args.page != null ? Number(args.page) : undefined;
+        const image = args.image != null ? Number(args.image) : undefined;
+        const r = await host.attachments.view(String(args.name ?? ""), page, image);
+        return { ok: r.ok, content: r.text, images: r.image ? [r.image] : undefined, summary: r.ok ? `看附件 ${String(args.name)}${page ? ` 第 ${page} 頁` : image ? ` 圖 ${image}` : ""}` : "看附件失敗" };
+      }
       case "draw_chem":
         return countEdit(await drawChem(args, host, turn.mode), turn);
       case "chem_check":
@@ -836,6 +909,20 @@ async function insertLectureImage(args: Record<string, unknown>, host: Whiteboar
     content: `已插入講義圖片 ${img.path}（圖檔 ${path}）。${placed}${modified ? `\n\n${boardView(host)}` : ""}`,
     summary: `插入講義圖片：${caption}`,
   };
+}
+
+/** 把學生在對話裡附上的圖片原樣放上白板（SPEC §12.6），之後學生可以 ✂ 裁切 */
+async function insertChatImage(args: Record<string, unknown>, host: WhiteboardHost, mode: AgentMode): Promise<ToolOutcome> {
+  if (!host.attachments) return { ok: false, content: "錯誤：這個對話沒有附件", summary: "插入圖片失敗" };
+  const name = String(args.name ?? "").trim();
+  const img = await host.attachments.image(name);
+  if (!img) return { ok: false, content: `錯誤：對話裡沒有叫「${name}」的圖片附件。`, summary: "插入圖片失敗" };
+  const caption = (String(args.caption ?? "").trim() || (img.sketch ? "手寫草稿" : img.name.replace(/\.[^.]+$/, ""))).slice(0, 80);
+  const svg = photoFigure(img.dataUrl, { width: img.width || 800, height: img.height || 600 }, { origin: "import", caption, createdBy: "agent" });
+  const path = newFigurePath("img");
+  host.saveFigure(path, svg);
+  const { placed, modified } = placeFigure(host, path, caption, args.insert_before_line, undefined, `插入對話裡的圖片：${caption}`, mode);
+  return { ok: true, modified, content: `已把 ${img.name} 放上白板（圖檔 ${path}）。${placed}${modified ? `\n\n${boardView(host)}` : ""}`, summary: `插入對話裡的圖片：${caption}` };
 }
 
 async function viewFigure(args: Record<string, unknown>, host: WhiteboardHost): Promise<ToolOutcome> {

@@ -26,6 +26,7 @@ import ConfirmDialog from "./ConfirmDialog";
 import ExportDialog, { type ExportSource } from "./ExportDialog";
 import { scopeLabel } from "../export/paths";
 import MentorView from "../mentor/MentorView";
+import PaneDivider, { applyLayout, loadLayout, saveLayout } from "./PaneDivider";
 import ProfileEditor from "../mentor/ProfileEditor";
 import { parseGoLink } from "../mentor/data";
 import { collectConversation } from "../mentor/export";
@@ -81,6 +82,13 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  /** 左欄收起（SPEC §7.3；記在這台裝置） */
+  const [sideCollapsed, setSideCollapsed] = useState(() => !!loadLayout().collapsed);
+  useEffect(() => applyLayout(), []);
+  const toggleSide = (collapsed: boolean) => {
+    setSideCollapsed(collapsed);
+    saveLayout({ ...loadLayout(), collapsed });
+  };
   /** 目前 session 的各刷 */
   const [attempts, setAttempts] = useState<{ key: string; list: AttemptMeta[] } | null>(null);
   const [records, setRecords] = useState<AssessmentRecord[]>([]);
@@ -482,7 +490,7 @@ export default function App() {
   };
 
   return (
-    <div className={`app app-shell ${drawer ? "drawer-menu" : ""}`}>
+    <div className={`app app-shell ${drawer ? "drawer-menu" : ""} ${sideCollapsed ? "side-collapsed" : ""}`}>
       <AppSidebar
         projects={projects ?? []}
         currentId={currentId}
@@ -535,9 +543,16 @@ export default function App() {
           closeDrawer();
         }}
         onClose={closeDrawer}
+        onCollapse={() => toggleSide(true)}
       />
+      <PaneDivider which="side" />
       {drawer && <div className="drawer-backdrop" onClick={closeDrawer} />}
       <main className="main-pane">
+        {sideCollapsed && (
+          <button type="button" className="side-expand" onClick={() => toggleSide(false)} title="展開左欄" aria-label="展開左欄">
+            »
+          </button>
+        )}
         <div className="mobile-bar">
           <button type="button" className="icon-btn" onClick={() => setDrawer(true)} aria-label={t("app.menu")}>
             ☰

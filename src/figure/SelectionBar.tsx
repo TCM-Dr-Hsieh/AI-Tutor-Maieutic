@@ -7,6 +7,8 @@ import { POINT_LIMITS, type ShapeKind } from "./shapes";
 
 export interface SelectionInfo {
   count: number;
+  /** 選到一張可以裁切的圖片（插入的圖片、AI 產圖與美化的結果） */
+  image?: boolean;
   poly?: { kind: ShapeKind; closed: boolean; curve: CurveMode; arrowStart: boolean; arrowEnd: boolean; boxMode: boolean; points: number };
 }
 
@@ -28,6 +30,8 @@ export default function SelectionBar(p: {
   onDuplicate(): void;
   onFront(): void;
   onBack(): void;
+  /** 裁切選到的圖片 */
+  onCrop?(): void;
   poly: PolyActions;
 }) {
   const info = p.info;
@@ -57,6 +61,12 @@ export default function SelectionBar(p: {
       {btn("⿻", "再製：複製一份放在旁邊（Ctrl+D）", p.onDuplicate)}
       {btn("⬆", "移到最上層", p.onFront)}
       {btn("⬇", "移到最下層", p.onBack)}
+      {info.image && p.onCrop && (
+        <>
+          <span className="fe-sel-sep" />
+          {btn("⬚ 裁切", "裁切這張圖片：拖拉範圍裁掉不要的部分（原圖保留，之後可以再調整）", p.onCrop)}
+        </>
+      )}
       {poly && (
         <>
           <span className="fe-sel-sep" />

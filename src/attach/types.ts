@@ -1,0 +1,99 @@
+/** 對話框的附件（SPEC §12.6）：圖片、文件（PDF、Word、Excel、txt、md）、手寫圖。 */
+
+export type AttachKind = "image" | "pdf" | "docx" | "sheet" | "text";
+
+export interface Attachment {
+  id: string;
+  /** 原始檔名（顯示、匯出用） */
+  name: string;
+  kind: AttachKind;
+  mime: string;
+  /** 原檔大小（位元組） */
+  size: number;
+  /** 相對於這一刷（或總導師對話）資料夾：attachments/<id>.<副檔名> */
+  path: string;
+  /** 圖片：寬高（像素） */
+  width?: number;
+  height?: number;
+  /** 文件：轉好的文字（attachments/<id>.json） */
+  textPath?: string;
+  /** 文件摘要：段數（PDF 是頁數、Excel 是工作表數）、字數、沒有文字的頁、內嵌圖片數 */
+  parts?: number;
+  chars?: number;
+  blankPages?: number[];
+  images?: number;
+  /** 手寫視窗畫的 */
+  sketch?: boolean;
+}
+
+/** 文件轉好的文字：分成幾段（PDF 每頁一段、Excel 每個工作表一段、Word／文字檔依標題分段） */
+export interface DocText {
+  format: "pdf" | "docx" | "sheet" | "text";
+  parts: Array<{ title: string; text: string }>;
+  /** Word 內嵌的圖片：attachments/<id>-img-<n>.<副檔名> */
+  images: Array<{ path: string; mime: string }>;
+  /** PDF：沒有文字的頁（可能是掃描頁），1 起算 */
+  blankPages?: number[];
+}
+
+/** 一則訊息最多幾個附件 */
+export const MAX_ATTACHMENTS = 6;
+/** 單檔大小上限 */
+export const MAX_ATTACH_BYTES = 30 * 1024 * 1024;
+/** 這個字數以內的文件整份附上；更長的只附目錄，AI 用工具讀需要的部分 */
+export const SHORT_DOC_CHARS = 6000;
+/** 圖片長邊上限（像素） */
+export const IMAGE_MAX_SIDE = 1600;
+
+const EXT_KIND: Record<string, AttachKind> = {
+  png: "image",
+  jpg: "image",
+  jpeg: "image",
+  gif: "image",
+  webp: "image",
+  bmp: "image",
+  svg: "image",
+  pdf: "pdf",
+  docx: "docx",
+  xlsx: "sheet",
+  xls: "sheet",
+  xlsm: "sheet",
+  ods: "sheet",
+  csv: "sheet",
+  txt: "text",
+  md: "text",
+  markdown: "text",
+};
+
+export function extOf(name: string): string {
+  const m = /\.([a-z0-9]+)$/i.exec(name.trim());
+  return m ? m[1].toLowerCase() : "";
+}
+
+/** 依副檔名（其次是 MIME）判斷附件的種類；不支援時回傳 null */
+export function classifyFile(name: string, mime = ""): AttachKind | null {
+  const byExt = EXT_KIND[extOf(name)];
+  if (byExt) return byExt;
+  if (mime.startsWith("image/")) return "image";
+  if (mime === "application/pdf") return "pdf";
+  if (mime.startsWith("text/")) return "text";
+  return null;
+}
+
+/** 不支援的檔案：給學生看的說明 */
+export function unsupportedMessage(name: string): string {
+  const ext = extOf(name);
+  if (ext === "doc") return `「${name}」是舊版 Word 檔，請另存成 .docx 或 PDF 再附上。`;
+  if (ext === "ppt" || ext === "pptx") return `「${name}」是 PowerPoint 檔，目前不支援，請另存成 PDF 再附上。`;
+  return `「${name}」的格式不支援。可以附上圖片、PDF、Word（.docx）、Excel（.xlsx、.xls、.csv）、txt、md。`;
+}
+
+export const KIND_LABEL: Record<AttachKind, string> = { image: "圖片", pdf: "PDF", docx: "Word", sheet: "試算表", text: "文字檔" };
+
+/** 對話裡附件的簡短說明，例如「講義.pdf（PDF，12 頁）」 */
+export function attachmentLabel(a: Attachment): string {
+  if (a.kind === "image") return `${a.name}（${a.sketch ? "手寫圖" : "圖片"}${a.width ? `，${a.width}×${a.height}` : ""}）`;
+  const unit = a.kind === "pdf" ? "頁" : a.kind === "sheet" ? "個工作表" : "段";
+  const bits = [KIND_LABEL[a.kind], a.parts ? `${a.parts} ${unit}` : "", a.chars !== undefined ? `約 ${a.chars} 字` : "", a.images ? `${a.images} 張內嵌圖片` : ""].filter(Boolean);
+  return `${a.name}（${bits.join("，")}）`;
+}

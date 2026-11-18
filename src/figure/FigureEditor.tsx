@@ -8,7 +8,9 @@
  * - 視窗內 undo / redo；按「完成並存檔」才算一個 diff 點
  */
 import { useEffect, useRef, useState } from "react";
-import { ActiveSelection, Canvas, Ellipse, FabricImage, FabricObject, Group, IText, Line, PencilBrush, Rect, Triangle, type TPointerEventInfo } from "fabric";
+import { ActiveSelection, Canvas, Ellipse, FabricImage, FabricObject, Group, IText, Line, PencilBrush, Point, Rect, Triangle, util, type TPointerEventInfo } from "fabric";
+import ImageDialog from "../components/ImageDialog";
+import { contentBox } from "./trim";
 import { addSlantControl, POINT_LIMITS, prepareObject, setPoints, toPolyPlane, WbPoly } from "./shapes";
 import { initialCurve, insertAt, insertOnLongest, isoTriangle, nearestSegment, nearestVertex, regularPolygon, removeLeastImportant, type CurveMode } from "./curves";
 import SelectionBar, { type SelectionInfo } from "./SelectionBar";
@@ -16,7 +18,7 @@ import SciencePanel from "./SciencePanel";
 import { renderFigure, type FigureSpec } from "./dsl";
 import { texToSvg } from "./tex";
 import { readFigureMeta, stripFigureMeta, wrapFigure, type FigureMeta } from "./svgFile";
-import { compressImage, readFileAsDataUrl, svgToPngDataUrl } from "./browser";
+import { compressImage, readFileAsDataUrl, svgToPngDataUrl, type CropRect } from "./browser";
 
 FabricObject.customProperties = ["wbData"];
 
@@ -55,10 +57,30 @@ const H = 560;
 const COLORS = ["#1f2937", "#dc2626", "#2563eb", "#059669", "#d97706", "#7c3aed", "#ffffff"];
 
 /** 選取中的物件 → 選取工具列要顯示的按鈕 */
+/** 可以在圖案視窗裡裁切的圖片：插入的圖片、AI 產圖與美化的結果（公式、坐標軸、科學繪圖不行） */
+function croppable(o: FabricObject | null | undefined): o is FabricImage {
+  if (!(o instanceof FabricImage)) return false;
+  const kind = (o as FabricImage & { wbData?: WbData }).wbData?.kind;
+  return kind === undefined || kind === "ai";
+}
+
+/** 存檔時內容外面留的空白（畫布單位） */
+const TRIM_MARGIN = 16;
+
+/** 畫布上內容的範圍（加上留白）；空白的畫布回傳 null */
+function trimmedBox(canvas: Canvas) {
+  const el = canvas.toCanvasElement(1);
+  const ctx = el.getContext("2d");
+  if (!ctx || !el.width || !el.height) return null;
+  const { data } = ctx.getImageData(0, 0, el.width, el.height);
+  return contentBox(data, el.width, el.height, { scale: el.width / W, margin: TRIM_MARGIN });
+}
+
 function selectionInfo(canvas: Canvas): SelectionInfo | null {
   const objs = canvas.getActiveObjects();
   if (!objs.length) return null;
   const o = objs.length === 1 ? objs[0] : null;
+  if (croppable(o)) return { count: 1, image: true };
   if (o instanceof WbPoly)
     return { count: 1, poly: { kind: o.shapeKind, closed: o.closed, curve: o.curve, arrowStart: o.arrowStart, arrowEnd: o.arrowEnd, boxMode: o.boxMode, points: o.points.length } };
   return { count: objs.length };
@@ -90,6 +112,10 @@ export default function FigureEditor(props: FigureEditorProps) {
   const [color, setColor] = useState("#1f2937");
   const [width, setWidth] = useState(3);
   const [caption, setCaption] = useState(props.initialCaption ?? "");
+  /** 存檔時保留整張畫布（預設裁掉空白邊） */
+  const [keepFull, setKeepFull] = useState(() => !!(props.initialSvg && readFigureMeta(props.initialSvg)?.fullCanvas));
+  /** 正在裁切的圖片 */
+  const [cropping, setCropping] = useState<{ img: FabricImage; src: string; size: { width: number; height: number }; initial?: CropRect } | null>(null);
   const [sides, setSides] = useState(5);
   const sidesRef = useRef(5);
   sidesRef.current = sides;
@@ -549,17 +575,50 @@ export default function FigureEditor(props: FigureEditorProps) {
       setError("畫布是空的，沒有東西可以存。");
       return;
     }
-    const svg = canvas.toSVG({ suppressPreamble: true, width: String(W), height: String(H), viewBox: { x: 0, y: 0, width: W, height: H } } as never);
+    // 預設裁掉空白邊：只存內容的範圍（加一點留白）；畫布本身照舊，按兩下重新編輯時內容不變
+    const box = (keepFull ? null : trimmedBox(canvas)) ?? { x: 0, y: 0, width: W, height: H };
+    const svg = canvas.toSVG({ suppressPreamble: true, width: String(box.width), height: String(box.height), viewBox: box } as never);
     const meta: FigureMeta = {
       format: "wb-figure",
       version: 1,
       origin: "editor",
       caption: caption.trim() || "圖",
+      ...(keepFull ? { fullCanvas: true } : {}),
       fabric: canvas.toObject(["wbData"]),
       createdBy: "student",
       createdAt: new Date().toISOString(),
     };
     props.onSave(wrapFigure(svg, meta), meta.caption!);
+  };
+
+  // ---- 裁切圖片（原圖保留在圖片物件裡，之後可以再調整）----
+  const startCrop = () => {
+    const o = canvasRef.current?.getActiveObject();
+    if (!croppable(o)) return;
+    const size = o.getOriginalSize();
+    const cropped = (o.cropX ?? 0) > 0 || (o.cropY ?? 0) > 0 || o.width < size.width || o.height < size.height;
+    setCropping({ img: o, src: o.getSrc(), size, initial: cropped ? { x: o.cropX ?? 0, y: o.cropY ?? 0, width: o.width, height: o.height } : undefined });
+  };
+
+  const applyCrop = (c: CropRect | undefined) => {
+    const canvas = canvasRef.current;
+    const t = cropping;
+    setCropping(null);
+    if (!canvas || !t) return;
+    const img = t.img;
+    const r = c ?? { x: 0, y: 0, width: t.size.width, height: t.size.height };
+    // 保留下來的那一塊留在畫布上原來的位置：算出新範圍的中心目前在畫布上的哪裡
+    const x0 = img.cropX ?? 0;
+    const y0 = img.cropY ?? 0;
+    const local = new Point(r.x + r.width / 2 - (x0 + img.width / 2), r.y + r.height / 2 - (y0 + img.height / 2));
+    const at = util.transformPoint(local, img.calcTransformMatrix());
+    img.set({ cropX: r.x, cropY: r.y, width: r.width, height: r.height });
+    img.setPositionByOrigin(at, "center", "center");
+    img.setCoords();
+    canvas.setActiveObject(img);
+    canvas.requestRenderAll();
+    canvas.fire("object:modified", { target: img }); // 一個復原步驟
+    setSel(selectionInfo(canvas));
   };
 
   // ---- 面板：公式、坐標軸、函數、AI ----
@@ -744,6 +803,7 @@ export default function FigureEditor(props: FigureEditorProps) {
         onDuplicate={() => void duplicateShapes()}
         onFront={() => reorder("front")}
         onBack={() => reorder("back")}
+        onCrop={startCrop}
         poly={polyActions}
       />
       <div className="fe-canvas-host" ref={hostRef}>
@@ -788,10 +848,28 @@ export default function FigureEditor(props: FigureEditorProps) {
         />
       )}
 
+      {cropping && (
+        <ImageDialog
+          title="⬚ 裁切圖片"
+          src={cropping.src}
+          size={cropping.size}
+          initialCrop={cropping.initial}
+          caption=""
+          hideCaption
+          confirmLabel="套用"
+          note="原圖會保留，之後可以再選這張圖重新調整範圍。"
+          onConfirm={({ crop }) => applyCrop(crop)}
+          onClose={() => setCropping(null)}
+        />
+      )}
+
       <div className="fe-footer">
         <label className="fe-caption">
           圖說
           <input value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="例如：圖 1 正六邊形與輔助線" />
+        </label>
+        <label className="inline-check small" title="不勾：存檔時自動裁掉內容外面的空白邊。勾選：照整張畫布存（例如要固定大小對齊）">
+          <input type="checkbox" checked={keepFull} onChange={(e) => setKeepFull(e.target.checked)} /> 保留整張畫布
         </label>
         <div className="spacer" />
         <button type="button" className="btn" onClick={props.onCancel}>

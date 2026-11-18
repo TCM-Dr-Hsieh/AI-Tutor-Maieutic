@@ -1,3 +1,5 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -29,11 +31,40 @@ function devKeyEndpoint(key: string): Plugin {
   };
 }
 
+/**
+ * pdf.js 讀中文 PDF 需要的字型對照檔（cmaps）、標準字型與 wasm（SPEC §12.6）：
+ * 開發時直接從 node_modules 提供，打包時一起放進 dist/pdfjs/。
+ */
+function pdfjsAssets(): Plugin {
+  const dirs = ["cmaps", "standard_fonts", "wasm"];
+  const root = resolve(process.cwd(), "node_modules/pdfjs-dist");
+  return {
+    name: "pdfjs-assets",
+    configureServer(server) {
+      server.middlewares.use("/pdfjs", (req, res, next) => {
+        const rel = decodeURIComponent((req.url ?? "").split("?")[0]).replace(/^\/+/, "");
+        const [dir, ...rest] = rel.split("/");
+        const file = resolve(root, dir, ...rest);
+        if (!dirs.includes(dir) || !file.startsWith(resolve(root, dir)) || !existsSync(file)) return next();
+        res.setHeader("Content-Type", file.endsWith(".wasm") ? "application/wasm" : "application/octet-stream");
+        res.end(readFileSync(file));
+      });
+    },
+    generateBundle() {
+      for (const dir of dirs) {
+        for (const name of readdirSync(resolve(root, dir))) {
+          this.emitFile({ type: "asset", fileName: `pdfjs/${dir}/${name}`, source: readFileSync(resolve(root, dir, name)) });
+        }
+      }
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const devKey = env.DEV_OPENROUTER_KEY || "";
   return {
-    plugins: [react(), devKeyEndpoint(devKey)],
+    plugins: [react(), devKeyEndpoint(devKey), pdfjsAssets()],
     server: { port: 5183 },
     test: {
       environment: "node",

@@ -117,7 +117,7 @@ ${p.question}
 ${p.answer || "（這題沒有提供參考答案。請自己謹慎解題，所有數值都先用 calculate 驗算。）"}`;
 }
 
-export function turnMessageText(opts: { mode: AgentMode; userText: string; numberedBoard: string; timeline: string; redPen?: string; coverage?: string; quiz?: string }): string {
+export function turnMessageText(opts: { mode: AgentMode; userText: string; numberedBoard: string; timeline: string; redPen?: string; coverage?: string; quiz?: string; attachments?: string }): string {
   return `【模式】${MODE_LABEL[opts.mode]}
 
 【學生的訊息】
@@ -132,5 +132,5 @@ ${opts.timeline}${opts.redPen ? `
 【白板上的紅筆標記（學生看得到；已修改、已略過的不列）】
 ${opts.redPen}` : ""}${
     opts.coverage ? `\n\n【涵蓋度檢查結果（剛剛由涵蓋度檢查員檢查；學生在白板上方看得到）】\n${opts.coverage}` : ""
-  }${opts.quiz ? `\n\n【這一刷最近一次口試（口試官的判定與摘要）】\n${opts.quiz}` : ""}`;
+  }${opts.quiz ? `\n\n【這一刷最近一次口試（口試官的判定與摘要）】\n${opts.quiz}` : ""}${opts.attachments ? `\n\n${opts.attachments}` : ""}`;
 }

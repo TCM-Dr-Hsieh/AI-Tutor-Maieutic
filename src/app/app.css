@@ -1,7 +1,8 @@
 /* AI-Tutor-Maieutic 的版面（沿用 styles.css 的色彩變數與元件樣式） */
 
 .app.app-shell {
-  grid-template-columns: 272px minmax(0, 1fr);
+  grid-template-columns: var(--side-w, 272px) minmax(0, 1fr);
+  position: relative;
 }
 
 .main-pane {
@@ -558,7 +559,10 @@
 
 @media (max-width: 1100px) {
   .app.app-shell {
-    grid-template-columns: 236px minmax(0, 1fr);
+    grid-template-columns: var(--side-w, 236px) minmax(0, 1fr);
+  }
+  .pane-divider.pd-side {
+    left: calc(var(--side-w, 236px) - 4px);
   }
 }
 /* 窄螢幕（平板直向、縮小的視窗）：左欄變成抽屜（沿用 styles.css 的 .sidebar 抽屜樣式） */
@@ -669,7 +673,8 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 380px;
+  grid-template-columns: minmax(0, 1fr) var(--chat-w, 380px);
+  position: relative;
 }
 .session-main {
   min-width: 0;
@@ -1034,7 +1039,10 @@
 
 @media (max-width: 1240px) {
   .session {
-    grid-template-columns: minmax(0, 1fr) 320px;
+    grid-template-columns: minmax(0, 1fr) var(--chat-w, 320px);
+  }
+  .pane-divider.pd-chat {
+    right: calc(var(--chat-w, 320px) - 4px);
   }
 }
 /* 窄螢幕：AI 家教變成右側抽屜（沿用 styles.css 的 .chat 抽屜樣式） */
@@ -1645,4 +1653,294 @@
 .pick-list .btn {
   width: 100%;
   text-align: left;
+}
+
+/* ---- 可拖曳的分界線與左欄收合（SPEC §7.3）---- */
+.pane-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 30;
+  touch-action: none;
+}
+.pane-divider::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.15s;
+}
+.pane-divider:hover::after,
+body.resizing .pane-divider::after {
+  background: var(--accent);
+}
+.pane-divider.pd-side {
+  left: calc(var(--side-w, 272px) - 4px);
+}
+.pane-divider.pd-chat {
+  right: calc(var(--chat-w, 380px) - 4px);
+}
+body.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+body.resizing iframe,
+body.resizing canvas {
+  pointer-events: none;
+}
+.side-collapse {
+  color: #cbd5e1;
+}
+.side-expand {
+  display: none;
+}
+@media (min-width: 901px) {
+  .app.app-shell.side-collapsed {
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+  .app.app-shell.side-collapsed > .sidebar,
+  .app.app-shell.side-collapsed > .pane-divider.pd-side {
+    display: none;
+  }
+  .side-expand {
+    display: block;
+    position: absolute;
+    left: 0;
+    top: 10px;
+    z-index: 25;
+    border: 1px solid var(--line);
+    border-left: none;
+    background: var(--panel);
+    color: var(--muted);
+    border-radius: 0 8px 8px 0;
+    padding: 6px 7px;
+    font-size: 15px;
+    box-shadow: var(--shadow);
+  }
+  .side-expand:hover {
+    color: var(--accent);
+  }
+}
+@media (max-width: 900px) {
+  .pane-divider,
+  .side-collapse {
+    display: none;
+  }
+}
+
+/* ---- 對話框的附件、手寫、語音（SPEC §12.6）---- */
+.composer-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.composer-tools .icon-btn {
+  width: 30px;
+  height: 30px;
+  font-size: 15px;
+}
+.composer-tools .icon-btn:disabled {
+  opacity: 0.4;
+}
+.icon-btn.rec {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.chat.dropping {
+  outline: 2px dashed var(--accent);
+  outline-offset: -6px;
+}
+.pending-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px 0;
+}
+.pending-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 200px;
+  padding: 3px 4px 3px 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+.pending-file img {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 5px;
+}
+.pending-icon {
+  font-size: 18px;
+}
+.pending-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 6px 12px 0;
+  white-space: pre-line;
+}
+.composer-notice span {
+  flex: 1;
+}
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  white-space: normal;
+}
+.msg-thumb {
+  position: relative;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.25);
+  cursor: zoom-in;
+}
+.msg-thumb img {
+  display: block;
+  max-width: 160px;
+  max-height: 120px;
+  object-fit: contain;
+  background: #fff;
+}
+.msg-thumb-empty {
+  display: grid;
+  place-items: center;
+  width: 80px;
+  height: 60px;
+}
+.msg-thumb-tag {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.85);
+  border-radius: 4px;
+  padding: 0 3px;
+}
+.msg-doc {
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.16);
+  color: inherit;
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.msg-doc .warn {
+  color: #fde68a;
+}
+.attach-full {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: 0 auto;
+  background: #fff;
+}
+.attach-text {
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: 13px/1.6 var(--sans);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.speech-group {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px 8px;
+  margin: 6px 0;
+}
+.speech-group legend {
+  font-size: 13px;
+  padding: 0 4px;
+}
+
+/* ---- ✏️ 手寫視窗 ---- */
+.sketch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sketch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.sketch-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.sketch-stage {
+  position: relative;
+  width: 100%;
+  max-width: 1000px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #fff;
+  touch-action: none;
+}
+.sketch-stage.grid {
+  background-image: linear-gradient(#e5e7eb 1px, transparent 1px), linear-gradient(90deg, #e5e7eb 1px, transparent 1px);
+  background-size: 4% 5.88%;
+}
+.sketch-raster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+.sketch-raster.erasing {
+  cursor: cell;
+}
+.sketch-vector {
+  position: absolute;
+  inset: 0;
+}
+.sketch-vector .canvas-container {
+  width: 100% !important;
+  height: 100% !important;
+}
+.sketch-vector canvas {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+/* 匯出 PDF（完整版）：對話裡的附件 */
+.pr-attach {
+  margin: 6px 0 0;
+}
+.pr-attach img {
+  max-width: 60%;
+  max-height: 220px;
+  border: 1px solid #e5e7eb;
+}
+.pr-attach figcaption,
+.pr-attach-doc {
+  font-size: 11px;
+  color: #6b7280;
 }

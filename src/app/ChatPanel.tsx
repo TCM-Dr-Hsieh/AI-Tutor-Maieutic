@@ -3,6 +3,12 @@
  */
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../i18n";
+import { checkFile } from "../attach/store";
+import { MAX_ATTACHMENTS } from "../attach/types";
+import SketchPad from "../components/SketchPad";
+import { useVoice, type VoiceAccess } from "../components/useVoice";
+import { uid } from "../session/attempts";
+import { MessageAttachments, PendingList, type AttachmentAccessUi, type PendingFile } from "./ChatAttachments";
 import { renderMarkdown } from "../lib/markdown";
 import type { AgentTraceItem, ChatMessage, RedPenSummary } from "../session/types";
 import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, summaryText } from "../session/annotations";
@@ -34,7 +40,8 @@ export interface ChatPanelProps {
   /** 使用者訊息前面的小圖示（依模式） */
   modeIcon: Record<string, string>;
   onAction(id: string): void;
-  onSend(text: string): void;
+  /** 送出：文字與附件（SPEC §12.6） */
+  onSend(text: string, files: PendingFile[]): void;
   onStop(): void;
   onClose?(): void;
   /** 紅筆卡片：跳到白板上的那個標記 */
@@ -47,7 +54,14 @@ export interface ChatPanelProps {
   placeholder?: string;
   /** 點了回覆裡的 #go/ 連結（學習總導師：跳到某一講、某一題） */
   onLink?(href: string): void;
+  /** 附件與手寫：停用時給原因（例如口試中）；沒給 attachments 就不提供 */
+  attachments?: { disabled?: string; access: AttachmentAccessUi };
+  /** 語音輸入（設定：瀏覽器內建或 AI 語音辨識） */
+  voice?: VoiceAccess;
 }
+
+/** 📎 可以選的檔案 */
+const ACCEPT = "image/*,.pdf,.docx,.xlsx,.xls,.xlsm,.ods,.csv,.txt,.md,.markdown";
 
 /** 學習總導師寫入學習者畫像：顯示寫了什麼 */
 function ProfileChip({ updates }: { updates: NonNullable<ChatMessage["profile"]> }) {
@@ -140,21 +154,76 @@ function Trace({ items, open }: { items: AgentTraceItem[]; open?: boolean }) {
 
 export default function ChatPanel(p: ChatPanelProps) {
   const [text, setText] = useState("");
+  const [files, setFiles] = useState<PendingFile[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [sketching, setSketching] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [p.messages.length, p.liveTrace.length, p.busy]);
 
+  const attachOff = !p.attachments || !!p.attachments.disabled;
+  const voice = useVoice(p.voice, (said) => setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, "")}${/[，。！？,.!?]$/.test(cur.trim()) ? "" : "，"}${said}` : said)));
+
+  /** 放進等待送出的附件（檢查格式、大小、數量） */
+  const addFiles = (list: Array<{ name: string; type: string; blob: Blob; sketch?: boolean }>) => {
+    if (attachOff) {
+      setNotice(p.attachments?.disabled ?? "這裡不能附上檔案。");
+      return;
+    }
+    const problems: string[] = [];
+    const ok: PendingFile[] = [];
+    for (const f of list) {
+      const why = checkFile(f.name, f.type, f.blob.size);
+      if (why) problems.push(why);
+      else ok.push({ id: uid(), name: f.name, type: f.type, blob: f.blob, sketch: f.sketch, preview: f.type.startsWith("image/") ? URL.createObjectURL(f.blob) : undefined });
+    }
+    setFiles((cur) => {
+      const room = MAX_ATTACHMENTS - cur.length;
+      if (ok.length > room) problems.push(`一則訊息最多 ${MAX_ATTACHMENTS} 個附件。`);
+      return [...cur, ...ok.slice(0, Math.max(0, room))];
+    });
+    setNotice(problems.length ? problems.join("\n") : null);
+  };
+  const removeFile = (id: string) =>
+    setFiles((cur) => {
+      const f = cur.find((x) => x.id === id);
+      if (f?.preview) URL.revokeObjectURL(f.preview);
+      return cur.filter((x) => x.id !== id);
+    });
+
   const send = () => {
     const v = text.trim();
-    if (!v || p.busy) return;
-    p.onSend(v);
+    if ((!v && !files.length) || p.busy) return;
+    if (voice.state !== "idle") voice.cancel();
+    p.onSend(v, files);
     setText("");
+    setFiles([]);
+    setNotice(null);
   };
 
   return (
-    <aside className="chat" aria-label={p.title}>
+    <aside
+      className={`chat ${dragging ? "dropping" : ""}`}
+      aria-label={p.title}
+      onDragOver={(e) => {
+        if (attachOff || !e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        setDragging(false);
+        addFiles([...e.dataTransfer.files].map((f) => ({ name: f.name, type: f.type, blob: f })));
+      }}
+    >
       <div className="chat-head">
         <div>
           <div className="chat-title">
@@ -198,6 +267,7 @@ export default function ChatPanel(p: ChatPanelProps) {
                 {m.mode && p.modeIcon[m.mode] && <span className="mode-tag">{p.modeIcon[m.mode]}</span>}
                 {m.quiz && <span className="mode-tag">🙋</span>}
                 {m.text}
+                {!!m.attachments?.length && <MessageAttachments items={m.attachments} access={p.attachments?.access} />}
               </div>
             ) : m.quiz ? (
               // 口試官的題目、回饋與摘要
@@ -242,12 +312,69 @@ export default function ChatPanel(p: ChatPanelProps) {
           </button>
         ))}
       </div>
+      <PendingList files={files} onRemove={removeFile} />
+      {(notice || voice.error) && (
+        <div className="composer-notice warn small" role="alert">
+          <span>{notice ?? voice.error}</span>
+          <button
+            type="button"
+            className="icon-btn small"
+            aria-label={t("common.close")}
+            onClick={() => {
+              setNotice(null);
+              voice.clearError();
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
       <div className="composer">
+        <div className="composer-tools">
+          {p.attachments && (
+            <>
+              <button type="button" className="icon-btn" disabled={attachOff || p.busy} title={p.attachments.disabled ?? "附上圖片或文件（PDF、Word、Excel、txt、md）；也可以直接貼上或拖曳進來"} onClick={() => fileRef.current?.click()}>
+                📎
+              </button>
+              <button type="button" className="icon-btn" disabled={attachOff || p.busy} title={p.attachments.disabled ?? "手寫草稿：畫好後放進訊息，請 AI 在白板上完善它"} onClick={() => setSketching(true)}>
+                ✏️
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                accept={ACCEPT}
+                hidden
+                onChange={(e) => {
+                  addFiles([...(e.target.files ?? [])].map((f) => ({ name: f.name, type: f.type, blob: f })));
+                  e.target.value = "";
+                }}
+              />
+            </>
+          )}
+          {p.voice && (
+            <button
+              type="button"
+              className={`icon-btn ${voice.state !== "idle" ? "rec" : ""}`}
+              disabled={voice.state === "transcribing"}
+              title={voice.state === "listening" ? (voice.mode === "asr" ? "錄音中，再按一下結束並辨識" : "聆聽中，再按一下停止") : voice.state === "transcribing" ? "辨識中…" : voice.mode === "asr" ? "語音輸入（AI 語音辨識）" : "語音輸入（瀏覽器內建）"}
+              onClick={voice.toggle}
+            >
+              {voice.state === "listening" ? (voice.mode === "asr" ? "⏹" : "⏺") : voice.state === "transcribing" ? "⏳" : "🎤"}
+            </button>
+          )}
+        </div>
         <textarea
           value={text}
           rows={2}
-          placeholder={p.placeholder ?? t("chat.placeholder")}
+          placeholder={voice.state === "listening" ? (voice.mode === "asr" ? "錄音中…說完再按一下 ⏹" : "請說話…") : voice.state === "transcribing" ? "辨識中…" : (p.placeholder ?? t("chat.placeholder"))}
           onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => {
+            const pasted = [...e.clipboardData.files];
+            if (!pasted.length || !p.attachments) return;
+            e.preventDefault();
+            addFiles(pasted.map((f, i) => ({ name: f.name && f.name !== "image.png" ? f.name : `貼上的圖片-${i + 1}.png`, type: f.type, blob: f })));
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -260,11 +387,20 @@ export default function ChatPanel(p: ChatPanelProps) {
             {t("chat.stop")}
           </button>
         ) : (
-          <button type="button" className="btn primary" onClick={send} disabled={!text.trim()}>
+          <button type="button" className="btn primary" onClick={send} disabled={!text.trim() && !files.length}>
             {t("chat.send")}
           </button>
         )}
       </div>
+      {sketching && (
+        <SketchPad
+          onCancel={() => setSketching(false)}
+          onDone={(png) => {
+            setSketching(false);
+            addFiles([{ name: `手寫草稿-${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.png`, type: "image/png", blob: png, sketch: true }]);
+          }}
+        />
+      )}
     </aside>
   );
 }

@@ -66,6 +66,7 @@ xychart-beta
 - list_projects、get_progress、get_scores、read_attempt、read_lecture、read_guide：唯讀，結果只在這一輪有效；需要時再查一次。
 - edit_whiteboard、draw_figure、view_figure、calculate：白板與計算。
 - update_profile：學習者畫像。
+- read_attachment、view_attachment、insert_chat_image：學生在對話裡附上的文件、圖片與手寫草稿（例如課表、考試範圍、成績單）。長文件只給目錄，用 read_attachment 讀需要的部分；PDF 某一頁讀起來怪怪的時用 view_attachment 看那一頁的圖片。
 - 每一輪都必須以 reply 結束。`;
 }
 

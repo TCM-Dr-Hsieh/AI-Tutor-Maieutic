@@ -126,6 +126,8 @@ export default function AppSidebar(props: {
   onHome(): void;
   /** 窄螢幕的抽屜模式：關閉抽屜 */
   onClose?(): void;
+  /** 收起左欄（寬螢幕） */
+  onCollapse?(): void;
   mentor: SidebarMentor;
 }) {
   return (
@@ -138,6 +140,11 @@ export default function AppSidebar(props: {
             <span className="brand-sub">{t("app.tagline")}</span>
           </span>
         </button>
+        {props.onCollapse && (
+          <button type="button" className="icon-btn side-collapse" onClick={props.onCollapse} title="收起左欄（把空間留給白板）" aria-label="收起左欄">
+            «
+          </button>
+        )}
         {props.onClose && (
           <button type="button" className="icon-btn drawer-close" onClick={props.onClose} aria-label={t("common.close")}>
             ✕

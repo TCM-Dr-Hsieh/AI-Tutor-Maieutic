@@ -12,6 +12,10 @@ export const zhTW = {
   "side.showAll": "顯示全部（{n}）",
   "side.showLess": "只顯示最近 5 個",
 
+  "attach.saving": "讀取附件中…",
+  "attach.only": "（附上檔案）",
+  "attach.quizOff": "口試中不能附上檔案或手寫（可以用 🎤 說的回答）",
+
   "mentor.name": "學習總導師",
   "mentor.purpose": "學習總導師",
   "mentor.chatSub": "看得到你所有專案的學習紀錄，幫你分析、擬計畫",

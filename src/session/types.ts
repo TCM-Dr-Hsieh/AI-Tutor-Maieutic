@@ -1,4 +1,5 @@
 /** Session（教學筆記、經典題目）與每一刷（attempt）的型別。 */
+import type { Attachment } from "../attach/types";
 import type { Checkpoint } from "../lib/history";
 import type { AssessmentRecord } from "./analytics";
 import type { Annotations, MarkSeverity, MarkType } from "./annotations";
@@ -49,6 +50,8 @@ export interface ChatMessage {
   review?: { checked: number; passed: number; rejected: number; errors: number };
   /** 口試的訊息：學生的回答（answer）、口試官的題目／回饋／摘要（examiner） */
   quiz?: { id: string; n: number; kind: "answer" | "examiner"; result?: QuizResult; done?: boolean };
+  /** 學生這一則訊息附上的圖片、文件、手寫圖（SPEC §12.6） */
+  attachments?: Attachment[];
   /** 學習總導師這一輪寫入的學習者畫像（append：追加的內容；summarize：整理後的全文） */
   profile?: Array<{ mode: "append" | "summarize"; text: string; before: number; after: number }>;
 }

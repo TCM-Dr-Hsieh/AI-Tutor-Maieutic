@@ -17,6 +17,7 @@ import TableDialog from "./TableDialog";
 import SmilesDialog from "./SmilesDialog";
 import Modal from "./Modal";
 import ImageFlows, { figureActionsFor, type ImageFlowsHandle, type LectureImageSource } from "./ImageFlows";
+import { useVoice, type VoiceAccess } from "./useVoice";
 import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, locateActive, type RedPenMark } from "../session/annotations";
 
 /** 化學編輯視窗（含 RDKit、Ketcher）很大，用到時才載入 */
@@ -66,18 +67,10 @@ export interface WhiteboardProps {
   lectureImages?: LectureImageSource;
   onChange(c: BoardChange): void;
   onReady(b: BoardController | null): void;
+  /** 語音輸入用哪一層（設定）；沒給時用瀏覽器內建 */
+  voice?: VoiceAccess;
 }
 
-interface SpeechRec {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  start(): void;
-  stop(): void;
-  onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-  onend: (() => void) | null;
-  onerror: ((e: { error: string }) => void) | null;
-}
 
 export default function Whiteboard(p: WhiteboardProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -86,11 +79,9 @@ export default function Whiteboard(p: WhiteboardProps) {
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [readMode, setReadMode] = useState(false);
   const [readHtml, setReadHtml] = useState("");
-  const [listening, setListening] = useState(false);
   const [voiceHelp, setVoiceHelp] = useState(false);
   const [redPenVisible, setRedPenVisible] = useState(loadRedPenVisible);
   const [redPenOpen, setRedPenOpen] = useState(false);
-  const recRef = useRef<SpeechRec | null>(null);
   const imagesRef = useRef<ImageFlowsHandle | null>(null);
   const propsRef = useRef(p);
   propsRef.current = p;
@@ -142,7 +133,7 @@ export default function Whiteboard(p: WhiteboardProps) {
       host.removeEventListener("paste", onPaste, true);
       host.removeEventListener("dragover", onDragOver);
       host.removeEventListener("drop", onDrop, true);
-      stopVoice();
+      voice.cancel();
       // 只看不改就不補 diff 點（補了會變成一次儲存、推進版本號，讓別的分頁誤判衝突）
       if (board.editedSinceLoad) board.flushTyping();
       board.destroy();
@@ -154,7 +145,7 @@ export default function Whiteboard(p: WhiteboardProps) {
 
   // AI 使用白板時停止語音輸入（避免語音文字插進 AI 正在改的白板）
   useEffect(() => {
-    if (p.locked) stopVoice();
+    if (p.locked) voice.cancel();
   }, [p.locked]);
 
   useEffect(() => {
@@ -234,58 +225,15 @@ export default function Whiteboard(p: WhiteboardProps) {
     put(figureMarkdown(path, caption), true, "figure", `圖案：${caption}`, range);
   };
 
-  // ---- 語音輸入 ----
-  function stopVoice() {
-    const rec = recRef.current;
-    if (!rec) return;
-    // 先拆掉回呼：辨識結果晚到時不要再寫進（可能已卸載的）白板
-    rec.onresult = null;
-    rec.onerror = null;
-    rec.onend = null;
-    try {
-      rec.stop();
-    } catch {
-      /* 已停止 */
-    }
-    recRef.current = null;
-    setListening(false);
-  }
-
-  const toggleVoice = () => {
-    if (listening) {
-      stopVoice();
-      return;
-    }
-    const Ctor = (window as unknown as { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec }).SpeechRecognition ??
-      (window as unknown as { webkitSpeechRecognition?: new () => SpeechRec }).webkitSpeechRecognition;
-    if (!Ctor) {
-      setVoiceHelp(true);
-      return;
-    }
-    const rec = new Ctor();
-    rec.lang = "zh-TW";
-    rec.continuous = true;
-    rec.interimResults = false;
-    rec.onresult = (e) => {
-      const b = boardRef.current;
-      if (!b || propsRef.current.locked) return;
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const r = e.results[i];
-        if (r.isFinal && r[0].transcript.trim()) b.insertInline(r[0].transcript.trim(), "voice", "語音輸入");
-      }
-    };
-    rec.onend = () => {
-      recRef.current = null;
-      setListening(false);
-    };
-    rec.onerror = (e) => {
-      setListening(false);
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") setVoiceHelp(true);
-    };
-    recRef.current = rec;
-    rec.start();
-    setListening(true);
-  };
+  // ---- 語音輸入（SPEC §12.6：瀏覽器內建，或 AI 語音辨識）----
+  const voice = useVoice(p.voice, (text) => {
+    const b = boardRef.current;
+    if (!b || propsRef.current.locked) return;
+    b.insertInline(text, "voice", "語音輸入");
+  });
+  useEffect(() => {
+    if (voice.error) setVoiceHelp(true);
+  }, [voice.error]);
 
   const wrapSel = (before: string, after = before) => {
     const v = board().view;
@@ -348,7 +296,12 @@ export default function Whiteboard(p: WhiteboardProps) {
           {tb("▦ 表格", "表格", () => setDialog({ type: "table" }))}
         </div>
         <div className="tb-group">
-          {tb(listening ? "⏺ 聆聽中…" : "🎤 語音", "語音輸入（中文）", toggleVoice, listening ? "rec" : "")}
+          {tb(
+            voice.state === "listening" ? (voice.mode === "asr" ? "⏹ 錄音中…（再按一下結束）" : "⏺ 聆聽中…") : voice.state === "transcribing" ? "⏳ 辨識中…" : "🎤 語音",
+            voice.mode === "asr" ? "語音輸入：錄音後送 AI 語音辨識（再按一下結束錄音）" : "語音輸入（中文，瀏覽器內建）",
+            voice.toggle,
+            voice.state !== "idle" ? "rec" : "",
+          )}
           <button type="button" className={`tb ${readMode ? "on" : ""}`} onClick={() => setReadMode((v) => !v)} title="閱讀模式：整份渲染後的筆記">
             {readMode ? "✏️ 回到編輯" : "👁 閱讀模式"}
           </button>
@@ -448,8 +401,15 @@ export default function Whiteboard(p: WhiteboardProps) {
         lecture={p.lectureImages}
       />
       {voiceHelp && (
-        <Modal title="🎤 語音輸入" onClose={() => setVoiceHelp(false)}>
-          <p>這個瀏覽器（或 App 內嵌的網頁元件）不支援網頁語音辨識，或麥克風權限被拒絕。可以改用系統內建的聽寫：</p>
+        <Modal
+          title="🎤 語音輸入"
+          onClose={() => {
+            setVoiceHelp(false);
+            voice.clearError();
+          }}
+        >
+          <p>{voice.error ?? "這個瀏覽器（或 App 內嵌的網頁元件）不支援網頁語音辨識，或麥克風權限被拒絕。"}</p>
+          <p>也可以改用系統內建的聽寫：</p>
           <ul>
             <li>iPad：點白板後，按螢幕鍵盤上的 🎤 麥克風。</li>
             <li>Windows：點白板後按 Win + H。</li>
