@@ -18,13 +18,14 @@ import { svgToPngDataUrl } from "../figure/browser";
 import { stripFigureMeta } from "../figure/svgFile";
 import { t } from "../i18n";
 import { readLimit, roleModel } from "../lib/settings";
-import { uid } from "../session/attempts";
+import { peekUnsaved, SaveConflictError, uid } from "../session/attempts";
 import type { AgentTraceItem, Attempt, ChatMessage } from "../session/types";
 import type { FileStore } from "../storage/fs";
 import { ConsentDeclinedError, type AiAccess } from "../app/ai";
 import ChatPanel, { type QuickAction } from "../app/ChatPanel";
 import PaneDivider from "../app/PaneDivider";
 import type { SessionHandle } from "../app/SessionView";
+import { stoppedMessage, STOPPED_HISTORY_REPLY } from "../session/stopped";
 import { loadAllProjects, projectsOverview } from "./data";
 import { guideToc } from "./guide";
 import { GUIDE } from "./guideText";
@@ -32,7 +33,7 @@ import { MENTOR_PROMPTS, MENTOR_STEPS, mentorContext, mentorSystemPrompt, type M
 import { conversationDir, loadConversation, readProfile, saveConversation, type ConversationMeta } from "./store";
 import { attachmentUi, renderPdfPageForAi, savePending, voiceAccess } from "../attach/browser";
 import { attachmentAccess, turnAttachments, withAttachmentNames } from "../attach/agent";
-import { allAttachments } from "../attach/store";
+import { allAttachments, removeAttachments, retryPendingRemovals } from "../attach/store";
 import type { PendingFile } from "../app/ChatAttachments";
 import { mentorTools, type ProfileUpdate } from "./tools";
 
@@ -63,7 +64,7 @@ function historyOf(chat: ChatMessage[]): HistoryTurn[] {
     const next = chat[i + 1];
     if (m.role !== "user") continue;
     if (next?.role === "assistant" && !next.error) {
-      out.push({ user: withAttachmentNames(m), mode: "chat", reply: next.text, actions: next.actions ?? [] });
+      out.push({ user: withAttachmentNames(m), mode: "chat", reply: next.stopped ? STOPPED_HISTORY_REPLY : next.text, actions: next.actions ?? [] });
       i++;
     }
   }
@@ -85,10 +86,13 @@ export default function MentorView(props: MentorViewProps) {
   const attRef = useRef<Attempt | null>(null);
   const revRef = useRef(0);
   const written = useRef(new Set<string>());
-  const chain = useRef<Promise<void>>(Promise.resolve());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirty = useRef(false);
   const discarded = useRef(false);
+  /** 這個畫面已經離開：不再排程存檔重試 */
+  const closed = useRef(false);
+  /** 最近一次的存檔（還在寫或已經寫完；失敗時是失敗的 promise） */
+  const lastJob = useRef<Promise<void> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
   const autoRan = useRef(false);
@@ -104,13 +108,24 @@ export default function MentorView(props: MentorViewProps) {
   // ---- 載入 ----
   useEffect(() => {
     let alive = true;
+    // 按了 ⏹ 之後沒刪成功的附件，這次再刪（只刪待刪清單上的）
+    void retryPendingRemovals(store, dir).catch(() => undefined);
     loadConversation(store, conversation.id)
-      .then((a) => {
+      .then((disk) => {
         if (!alive) return;
+        // 上次離開時最後的內容沒存成功：磁碟上還是同一個版本就恢復它，並重新存檔
+        const restored = peekUnsaved(dir, disk.rev, disk.revUnknown);
+        const a = restored ?? disk;
         for (const [path, svg] of Object.entries(a.figures)) figureUrls.current[path] = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-        written.current = new Set(Object.keys(a.figures));
-        revRef.current = a.rev;
+        written.current = new Set(Object.keys(disk.figures));
+        revRef.current = disk.rev;
         attRef.current = a;
+        if (disk.loadNotices?.length) setBanner(disk.loadNotices.join(" "));
+        if (restored) {
+          dirty.current = true;
+          setBanner(t("session.restoredUnsaved"));
+          timer.current = setTimeout(() => void flushRef.current().catch(() => undefined), 300);
+        }
         setChat(a.chat);
         setInitial(a);
       })
@@ -128,38 +143,56 @@ export default function MentorView(props: MentorViewProps) {
       clearTimeout(timer.current);
       timer.current = null;
     }
+    // 打字中、還沒成為 diff 點的內容先收進來（匯出、切頁前存檔才不會漏掉最新的字）
+    if (!discarded.current) boardRef.current?.flushTyping();
     const a = attRef.current;
-    if (!a || discarded.current || !dirty.current) return chain.current;
+    if (!a || discarded.current || !dirty.current) return lastJob.current ?? Promise.resolve();
     dirty.current = false;
     const snap: Attempt = { ...a, figures: { ...a.figures }, chat: [...a.chat], checkpoints: [...a.checkpoints] };
-    chain.current = chain.current
-      .then(async () => {
-        if (discarded.current) return;
-        revRef.current = await saveConversation(propsRef.current.store, { ...snap, rev: revRef.current }, written.current);
-      })
-      .catch((e: unknown) => setBanner(t("session.saveError", { message: (e as Error).message })));
-    return chain.current;
+    // 當下就排進這個對話的共用佇列（版本號排到時才讀），重新打開時一定會等到這一筆
+    const job = saveConversation(propsRef.current.store, snap, written.current, { rev: revRef, skip: () => discarded.current, closed: () => closed.current }).then(() => undefined);
+    void job.catch((e: unknown) => {
+      if (e instanceof SaveConflictError) {
+        // 這一刷在別處已經存了比較新的內容（例如離開後又回來寫）：舊畫面不覆蓋、不重試
+        setBanner(e.message);
+        return;
+      }
+      // 這次沒存成功：保留「還沒存」，5 秒後自動再試（離開這一刷後就不再重試，避免蓋掉之後存的新內容）
+      dirty.current = true;
+      setBanner(t("session.saveError", { message: (e as Error).message }));
+      if (!discarded.current && !closed.current) {
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => void flushRef.current().catch(() => undefined), 5000);
+      }
+    });
+    // 這次存檔失敗時，回傳的 promise 也失敗（匯出前存檔失敗就不匯出）
+    lastJob.current = job;
+    return job;
   }, []);
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
 
   const schedule = useCallback(() => {
     dirty.current = true;
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void flush(), 500);
+    timer.current = setTimeout(() => void flush().catch(() => undefined), 500);
   }, [flush]);
 
   const discard = useCallback((): Promise<void> => {
     discarded.current = true;
     if (timer.current) clearTimeout(timer.current);
     abortRef.current?.abort();
-    return chain.current;
+    // 等已經排進佇列的存檔結束（排到時會因為 discarded 而略過）
+    return (lastJob.current ?? Promise.resolve()).catch(() => undefined);
   }, []);
 
   useEffect(() => {
-    propsRef.current.onHandle({ flush, discard });
+    closed.current = false;
+    propsRef.current.onHandle({ flush, discard, stop: () => abortRef.current?.abort() });
     const onHide = () => {
-      if (document.visibilityState === "hidden") void flush();
+      if (document.visibilityState === "hidden") void flush().catch(() => undefined);
     };
-    const onPageHide = () => void flush();
+    const onPageHide = () => void flush().catch(() => undefined);
     document.addEventListener("visibilitychange", onHide);
     window.addEventListener("pagehide", onPageHide);
     const urls = figureUrls.current;
@@ -167,7 +200,8 @@ export default function MentorView(props: MentorViewProps) {
       document.removeEventListener("visibilitychange", onHide);
       window.removeEventListener("pagehide", onPageHide);
       abortRef.current?.abort();
-      void flush();
+      closed.current = true;
+      void flush().catch(() => undefined);
       propsRef.current.onHandle(null);
       setTimeout(() => Object.values(urls).forEach((u) => URL.revokeObjectURL(u)), 1000);
     };
@@ -235,7 +269,7 @@ export default function MentorView(props: MentorViewProps) {
     };
   };
 
-  const runTurn = async (text: string, tag?: MentorAction, files: PendingFile[] = []) => {
+  const runTurn = async (text: string, tag?: MentorAction, files: PendingFile[] = [], accepted?: () => void) => {
     const { ai } = propsRef.current;
     const board = boardRef.current;
     if (busyRef.current || !board || !attRef.current) return;
@@ -248,6 +282,7 @@ export default function MentorView(props: MentorViewProps) {
     setBusyState(true);
     setChatOpen(true);
     const updates: ProfileUpdate[] = [];
+    const turnTrace: AgentTraceItem[] = [];
     try {
       const conn = await ai.connect(controller.signal, t("mentor.purpose"));
       setBanner(null);
@@ -255,13 +290,30 @@ export default function MentorView(props: MentorViewProps) {
       const history = historyOf(attRef.current.chat);
       // 附件先存進這個對話的資料夾（文件轉成文字）；失敗就不送出
       const saved = await savePending(store, dir, files);
+      // 存附件時按了 ⏹：剛存的附件刪掉，草稿與附件留在輸入框
+      if (controller.signal.aborted || discarded.current) {
+        await removeAttachments(store, dir, saved).catch(() => undefined);
+        return;
+      }
+      accepted?.();
       updateChat((c) => [...c, { id: uid(), role: "user", text: text || t("attach.only"), mode: tag, time: new Date().toISOString(), ...(saved.length ? { attachments: saved } : {}) }]);
       setLiveTrace([]);
       const now = new Date();
       const [profile, projects] = await Promise.all([readProfile(store), loadAllProjects(store)]);
       const ctx = mentorContext({ now, profile, overview: projectsOverview(projects, now), guideToc: guideToc(GUIDE) });
       const host = makeHost(conn.llm);
-      host.extraTools = mentorTools({ store, guide: GUIDE, limit: readLimit(conn.settings), now, onProfile: (u) => updates.push(u) });
+      host.extraTools = mentorTools({
+        store,
+        guide: GUIDE,
+        limit: readLimit(conn.settings),
+        now,
+        onProfile: (u) => updates.push(u),
+        // 寫畫像前再檢查：已經按了 ⏹、撤回同意或這個對話已關閉就不寫
+        guard: () => {
+          ensureActive(conn.llm);
+          if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+        },
+      });
       const all = allAttachments(attRef.current!.chat);
       const att = all.length ? await turnAttachments(store, dir, all, saved, readLimit(conn.settings)) : null;
       if (all.length) host.attachments = attachmentAccess(store, dir, all, { limit: readLimit(conn.settings), renderPdfPage: renderPdfPageForAi });
@@ -279,7 +331,10 @@ export default function MentorView(props: MentorViewProps) {
         userImages: att?.images,
         imageGen: false,
         host,
-        onTrace: (item) => setLiveTrace((cur) => [...cur, item]),
+        onTrace: (item) => {
+          turnTrace.push(item);
+          setLiveTrace((cur) => [...cur, item]);
+        },
       });
       updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, ...(updates.length ? { profile: updates } : {}) }]);
     } catch (e) {
@@ -289,7 +344,9 @@ export default function MentorView(props: MentorViewProps) {
       // 已經寫進畫像的內容照樣顯示（畫像檔已經改了）
       updateChat((c) => [
         ...c,
-        { id: uid(), role: "assistant", text: stopped ? t("chat.stopped") : t("chat.error", { message: err.message }), time: new Date().toISOString(), error: true, ...(updates.length ? { profile: updates } : {}) },
+        stopped
+          ? { ...stoppedMessage(turnTrace), ...(updates.length ? { profile: updates } : {}) }
+          : { id: uid(), role: "assistant", text: t("chat.error", { message: err.message }), time: new Date().toISOString(), error: true, ...(updates.length ? { profile: updates } : {}) },
       ]);
     } finally {
       setBusyState(false);
@@ -379,7 +436,7 @@ export default function MentorView(props: MentorViewProps) {
         actions={actions}
         modeIcon={MODE_ICON}
         onAction={onAction}
-        onSend={(text, files) => void runTurn(text, undefined, files)}
+        onSend={(text, files, accepted) => void runTurn(text, undefined, files, accepted)}
         attachments={{ access: attachUi }}
         voice={voice}
         badges={props.ai.settings.freeMode ? ["🆓 免費模式"] : []}

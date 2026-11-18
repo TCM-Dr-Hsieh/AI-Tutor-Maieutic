@@ -35,7 +35,7 @@ from _common import (  # noqa: E402
     VIDEO_KINDS,
     LectureRef,
     code_fence_mask,
-    count_display_math,
+    unpaired_display_math,
     fenced_blocks,
     find_images,
     find_pack_root,
@@ -183,8 +183,8 @@ def check_pack_json(pack: dict[str, Any], r: Report) -> None:
         cid = ch.get("id")
         if not isinstance(cid, str) or not NODE_ID_RE.match(cid):
             r.error(P, f"{where}.id 必須符合 [a-z0-9][a-z0-9-]{{0,40}}")
-        elif cid in ("overview", "images"):
-            r.error(P, f"{where}.id 不能用保留名稱「{cid}」")
+        elif cid in ("overview", "images", "work"):
+            r.error(P, f"{where}.id 不能用保留名稱「{cid}」" + ("（學習包根目錄的 work/ 是放中間產物的地方，打包時會略過）" if cid == "work" else ""))
         elif cid in seen_ch:
             r.error(P, f"{where}.id「{cid}」重複")
         else:
@@ -239,7 +239,7 @@ def check_markdown(path: Path, text: str, r: Report) -> None:
     _mask, unclosed = code_fence_mask(lines)
     if unclosed:
         r.error(path, "``` 程式碼區塊沒有關閉")
-    if count_display_math(text) % 2:
+    if unpaired_display_math(text):
         r.error(path, "$$ 不成對")
     for alt, target in find_images(text):
         label = f"圖片「{target}」"

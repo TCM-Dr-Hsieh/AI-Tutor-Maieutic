@@ -71,10 +71,11 @@ import { modelCapabilities } from "../agent/openrouter";
 import { refinePrompt } from "../figure/refine";
 import type { LectureImageSource } from "../components/ImageFlows";
 import { readLimit, roleModel } from "../lib/settings";
-import { attemptDir, loadAttempt, saveAttempt, uid } from "../session/attempts";
+import { attemptDir, loadAttempt, peekUnsaved, saveAttempt, SaveConflictError, uid } from "../session/attempts";
 import { attachmentUi, renderPdfPageForAi, savePending, voiceAccess } from "../attach/browser";
 import { attachmentAccess, turnAttachments, withAttachmentNames } from "../attach/agent";
-import { allAttachments } from "../attach/store";
+import { stoppedMessage, STOPPED_HISTORY_REPLY } from "../session/stopped";
+import { allAttachments, removeAttachments, retryPendingRemovals } from "../attach/store";
 import type { PendingFile } from "./ChatAttachments";
 import { imagesAsDataUrls, loadOverrides, loadSessionMaterial, saveSessionGuidance, type SessionMaterial } from "../session/material";
 import { sessionKey, type AgentTraceItem, type Attempt, type AttemptMeta, type ChatMessage, type RedPenSummary, type SessionRef } from "../session/types";
@@ -92,7 +93,10 @@ export interface SessionHandle {
   flush(): Promise<void>;
   /** 停止儲存（刪除這一刷之前），等寫入中的儲存完成 */
   discard(): Promise<void>;
+  /** 停止進行中的 AI 工作 */
+  stop(): void;
 }
+
 
 export interface SessionViewProps {
   store: FileStore;
@@ -117,7 +121,7 @@ function historyFrom(chat: ChatMessage[]): HistoryTurn[] {
     // 評分、紅筆批改、口試不是和家教的對話（紅筆與口試的結果每一輪另外附上）
     if (m.role !== "user" || m.mode === "assess" || m.mode === "review" || m.mode === "quiz" || m.quiz) continue;
     if (next?.role === "assistant" && !next.error && !next.assessment && !next.quiz) {
-      out.push({ user: withAttachmentNames(m), mode: (m.mode as AgentMode) ?? "chat", reply: next.text, actions: next.actions ?? [] });
+      out.push({ user: withAttachmentNames(m), mode: (m.mode as AgentMode) ?? "chat", reply: next.stopped ? STOPPED_HISTORY_REPLY : next.text, actions: next.actions ?? [] });
       i++;
     }
   }
@@ -174,10 +178,13 @@ export default function SessionView(props: SessionViewProps) {
   const attRef = useRef<Attempt | null>(null);
   const revRef = useRef(0);
   const written = useRef(new Set<string>());
-  const chain = useRef<Promise<void>>(Promise.resolve());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirty = useRef(false);
   const discarded = useRef(false);
+  /** 這個畫面已經離開：不再排程存檔重試 */
+  const closed = useRef(false);
+  /** 最近一次的存檔（還在寫或已經寫完；失敗時是失敗的 promise） */
+  const lastJob = useRef<Promise<void> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
   const figureUrls = useRef<Record<string, string>>({});
@@ -192,13 +199,24 @@ export default function SessionView(props: SessionViewProps) {
   // ---- 載入 ----
   useEffect(() => {
     let alive = true;
+    // 按了 ⏹ 之後沒刪成功的附件，這次再刪（只刪待刪清單上的）
+    void retryPendingRemovals(store, dir).catch(() => undefined);
     Promise.all([loadSessionMaterial(store, projectId, session), loadOverrides(store, projectId), loadAttempt(store, projectId, session, attempt.id)])
-      .then(([m, o, a]) => {
+      .then(([m, o, disk]) => {
         if (!alive) return;
+        // 上次離開時最後的內容沒存成功：磁碟上還是同一個版本就恢復它，並重新存檔
+        const restored = peekUnsaved(dir, disk.rev, disk.revUnknown);
+        const a = restored ?? disk;
         for (const [path, svg] of Object.entries(a.figures)) figureUrls.current[path] = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-        written.current = new Set(Object.keys(a.figures));
-        revRef.current = a.rev;
+        written.current = new Set(Object.keys(disk.figures));
+        revRef.current = disk.rev;
         attRef.current = a;
+        if (disk.loadNotices?.length) setBanner(disk.loadNotices.join(" "));
+        if (restored) {
+          dirty.current = true;
+          setBanner(t("session.restoredUnsaved"));
+          timer.current = setTimeout(() => void flushRef.current().catch(() => undefined), 300);
+        }
         setMaterial(m);
         setUserGuidance(o.guidance?.[key] ?? "");
         setChat(a.chat);
@@ -219,45 +237,66 @@ export default function SessionView(props: SessionViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** 停止 AI（App 在改了金鑰、網址或同意時呼叫） */
+  const stopAi = useCallback(() => abortRef.current?.abort(), []);
+
   // ---- 儲存 ----
   const flush = useCallback((): Promise<void> => {
     if (timer.current) {
       clearTimeout(timer.current);
       timer.current = null;
     }
+    // 打字中、還沒成為 diff 點的內容先收進來（匯出、切頁前存檔才不會漏掉最新的字）
+    if (!discarded.current) boardRef.current?.flushTyping();
     const a = attRef.current;
-    if (!a || discarded.current || !dirty.current) return chain.current;
+    if (!a || discarded.current || !dirty.current) return lastJob.current ?? Promise.resolve();
     dirty.current = false;
     const snap: Attempt = { ...a, figures: { ...a.figures }, chat: [...a.chat], checkpoints: [...a.checkpoints] };
     const p = propsRef.current;
-    chain.current = chain.current
-      .then(async () => {
-        if (discarded.current) return;
-        revRef.current = await saveAttempt(p.store, p.projectId, p.session, { ...snap, rev: revRef.current }, written.current);
-      })
-      .catch((e: unknown) => setBanner(t("session.saveError", { message: (e as Error).message })));
-    return chain.current;
+    // 當下就排進這一刷的共用佇列（版本號排到時才讀），新畫面讀取前一定會等到這一筆
+    const job = saveAttempt(p.store, p.projectId, p.session, snap, written.current, { rev: revRef, skip: () => discarded.current, closed: () => closed.current }).then(() => undefined);
+    void job.catch((e: unknown) => {
+      if (e instanceof SaveConflictError) {
+        // 這一刷在別處已經存了比較新的內容（例如離開後又回來寫）：舊畫面不覆蓋、不重試
+        setBanner(e.message);
+        return;
+      }
+      // 這次沒存成功：保留「還沒存」，5 秒後自動再試（離開這一刷後就不再重試，避免蓋掉之後存的新內容）
+      dirty.current = true;
+      setBanner(t("session.saveError", { message: (e as Error).message }));
+      if (!discarded.current && !closed.current) {
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => void flushRef.current().catch(() => undefined), 5000);
+      }
+    });
+    // 這次存檔失敗時，回傳的 promise 也失敗（匯出前存檔失敗就不匯出）
+    lastJob.current = job;
+    return job;
   }, []);
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
 
   const schedule = useCallback(() => {
     dirty.current = true;
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void flush(), 500);
+    timer.current = setTimeout(() => void flush().catch(() => undefined), 500);
   }, [flush]);
 
   const discard = useCallback((): Promise<void> => {
     discarded.current = true;
     if (timer.current) clearTimeout(timer.current);
     abortRef.current?.abort();
-    return chain.current;
+    // 等已經排進佇列的存檔結束（排到時會因為 discarded 而略過）
+    return (lastJob.current ?? Promise.resolve()).catch(() => undefined);
   }, []);
 
   useEffect(() => {
-    propsRef.current.onHandle({ flush, discard });
+    closed.current = false;
+    propsRef.current.onHandle({ flush, discard, stop: stopAi });
     const onHide = () => {
-      if (document.visibilityState === "hidden") void flush();
+      if (document.visibilityState === "hidden") void flush().catch(() => undefined);
     };
-    const onPageHide = () => void flush();
+    const onPageHide = () => void flush().catch(() => undefined);
     document.addEventListener("visibilitychange", onHide);
     window.addEventListener("pagehide", onPageHide);
     const urls = figureUrls.current;
@@ -266,11 +305,12 @@ export default function SessionView(props: SessionViewProps) {
       window.removeEventListener("pagehide", onPageHide);
       abortRef.current?.abort();
       // 白板卸載時可能還會補一個 diff 點（觸發 onBoardChange → 排程儲存）；這裡先存一次
-      void flush();
+      closed.current = true;
+      void flush().catch(() => undefined);
       propsRef.current.onHandle(null);
       setTimeout(() => Object.values(urls).forEach((u) => URL.revokeObjectURL(u)), 1000);
     };
-  }, [flush, discard]);
+  }, [flush, discard, stopAi]);
 
   const updateChat = useCallback(
     (fn: (c: ChatMessage[]) => ChatMessage[]) => {
@@ -641,7 +681,7 @@ export default function SessionView(props: SessionViewProps) {
   };
 
   /** 口試中：學生的回答交給口試官 */
-  const answerQuiz = async (text: string) => {
+  const answerQuiz = async (text: string, accepted?: () => void) => {
     const q = activeQuiz(attRef.current?.quizzes ?? []);
     const board = boardRef.current;
     if (!q || !board) return;
@@ -649,6 +689,7 @@ export default function SessionView(props: SessionViewProps) {
     if (!started) return;
     const { conn } = started;
     const n = q.questions.length;
+    accepted?.();
     updateChat((c) => [...c, { id: uid(), role: "user", text, time: new Date().toISOString(), quiz: { id: q.id, n, kind: "answer" } }]);
     try {
       const step = await examinerAnswer(conn.llm, roleModel(conn.settings, "quiz"), examinerInput(board.currentBlame()), q, text);
@@ -742,7 +783,7 @@ export default function SessionView(props: SessionViewProps) {
     }
   };
 
-  const runTurn = async (text: string, mode: AgentMode, files: PendingFile[] = []) => {
+  const runTurn = async (text: string, mode: AgentMode, files: PendingFile[] = [], accepted?: () => void) => {
     const started = await begin(t("session.purposeTutor"));
     if (!started) return;
     if (files.length) setBusyLabel(t("attach.saving"));
@@ -760,10 +801,24 @@ export default function SessionView(props: SessionViewProps) {
       end();
       return;
     }
+    // 存附件時按了 ⏹：剛存的附件刪掉，草稿與附件留在輸入框（不當成已送出）
+    if (started.controller.signal.aborted || discarded.current) {
+      try {
+        await removeAttachments(store, dir, saved);
+      } catch {
+        /* 清不掉就算了：不影響使用，下次整理時再刪 */
+      } finally {
+        end();
+      }
+      return;
+    }
     setBusyLabel(undefined);
+    accepted?.();
     updateChat((c) => [...c, { id: uid(), role: "user", text: text || t("attach.only"), mode, time: new Date().toISOString(), ...(saved.length ? { attachments: saved } : {}) }]);
     setLiveTrace([]);
     let startQuizAfter = false;
+    /** 這一輪的步驟（停止時保留已經完成的部分） */
+    const turnTrace: AgentTraceItem[] = [];
     try {
       const input = promptInput(m);
       const ctx = buildContext(input);
@@ -866,14 +921,17 @@ export default function SessionView(props: SessionViewProps) {
         userImages: att?.images,
         host,
         chem,
-        onTrace: (item) => setLiveTrace((cur) => [...cur, item]),
+        onTrace: (item) => {
+          turnTrace.push(item);
+          setLiveTrace((cur) => [...cur, item]);
+        },
       });
       updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, redPen: turnReview, ...(review.checked || review.errors ? { review } : {}) }]);
       startQuizAfter = pendingQuiz;
     } catch (e) {
       const err = e as Error;
       const stopped = err.name === "AbortError";
-      updateChat((c) => [...c, { id: uid(), role: "assistant", text: stopped ? t("chat.stopped") : t("chat.error", { message: err.message }), time: new Date().toISOString(), error: true }]);
+      updateChat((c) => [...c, stopped ? stoppedMessage(turnTrace) : { id: uid(), role: "assistant", text: t("chat.error", { message: err.message }), time: new Date().toISOString(), error: true }]);
     } finally {
       end();
     }
@@ -952,7 +1010,13 @@ export default function SessionView(props: SessionViewProps) {
         model: assessModel,
         checkpointSeq: board.checkpoints[board.checkpoints.length - 1]?.seq ?? 0,
       };
-      await appendRecord(store, rec);
+      // 評分回來了，但已經按了 ⏹（或這一刷已關閉）：不寫評分紀錄
+      ensureActive(conn.llm);
+      if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+      await appendRecord(store, rec, () => {
+        ensureActive(conn.llm);
+        if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+      });
       updateChat((c) => [...c, { id: uid(), role: "assistant", text: t("assess.summary", { score: rec.score }), time: rec.time, assessment: rec }]);
       propsRef.current.onAssessed(rec);
     } catch (e) {
@@ -1083,7 +1147,7 @@ export default function SessionView(props: SessionViewProps) {
         actions={actions}
         modeIcon={MODE_ICON}
         onAction={onAction}
-        onSend={(text, files) => void (quiz ? answerQuiz(text) : runTurn(text, "chat", files))}
+        onSend={(text, files, accepted) => void (quiz ? answerQuiz(text, accepted) : runTurn(text, "chat", files, accepted))}
         attachments={{ disabled: quiz ? t("attach.quizOff") : undefined, access: attachUi }}
         voice={voice}
         badges={[...(ai.settings.strictMode ? ["🛡 嚴格模式"] : []), ...(ai.settings.freeMode ? ["🆓 免費模式"] : [])]}

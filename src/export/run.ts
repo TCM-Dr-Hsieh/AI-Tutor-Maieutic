@@ -8,6 +8,8 @@ import type { AssessmentRecord } from "../session/analytics";
 import { attemptDir, listAttempts, loadAttempt } from "../session/attempts";
 import { joinPath, type FileStore } from "../storage/fs";
 import type { Attachment } from "../attach/types";
+import { findOrphanSessions, type OrphanSession } from "../session/orphans";
+import type { SessionRef } from "../session/types";
 import { analysisMarkdown, chatMarkdown, transformNote, type ExportRenderer } from "./markdown";
 import { exportUnits, safeName, type ExportUnit } from "./paths";
 import { applyRedPen } from "./redPen";
@@ -63,6 +65,25 @@ export async function collectAttempts(
       out.push({ unit, meta, attempt, records: recs, readFile: (rel) => store.readBytes(joinPath(dir, rel)) });
     }
   }
+  // 匯出整個專案時，已移除的節點的紀錄也一起匯出
+  if (target.kind === "project") for (const o of await findOrphanSessions(store, projectId, pack)) out.push(...(await collectOrphan(store, projectId, pack.title, o, records)));
+  return out;
+}
+
+/** 已移除的節點（SPEC §5.8）的各刷：放在「已移除的節點」資料夾 */
+export async function collectOrphan(store: FileStore, projectId: string, packTitle: string, o: OrphanSession, records: AssessmentRecord[], onlyAttempt?: string): Promise<CollectedAttempt[]> {
+  const key = sessionKey(o.ref);
+  const out: CollectedAttempt[] = [];
+  const unit = { session: o.ref as SessionRef, dirs: ["已移除的節點", safeName(o.label.replace(/\//g, "-"))], crumbs: [packTitle, "已移除的節點", o.label] };
+  for (const meta of o.attempts) {
+    if (onlyAttempt && meta.id !== onlyAttempt) continue;
+    const attempt = await loadAttempt(store, projectId, o.ref, meta.id);
+    if (!attempt.markdown.trim() && !attempt.chat.length) continue;
+    const dir = attemptDir(projectId, o.ref, meta.id);
+    // 原有的評分紀錄照樣帶上（節點不在了，紀錄還在）
+    const recs = records.filter((r) => r.attemptId === meta.id && sessionKey({ kind: r.sessionKind, node: r.nodePath, pid: r.problemId }) === key);
+    out.push({ unit, meta, attempt, records: recs, readFile: (rel) => store.readBytes(joinPath(dir, rel)) });
+  }
   return out;
 }
 
@@ -89,8 +110,9 @@ export async function exportMarkdown(opts: {
     const { unit, meta, attempt, records } = items[i];
     // 同一個 session 裡兩刷同名時，資料夾加上編號
     let dir = [...unit.dirs, safeName(meta.name)].join("/");
-    for (let n = 2; used.has(dir); n++) dir = [...unit.dirs, safeName(`${meta.name}（${n}）`)].join("/");
-    used.add(dir);
+    // Windows 的資料夾不分大小寫：Review 和 review 要當成同名
+    for (let n = 2; used.has(dir.toLowerCase()); n++) dir = [...unit.dirs, safeName(`${meta.name}（${n}）`)].join("/");
+    used.add(dir.toLowerCase());
     // 紅筆：紅色 HTML 標記與註腳（精簡版、完整版都有）
     const marked = applyRedPen(attempt.markdown, attempt.annotations, "md").markdown;
     const { text, files } = await transformNote(marked, attempt.figures, renderer);

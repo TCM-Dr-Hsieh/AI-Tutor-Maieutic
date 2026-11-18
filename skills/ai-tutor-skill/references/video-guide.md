@@ -46,6 +46,10 @@ python scripts/tts.py <pack>/ch01/s01/video --engine edge --voice zh-TW-HsiaoChe
 | `openai-compatible` | 任何提供 `/audio/speech` 的服務，包含本機 TTS 伺服器 | `--base-url`、`--model`；需要金鑰時設 `--api-key-env` |
 
 - 會輸出 `audio/001.mp3`…與 `timing.json`。旁白沒變的頁面不會重新產生（依 `hash` 判斷），修改旁白後重跑即可。
+- 同一個 `video/` 裡的第二份投影片（例如 `part2.md`）的音檔叫 `audio/part2-001.mp3`…，不會蓋掉第一份的音檔。
+- 重做某一頁時，新音檔一律寫成還沒有人用的檔名（`001.mp3` 被占用就用 `001-2.mp3`），不會覆寫任何現有的檔案（包括自己錄的旁白）；`timing.json` 改指新檔之後才刪這份投影片的舊檔，而且只刪 `audio/` 底下的（放在 `recordings/` 等其他資料夾的錄音一律不動）。沿用舊音檔前會重新量長度，檔案壞了就重做，量得到就把時間表上的長度更新成量到的值。
+- 時間表裡的音檔路徑相對於時間表所在的資料夾（和 App 一樣）；時間表放在子資料夾時，新音檔寫在它旁邊的 `audio/`。
+- 服務回傳的音檔讀不出長度（0 秒、無法解碼）時腳本會停下來並說明是哪一頁，已完成的頁面都已存好；換一個引擎或聲音再跑一次即可。
 - `--list-voices` 列出 Edge 的聲音（可加 `--lang zh-TW` 篩選）。常用：`zh-TW-HsiaoChenNeural`（女）、`zh-TW-YunJheNeural`（男）、`zh-TW-HsiaoYuNeural`（女）、`en-US-AriaNeural`、`ja-JP-NanamiNeural`。
 - `--rate +10%` 調整語速。
 

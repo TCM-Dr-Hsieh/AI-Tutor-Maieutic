@@ -1,7 +1,7 @@
 /**
  * 右側：AI 家教對話。快捷按鈕依 session 類型而不同（教學筆記、經典題目），由呼叫端提供。
  */
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../i18n";
 import { checkFile } from "../attach/store";
 import { MAX_ATTACHMENTS } from "../attach/types";
@@ -40,8 +40,11 @@ export interface ChatPanelProps {
   /** 使用者訊息前面的小圖示（依模式） */
   modeIcon: Record<string, string>;
   onAction(id: string): void;
-  /** 送出：文字與附件（SPEC §12.6） */
-  onSend(text: string, files: PendingFile[]): void;
+  /**
+   * 送出：文字與附件（SPEC §12.6）。確定開始送出時呼叫 accepted()，草稿與附件才清空；
+   * 沒有金鑰、取消同意、附件存檔失敗時不呼叫，草稿保留。
+   */
+  onSend(text: string, files: PendingFile[], accepted: () => void): void;
   onStop(): void;
   onClose?(): void;
   /** 紅筆卡片：跳到白板上的那個標記 */
@@ -158,6 +161,11 @@ export default function ChatPanel(p: ChatPanelProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [sketching, setSketching] = useState(false);
   const [dragging, setDragging] = useState(false);
+  /** 按了 ⏹，等 AI 停下來 */
+  const [stopping, setStopping] = useState(false);
+  useEffect(() => {
+    if (!p.busy) setStopping(false);
+  }, [p.busy]);
   const fileRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -199,10 +207,16 @@ export default function ChatPanel(p: ChatPanelProps) {
     const v = text.trim();
     if ((!v && !files.length) || p.busy) return;
     if (voice.state !== "idle") voice.cancel();
-    p.onSend(v, files);
-    setText("");
-    setFiles([]);
-    setNotice(null);
+    const sent = new Set(files.map((f) => f.id));
+    p.onSend(v, files, () => {
+      // 送出後又打了新的字就不要清掉
+      setText((cur) => (cur.trim() === v ? "" : cur));
+      setFiles((cur) => {
+        for (const f of cur) if (sent.has(f.id) && f.preview) URL.revokeObjectURL(f.preview);
+        return cur.filter((f) => !sent.has(f.id));
+      });
+      setNotice(null);
+    });
   };
 
   return (
@@ -281,7 +295,7 @@ export default function ChatPanel(p: ChatPanelProps) {
               // 🖍 按鈕、評分前的批改：只顯示卡片（文字版留給匯出）
               <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />
             ) : (
-              <div className="bubble">
+              <div className={`bubble ${m.stopped ? "stopped" : ""}`}>
                 {m.review && <ReviewChip review={m.review} />}
                 <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
                 {m.redPen && <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />}
@@ -299,7 +313,7 @@ export default function ChatPanel(p: ChatPanelProps) {
                 <i />
                 <i />
               </span>{" "}
-              {p.liveTrace.length ? p.liveTrace[p.liveTrace.length - 1].title : (p.busyLabel ?? t("chat.thinking"))}
+              {stopping ? t("chat.stopping") : p.liveTrace.length ? p.liveTrace[p.liveTrace.length - 1].title : (p.busyLabel ?? t("chat.thinking"))}
               <Trace items={p.liveTrace} />
             </div>
           </div>
@@ -356,8 +370,7 @@ export default function ChatPanel(p: ChatPanelProps) {
             <button
               type="button"
               className={`icon-btn ${voice.state !== "idle" ? "rec" : ""}`}
-              disabled={voice.state === "transcribing"}
-              title={voice.state === "listening" ? (voice.mode === "asr" ? "錄音中，再按一下結束並辨識" : "聆聽中，再按一下停止") : voice.state === "transcribing" ? "辨識中…" : voice.mode === "asr" ? "語音輸入（AI 語音辨識）" : "語音輸入（瀏覽器內建）"}
+              title={voice.state === "listening" ? (voice.mode === "asr" ? "錄音中，再按一下結束並辨識" : "聆聽中，再按一下停止") : voice.state === "transcribing" ? "辨識中…再按一下取消" : voice.mode === "asr" ? "語音輸入（AI 語音辨識）" : "語音輸入（瀏覽器內建）"}
               onClick={voice.toggle}
             >
               {voice.state === "listening" ? (voice.mode === "asr" ? "⏹" : "⏺") : voice.state === "transcribing" ? "⏳" : "🎤"}
@@ -382,15 +395,24 @@ export default function ChatPanel(p: ChatPanelProps) {
             }
           }}
         />
-        {p.busy ? (
-          <button type="button" className="btn danger" onClick={p.onStop}>
-            {t("chat.stop")}
-          </button>
-        ) : (
-          <button type="button" className="btn primary" onClick={send} disabled={!text.trim() && !files.length}>
+        <div className="composer-send">
+          <button type="button" className="btn primary" onClick={send} disabled={p.busy || (!text.trim() && !files.length)}>
             {t("chat.send")}
           </button>
-        )}
+          <button
+            type="button"
+            className={`btn stop-btn ${p.busy && !stopping ? "active" : ""}`}
+            disabled={!p.busy || stopping}
+            title={t("chat.stopTip")}
+            aria-label={t("chat.stop")}
+            onClick={() => {
+              setStopping(true);
+              p.onStop();
+            }}
+          >
+            ⏹
+          </button>
+        </div>
       </div>
       {sketching && (
         <SketchPad

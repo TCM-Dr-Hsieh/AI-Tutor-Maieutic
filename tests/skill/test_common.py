@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from _common import count_display_math, find_images, mp3_duration, parse_slides, split_front_matter, text_length
+from _common import code_fence_mask, fenced_blocks, find_images, mp3_duration, parse_slides, split_front_matter, text_length, unpaired_display_math
 from _subtitles import cues_to_text, format_srt, format_vtt, narration_cues, parse_subtitles, parse_time, slice_cues
 from conftest import SLIDES, needs_ffmpeg
 
@@ -31,7 +31,52 @@ def test_parse_slides_skips_directives_and_fenced_separators():
 def test_markdown_helpers():
     text = "![a](images/x.png)\n```\n![b](no.png)\n$$\n```\n$$\nx\n$$\n`$$` ![c](<images/y z.png> \"t\")"
     assert find_images(text) == [("a", "images/x.png"), ("c", "images/y z.png")]
-    assert count_display_math(text) == 2
+    # 參照式圖片：定義在同一行或下一行；程式碼區塊裡的不算；沒有定義的略過
+    ref = "![示意圖][fig]\n![流程][]\n![logo]\n![沒有][nope]\n\n[fig]: images/b.png\n[流程]:\n   <images/c d.png>\n[LOGO]: https://example.com/x.png"
+    assert find_images(ref) == [("示意圖", "images/b.png"), ("流程", "images/c d.png"), ("logo", "https://example.com/x.png")]
+    # 引文（>）裡的定義一樣有效，網址寫在下一行也可以
+    quoted = "> ![示意圖][fig]\n>\n> [fig]: images/a.png\n\n![流程][flow]\n\n> > [flow]:\n> >   <images/b c.png>"
+    assert find_images(quoted) == [("示意圖", "images/a.png"), ("流程", "images/b c.png")]
+    assert unpaired_display_math(text) == 0
+
+
+def test_code_fence_inside_blockquote():
+    """引文裡的程式碼範例（> ```）不算教材圖；引文結束時區塊跟著結束；最外層程式碼裡的「> ```」只是內容。"""
+    example = "> 寫法：\n> ```markdown\n> ![圖][ex]\n> [ex]: https://example.com/x.png\n> ![行內](https://example.com/y.png)\n> ```\n\n![真的圖](images/a.png)"
+    assert find_images(example) == [("真的圖", "images/a.png")]
+    assert code_fence_mask(example.split("\n"))[1] is False
+    ended = ["> ```", "> ![範例](https://example.com/x.png)", "", "![真的圖](images/b.png)"]
+    assert code_fence_mask(ended) == ([True, True, False, False], False)
+    outer = ["```", "> ```", "![範例](https://example.com/x.png)", "```", "![真的圖](images/c.png)"]
+    assert code_fence_mask(outer) == ([True, True, True, True, False], False)
+    assert find_images("\n".join(outer)) == [("真的圖", "images/c.png")]
+    # 每一層 > 前面可以有 0～3 個空白：「>  > ```」也是第二層引文裡的程式碼範例
+    nested = [">  > ```markdown", ">  > ![範例](https://example.com/x.png)", ">  > ```", "", "![真的圖](images/d.png)"]
+    assert code_fence_mask(nested) == ([True, True, True, False, False], False)
+    assert find_images("\n".join(nested)) == [("真的圖", "images/d.png")]
+    assert find_images("![圖][fig]\n\n>  >   [fig]: images/e.png") == [("圖", "images/e.png")]
+    # 第十一輪：改用 markdown-it-py（和 App 一致）。引文裡四格縮排的是縮排程式碼，``` 只是範例文字
+    indented = [">     ```", ">     ![範例](https://example.com/x.png)", "", "![真的圖](images/f.png)"]
+    assert code_fence_mask(indented) == ([True, True, False, False], False)
+    assert find_images("\n".join(indented)) == [("真的圖", "images/f.png")]
+    # 列表裡縮排的 ``` 區塊照樣認得出來
+    listed = ["1. 步驟一", "", "    ```smiles", "    CCO", "    ```"]
+    assert code_fence_mask(listed) == ([False, False, True, True, True], False)
+    assert fenced_blocks(listed) == [("smiles", 4, ["CCO"])]
+    # 真的沒關閉
+    assert code_fence_mask(["文字", "```", "沒有結束"])[1] is True
+    # 第十二輪：縮排四格的 ``` 是內容，不是結尾
+    assert code_fence_mask(["```", "程式碼", "    ```"])[1] is True
+
+
+def test_display_math_matches_app():
+    """$$ 成對用和 App 相同的數學外掛判斷：跨行的行內程式碼裡的不算；公式區塊的結尾縮排也算成對。"""
+    assert unpaired_display_math("範例：`a\n$$ b` 結束") == 0
+    assert unpaired_display_math("價格 $$ 而已") == 1
+    assert unpaired_display_math("$$\n\nx\n    $$\n") == 0
+    assert unpaired_display_math("行內 $$x$$ 公式") == 0
+    # 第十三輪：用跳脫字元寫的字面 $$ 不算
+    assert unpaired_display_math("字面上的 \\$\\$ 符號") == 0
 
 
 def test_text_length_counts_cjk_and_words():

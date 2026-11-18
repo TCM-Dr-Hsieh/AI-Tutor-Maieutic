@@ -87,7 +87,33 @@ export async function writeJson(store: FileStore, path: string, data: unknown): 
   await writeText(store, path, `${JSON.stringify(data, null, 2)}\n`);
 }
 
-/** 讀 JSON；檔案不存在或壞掉時回傳 undefined。 */
+/** JSON 內容壞掉（不是暫時讀不到）：呼叫端可以先備份再用預設值 */
+export class CorruptJsonError extends Error {
+  constructor(
+    public path: string,
+    cause: unknown,
+  ) {
+    super(`${path} 的內容壞掉了（${(cause as Error)?.message ?? cause}）`);
+    this.name = "CorruptJsonError";
+  }
+}
+
+/**
+ * 讀 JSON：檔案不存在回傳 undefined；存在但讀不出來（暫時的讀取錯誤）照樣丟出錯誤，
+ * 內容不是合法的 JSON 時丟出 CorruptJsonError。不會把「讀不到」當成「沒有」——
+ * 否則下一次存檔會用空白內容蓋掉原檔。
+ */
+export async function readJsonIfExists<T>(store: FileStore, path: string): Promise<T | undefined> {
+  if (!(await store.exists(path))) return undefined;
+  const text = await readText(store, path);
+  try {
+    return JSON.parse(text) as T;
+  } catch (e) {
+    throw new CorruptJsonError(path, e);
+  }
+}
+
+/** 讀 JSON；檔案不存在或壞掉時回傳 undefined。只用在讀不到也不會造成覆寫的地方。 */
 export async function tryReadJson<T>(store: FileStore, path: string): Promise<T | undefined> {
   try {
     return await readJson<T>(store, path);

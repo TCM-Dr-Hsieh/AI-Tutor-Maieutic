@@ -17,13 +17,19 @@ export interface ExportSource {
   title: string;
   /** 範圍的說明 */
   scope: string;
+  /** 匯出前要做的事（把目前這一刷存好） */
+  prepare?(): Promise<void>;
   collect(): Promise<CollectedAttempt[]>;
+  /** 選到某一刷時：也可以改成匯出這個 session 的所有刷 */
+  wider?: { label: string; scope: string; collect(): Promise<CollectedAttempt[]> };
 }
 
 export default function ExportDialog(props: { source: ExportSource; onClose(): void }) {
   const { source } = props;
   const pack = { title: source.title };
-  const scope = source.scope;
+  /** 只匯出這一刷，或這個 session 的所有刷 */
+  const [useWider, setUseWider] = useState(false);
+  const scope = useWider && source.wider ? source.wider.scope : source.scope;
   const [format, setFormat] = useState<Format>("md");
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -38,7 +44,8 @@ export default function ExportDialog(props: { source: ExportSource; onClose(): v
     try {
       const { exportMarkdown } = await import("../export/run");
       setProgress(t("export.collecting"));
-      const items = await source.collect();
+      await source.prepare?.();
+      const items = await (useWider && source.wider ? source.wider.collect() : source.collect());
       if (!items.length) throw new Error(t("export.nothing"));
       if (format === "md") {
         const [{ browserRenderer }, sinks] = await Promise.all([import("../export/render"), import("../export/sinks")]);
@@ -109,9 +116,21 @@ export default function ExportDialog(props: { source: ExportSource; onClose(): v
         </>
       }
     >
-      <p>
-        {t("export.scope")}：<b>{scope}</b>
-      </p>
+      {source.wider ? (
+        <fieldset className="export-group">
+          <legend>{t("export.scope")}</legend>
+          <label className="inline-check">
+            <input type="radio" checked={!useWider} onChange={() => setUseWider(false)} /> {t("export.onlyThis")}（{source.scope}）
+          </label>
+          <label className="inline-check">
+            <input type="radio" checked={useWider} onChange={() => setUseWider(true)} /> {source.wider.label}（{source.wider.scope}）
+          </label>
+        </fieldset>
+      ) : (
+        <p>
+          {t("export.scope")}：<b>{scope}</b>
+        </p>
+      )}
       <p className="muted small">{t("export.scopeHint")}</p>
       <fieldset className="export-group">
         <legend>{t("export.format")}</legend>

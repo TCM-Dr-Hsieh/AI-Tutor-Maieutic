@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import find_images, is_external, setup_console, write_json  # noqa: E402
+from _common import code_spans, find_images, is_external, normalize_link_target, setup_console, write_json  # noqa: E402
 
 MIN_IMAGE_PX = 80  # 小於這個尺寸的圖片（圖示、裝飾線）略過
 SPARSE_TEXT_CHARS = 60  # 一頁少於這麼多字，視為掃描頁或圖表頁，輸出頁面截圖
@@ -184,6 +184,49 @@ def extract_docx(src: Path, out: Path, stem: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
+# 行內寫法的路徑：<路徑> 或不含空白的路徑；路徑裡可以有成對的括號（diagram(1).svg）與跳脫的括號（CommonMark 規則）
+_INLINE_TARGET_RE = re.compile(r"(\]\(\s*)(?:<([^>\n]+)>|((?:\\.|[^()\s<\\]|\((?:\\.|[^()\s\\])*\))+))")
+# 參照式定義：前面可以有縮排、引文符號、清單符號（定義寫在清單項目或引文裡也算），路徑可以在下一行
+_DEFINITION_TARGET_RE = re.compile(
+    r"^((?:[ \t]*(?:>|[-*+]|\d{1,9}[.)])(?=[ \t]|$)[ \t]?)*[ \t]*\[[^\]\n]+\]:[ \t]*(?:\r?\n(?:[ \t]*>[ \t]?)*[ \t]*)?)(?:<([^>\n]+)>|(\S+))",
+    re.M,
+)
+
+
+def rewrite_image_targets(text: str, mapping: dict[str, str]) -> str:
+    """把圖片路徑換成新位置（mapping：原路徑 → 新路徑）：行內寫法 ](路徑)、](<路徑>)，
+    以及參照式定義 [名稱]: 路徑（路徑在同一行或下一行，也可以寫在引文 > 裡）。
+    每種寫法只掃描一次、依原路徑查表：某張圖的新路徑剛好等於另一張圖的原路徑時，也不會連鎖改錯。"""
+    if not mapping:
+        return text
+    # 程式碼（區塊、行內程式碼，包括跨行的）先換成佔位符號，改寫完再放回：程式碼範例裡同名的路徑不會被改到
+    kept: list[str] = []
+    parts: list[str] = []
+    last = 0
+    for a, b in code_spans(text):
+        if a < last:
+            continue
+        kept.append(text[a:b])
+        parts += [text[last:a], f"\ue000{len(kept) - 1}\ue001"]
+        last = b
+    masked = "".join(parts) + text[last:]
+
+    def lookup(raw: str) -> str | None:
+        # 先照原文找，再用解析後的路徑找（my%20pic.png、a\_b.png 這類寫法）
+        return mapping.get(raw) or mapping.get(normalize_link_target(raw))
+
+    def sub(m: re.Match[str]) -> str:
+        bracketed, plain = m.group(2), m.group(3)
+        new = lookup(bracketed if bracketed is not None else plain)
+        if new is None:
+            return m.group(0)
+        # 新路徑有空白或括號時要用 <> 包起來，Markdown 才讀得對
+        return f"{m.group(1)}<{new}>" if bracketed is not None or re.search(r"[\s()<>]", new) else f"{m.group(1)}{new}"
+
+    rewritten = _DEFINITION_TARGET_RE.sub(sub, _INLINE_TARGET_RE.sub(sub, masked))
+    return re.sub("\ue000(\\d+)\ue001", lambda m: kept[int(m.group(1))], rewritten)
+
+
 def extract_text(src: Path, out: Path, stem: str) -> dict:
     raw = src.read_bytes()
     for enc in ("utf-8-sig", "utf-8", "cp950", "big5", "gb18030", "latin-1"):
@@ -192,21 +235,38 @@ def extract_text(src: Path, out: Path, stem: str) -> dict:
             break
         except UnicodeDecodeError:
             continue
+    # 統一換行：Windows 的 \r\n 原樣寫回文字檔會變成 \r\r\n（多出空行）
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     images: list[str] = []
     if src.suffix.lower() in (".md", ".markdown"):
         img_dir = out / "images" / stem
+        done: set[str] = set()
+        mapping: dict[str, str] = {}  # 原路徑（照原文寫法）→ 複製後的路徑；最後一次改寫
+        copied: dict[Path, str] = {}  # 來源圖片的實際路徑 → 複製後的路徑（同一張圖只複製一次）
+        names: set[str] = set()  # 已經用掉的檔名（不分大小寫：Windows 上 A.png 和 a.png 是同一個檔）
         for _alt, target in find_images(text):
-            if is_external(target):
+            if is_external(target) or target in done:
                 continue
+            done.add(target)
             p = (src.parent / target).resolve()
             if not p.is_file():
                 continue
-            img_dir.mkdir(parents=True, exist_ok=True)
-            dest = img_dir / p.name
-            shutil.copyfile(p, dest)
-            rel = dest.relative_to(out).as_posix()
-            images.append(rel)
-            text = text.replace(f"]({target})", f"]({rel})")
+            rel = copied.get(p)
+            if rel is None:
+                # 不同資料夾的同名圖片（a/diagram.svg、b/diagram.svg）各自保留：後來的改名 diagram-2.svg
+                img_dir.mkdir(parents=True, exist_ok=True)
+                dest = img_dir / p.name
+                n = 2
+                while dest.name.lower() in names:
+                    dest = img_dir / f"{p.stem}-{n}{p.suffix}"
+                    n += 1
+                names.add(dest.name.lower())
+                shutil.copyfile(p, dest)
+                rel = dest.relative_to(out).as_posix()
+                copied[p] = rel
+                images.append(rel)
+            mapping[target] = rel
+        text = rewrite_image_targets(text, mapping)
     (out / f"{stem}.md").write_text(text, encoding="utf-8")
     return {"chars": len(text), "images": images}
 

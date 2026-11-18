@@ -3,6 +3,7 @@
  * 只新增、不修改；每台裝置寫自己的檔案，同步時直接合併，不會衝突。刪除一刷時紀錄保留。
  */
 import { joinPath, readText, tryReadJson, writeJson, writeText, type FileStore } from "../storage/fs";
+import { enqueueSave } from "../storage/saveQueue";
 import { PROJECTS_DIR } from "../projects/projects";
 import { uid } from "./attempts";
 import { sessionKey } from "./types";
@@ -63,10 +64,15 @@ export function resetDeviceIdCache(): void {
   deviceIdPromise = null;
 }
 
-export async function appendRecord(store: FileStore, record: AssessmentRecord): Promise<void> {
+/** 加一筆評分紀錄。beforeWrite：讀完舊檔、真正寫入前的檢查（已經按了 ⏹ 就丟出錯誤，不寫入） */
+export function appendRecord(store: FileStore, record: AssessmentRecord, beforeWrite?: () => void): Promise<void> {
   const path = joinPath(analyticsDir(record.projectId), `${record.deviceId}.jsonl`);
-  const old = (await store.exists(path)) ? await readText(store, path) : "";
-  await writeText(store, path, `${old}${JSON.stringify(record)}\n`);
+  // 排進寫入佇列：同一個檔一次寫一筆；刪除專案時會等它，也會擋掉刪除後才到的寫入
+  return enqueueSave(path, async () => {
+    const old = (await store.exists(path)) ? await readText(store, path) : "";
+    beforeWrite?.();
+    await writeText(store, path, `${old}${JSON.stringify(record)}\n`);
+  });
 }
 
 /** 讀出專案的所有評分紀錄（合併所有裝置），依時間排序。壞掉的行略過。 */

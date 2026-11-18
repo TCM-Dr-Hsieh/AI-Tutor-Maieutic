@@ -1944,3 +1944,65 @@ body.resizing canvas {
   font-size: 11px;
   color: #6b7280;
 }
+
+/* ---- ⏹ 停止鈕（參考 TCM-Meridian：送出旁邊固定一顆，AI 工作中才能按）---- */
+.composer-send {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.stop-btn {
+  min-width: 0;
+  padding: 4px 10px;
+  color: var(--faint);
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.stop-btn.active {
+  color: #fff;
+  background: #ea580c;
+  border-color: #ea580c;
+}
+.stop-btn.active:hover {
+  background: #c2410c;
+}
+.msg-assistant .bubble.stopped {
+  background: #fff7ed;
+  border: 1px dashed #fdba74;
+  color: #9a3412;
+}
+
+/* ---- 已移除的節點（SPEC §5.8）---- */
+.orphan-side {
+  margin: 4px 0 2px 6px;
+}
+.orphan-toggle {
+  color: #cbd5e1;
+  font-size: 12.5px;
+}
+.orphan-session .tree-text {
+  color: #94a3b8;
+  font-size: 12px;
+}
+.orphan-page {
+  max-width: 900px;
+}
+.orphan-board {
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  margin: 10px 0;
+}
+.orphan-chat summary {
+  cursor: pointer;
+  margin: 6px 0;
+}
+.orphan-msg {
+  padding: 6px 10px;
+  border-left: 3px solid var(--line);
+  margin: 6px 0;
+}
+.orphan-msg.user {
+  border-left-color: var(--accent);
+}

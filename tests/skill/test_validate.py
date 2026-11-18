@@ -56,6 +56,16 @@ def test_pack_json_field_errors(pack: Path):
         assert needle in errs
 
 
+def test_chapter_id_work_is_reserved(pack: Path):
+    # 學習包根目錄的 work/ 是放中間產物的地方，打包時會略過，所以章節 id 不能叫 work
+    def change(d):
+        d["chapters"][0]["id"] = "work"
+
+    edit_pack_json(pack, change)
+    errs = "\n".join(messages(validate(pack), "error"))
+    assert "保留名稱「work」" in errs
+
+
 def test_chapter_without_sections_and_duplicate_ids(pack: Path):
     def change(d):
         d["chapters"].append({"id": "ch01", "title": "重複", "sections": []})

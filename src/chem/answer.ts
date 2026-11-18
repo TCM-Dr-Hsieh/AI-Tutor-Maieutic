@@ -7,7 +7,7 @@
 import { fencedBlocks } from "../pack/markdown";
 import { FIGURE_LINE_RE, readFigureMeta } from "../figure/svgFile";
 import { NON_STUDENT_SOURCES, type LineBlame } from "../lib/history";
-import { sameMoleculeWith, splitComponents } from "./engine";
+import { canonicalWith, sameMoleculeWith, splitComponents } from "./engine";
 import { loadRDKit } from "./rdkit";
 import { parseReaction } from "./reaction";
 import type { ChemSpec } from "./spec";
@@ -19,15 +19,35 @@ export interface FoundStructures {
   structures: string[];
 }
 
-function finalProducts(spec: ChemSpec): string[] {
+/** 係數最多算到幾個（避免異常大的數字讓配對變慢） */
+const MAX_COEF = 20;
+
+/** 係數（「2」）代表幾個；沒有或不合理時算 1 個 */
+function coefCount(coef: string | undefined): number {
+  const n = coef && /^\d+$/.test(coef) ? Number(coef) : 1;
+  return Math.min(Math.max(n, 1), MAX_COEF);
+}
+
+export function finalProducts(spec: ChemSpec): string[] {
   let lastArrow = -1;
   spec.items.forEach((it, i) => {
     if (it.type === "arrow") lastArrow = i;
   });
-  return spec.items
-    .slice(lastArrow + 1)
-    .flatMap((it) => (it.type === "mol" ? [it.molfile ?? it.smiles ?? ""] : []))
-    .filter(Boolean);
+  // 反應式轉成的化學圖：係數是分子前面的一個數字文字（2 [Cl-] → 兩個 [Cl-]）
+  const out: string[] = [];
+  let coef: string | undefined;
+  for (const it of spec.items.slice(lastArrow + 1)) {
+    if (it.type === "text" && /^\d+$/.test(it.text.trim())) {
+      coef = it.text.trim();
+      continue;
+    }
+    if (it.type === "mol") {
+      const s = it.molfile ?? it.smiles ?? "";
+      if (s) for (let k = 0; k < coefCount(coef); k++) out.push(s);
+    }
+    coef = undefined;
+  }
+  return out;
 }
 
 /** 學生最後畫的結構；白板上沒有學生畫的結構時回傳 null。 */
@@ -54,7 +74,8 @@ export function findStudentStructures(markdown: string, blame: LineBlame[], figu
       last.tokens.forEach((t, k) => {
         if (t.kind === "arrow") start = k + 1;
       });
-      const s = last.tokens.slice(start).flatMap((t) => (t.kind === "species" && t.species === "smiles" ? [t.value] : []));
+      // 係數算成那麼多個：2 [Cl-] 和 [Cl-] + [Cl-] 一樣
+      const s = last.tokens.slice(start).flatMap((t) => (t.kind === "species" && t.species === "smiles" ? Array<string>(coefCount(t.coef)).fill(t.value) : []));
       if (s.length) found.push({ line: b.firstLine + last.line - 1, where: "reaction", structures: s });
     }
   }
@@ -83,7 +104,51 @@ export interface StructureCheck {
 export async function checkStructureAnswer(answers: string[], found: FoundStructures | null): Promise<StructureCheck> {
   if (!found) return { answers, found, matched: null, missing: [] };
   const rdkit = await loadRDKit();
-  const candidates = found.structures.flatMap(splitComponents);
-  const missing = answers.filter((a) => !candidates.some((c) => sameMoleculeWith(rdkit, a, c) === true));
+  // Molfile 先轉成 SMILES 才能拆成分（同一份 Molfile 可能畫了好幾個成分）
+  const smilesOf = (s: string) => (s.includes("\n") ? (canonicalWith(rdkit, s) ?? s) : s);
+  const structures = found.structures.map(smilesOf);
+  const candidates = structures.flatMap(splitComponents);
+  const cache = new Map<string, boolean>();
+  const same = (part: string, j: number): boolean => {
+    const key = `${j}|${part}`;
+    let v = cache.get(key);
+    if (v === undefined) cache.set(key, (v = sameMoleculeWith(rdkit, part, candidates[j]) === true));
+    return v;
+  };
+  /**
+   * 所有參考答案一起配對（例如兩個 [Cl-] 分開列在 answerSmiles，或寫在同一項 [Ca+2].[Cl-].[Cl-]）：
+   * 每個參考成分都要配到「不同的」學生成分，學生畫的同一個成分不能重複使用。
+   * 用二分圖最大配對（增廣路徑）：後面的參考成分可以把前面已經配好的改派到別的學生成分，
+   * 例如沒指定立體構型的答案先佔了指定構型答案唯一能配的成分時會讓出來，結果不受學生畫的順序影響。
+   * 一個參考答案的成分配不齊時，這個答案列為缺少，已經配好的其他答案不受影響。
+   */
+  const refParts: string[] = [];
+  const owner = new Array<number>(candidates.length).fill(-1); // 學生成分 j 配給了第幾個參考成分
+  const augment = (k: number, seen: Set<number>): boolean => {
+    for (let j = 0; j < candidates.length; j++) {
+      if (seen.has(j) || !same(refParts[k], j)) continue;
+      seen.add(j);
+      if (owner[j] === -1 || augment(owner[j], seen)) {
+        owner[j] = k;
+        return true;
+      }
+    }
+    return false;
+  };
+  const missing = answers.filter((a) => {
+    const parts = splitComponents(smilesOf(a));
+    if (!parts.length) return true;
+    const saved = [...owner];
+    const start = refParts.length;
+    refParts.push(...parts);
+    for (let k = start; k < refParts.length; k++) {
+      if (augment(k, new Set())) continue;
+      // 配不齊：還原，這個答案列為缺少
+      owner.splice(0, owner.length, ...saved);
+      refParts.length = start;
+      return true;
+    }
+    return false;
+  });
   return { answers, found, matched: missing.length === 0, missing };
 }

@@ -5,8 +5,9 @@
  *   tutor/conversations/index.json         對話清單（含刪除標記）
  *   tutor/conversations/<id>/note.md …     白板、圖檔、diff 點、對話（和每一刷同一個格式）
  */
-import { joinPath, readText, tryReadJson, writeJson, writeText, type FileStore } from "../storage/fs";
-import { loadAttemptAt, saveAttemptAt, uid } from "../session/attempts";
+import { joinPath, readJsonIfExists, readText, writeJson, writeText, type FileStore } from "../storage/fs";
+import { enqueueSave } from "../storage/saveQueue";
+import { deleteFolderSafely, loadAttemptAt, saveAttemptAt, uid, type ViewSave } from "../session/attempts";
 import type { Attempt, AttemptMeta } from "../session/types";
 
 export const TUTOR_DIR = "tutor";
@@ -25,9 +26,17 @@ interface ConversationIndex {
 
 export const conversationDir = (id: string): string => joinPath(CONV_DIR, id);
 
+/** 對話清單。不存在時是空的；存在但讀不出來就丟出錯誤（不能當成空清單，否則建立新對話會把清單蓋掉） */
 async function readIndex(store: FileStore): Promise<ConversationIndex> {
-  return (await tryReadJson<ConversationIndex>(store, INDEX)) ?? { conversations: [] };
+  try {
+    return (await readJsonIfExists<ConversationIndex>(store, INDEX)) ?? { conversations: [] };
+  } catch (e) {
+    throw new Error(`讀不到總導師的對話清單（${(e as Error).message}），請稍後再試。`);
+  }
 }
+
+/** 改對話清單：排進寫入佇列，一次改一筆 */
+const updateIndex = <T>(job: () => Promise<T>): Promise<T> => enqueueSave(INDEX, job);
 
 /** 畫面上顯示的對話：最新的在最上面（不含已刪除的） */
 export async function listConversations(store: FileStore): Promise<{ list: ConversationMeta[]; lastId?: string }> {
@@ -56,41 +65,51 @@ export function nextConversationName(all: ConversationMeta[], now: Date): string
   return `對話 ${Math.max(max, 0) + 1} ${shortTime(now)}`;
 }
 
-export async function createConversation(store: FileStore, name?: string, now = new Date()): Promise<ConversationMeta> {
-  const idx = await readIndex(store);
-  const meta: ConversationMeta = { id: uid(), name: name?.trim().slice(0, 40) || nextConversationName(idx.conversations, now), createdAt: now.toISOString() };
-  await writeJson(store, INDEX, { conversations: [...idx.conversations, meta], lastId: meta.id } satisfies ConversationIndex);
-  return meta;
-}
-
-export async function renameConversation(store: FileStore, id: string, name: string): Promise<void> {
-  const clean = name.trim().slice(0, 40);
-  if (!clean) return;
-  const idx = await readIndex(store);
-  await writeJson(store, INDEX, { ...idx, conversations: idx.conversations.map((c) => (c.id === id ? { ...c, name: clean } : c)) });
-}
-
-export async function deleteConversation(store: FileStore, id: string): Promise<void> {
-  const idx = await readIndex(store);
-  const now = new Date().toISOString();
-  await writeJson(store, INDEX, {
-    conversations: idx.conversations.map((c) => (c.id === id ? { ...c, deleted: true, deletedAt: now } : c)),
-    lastId: idx.lastId === id ? undefined : idx.lastId,
+export function createConversation(store: FileStore, name?: string, now = new Date()): Promise<ConversationMeta> {
+  return updateIndex(async () => {
+    const idx = await readIndex(store);
+    const meta: ConversationMeta = { id: uid(), name: name?.trim().slice(0, 40) || nextConversationName(idx.conversations, now), createdAt: now.toISOString() };
+    await writeJson(store, INDEX, { conversations: [...idx.conversations, meta], lastId: meta.id } satisfies ConversationIndex);
+    return meta;
   });
-  await store.remove(conversationDir(id));
 }
 
-export async function setLastConversation(store: FileStore, id: string): Promise<void> {
-  const idx = await readIndex(store);
-  if (idx.lastId !== id) await writeJson(store, INDEX, { ...idx, lastId: id });
+export function renameConversation(store: FileStore, id: string, name: string): Promise<void> {
+  const clean = name.trim().slice(0, 40);
+  if (!clean) return Promise.resolve();
+  return updateIndex(async () => {
+    const idx = await readIndex(store);
+    await writeJson(store, INDEX, { ...idx, conversations: idx.conversations.map((c) => (c.id === id ? { ...c, name: clean } : c)) });
+  });
+}
+
+export function deleteConversation(store: FileStore, id: string): Promise<void> {
+  return updateIndex(async () => {
+    const idx = await readIndex(store);
+    const now = new Date().toISOString();
+    // 封鎖寫入、等排隊中的存檔、刪除、丟掉待存稿（晚到的存檔、匯出前的重存都不會把它寫回來）
+    await deleteFolderSafely(store, conversationDir(id), async () => {
+      await writeJson(store, INDEX, {
+        conversations: idx.conversations.map((c) => (c.id === id ? { ...c, deleted: true, deletedAt: now } : c)),
+        lastId: idx.lastId === id ? undefined : idx.lastId,
+      });
+    });
+  });
+}
+
+export function setLastConversation(store: FileStore, id: string): Promise<void> {
+  return updateIndex(async () => {
+    const idx = await readIndex(store);
+    if (idx.lastId !== id) await writeJson(store, INDEX, { ...idx, lastId: id });
+  });
 }
 
 export function loadConversation(store: FileStore, id: string): Promise<Attempt> {
   return loadAttemptAt(store, conversationDir(id), id);
 }
 
-export function saveConversation(store: FileStore, a: Attempt, written: Set<string>): Promise<number> {
-  return saveAttemptAt(store, conversationDir(a.id), a, written);
+export function saveConversation(store: FileStore, a: Attempt, written: Set<string>, view?: ViewSave): Promise<number> {
+  return saveAttemptAt(store, conversationDir(a.id), a, written, view);
 }
 
 // ---- 學習者畫像 ----

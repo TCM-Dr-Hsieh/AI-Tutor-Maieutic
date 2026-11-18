@@ -160,8 +160,16 @@ export async function toWav16k(blob: Blob): Promise<Uint8Array> {
   }
 }
 
-/** 開始錄音；stop 後把 WAV 交給 transcribe，辨識出的文字回呼 onText */
-export async function startAsrSpeech(h: SpeechHandlers, transcribe: (wav: Uint8Array) => Promise<string>): Promise<SpeechSession | null> {
+/**
+ * 開始錄音；stop 後把 WAV 交給 transcribe，辨識出的文字回呼 onText。
+ * cancel()（例如離開頁面）在任何階段都有效：錄音中、轉檔中、辨識中都會停下，不送出、不回呼。
+ * convert 只給測試替換（預設用 Web Audio 轉成 16 kHz WAV）。
+ */
+export async function startAsrSpeech(
+  h: SpeechHandlers,
+  transcribe: (wav: Uint8Array, signal: AbortSignal) => Promise<string>,
+  convert: (blob: Blob) => Promise<Uint8Array> = toWav16k,
+): Promise<SpeechSession | null> {
   let stream: MediaStream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -173,6 +181,8 @@ export async function startAsrSpeech(h: SpeechHandlers, transcribe: (wav: Uint8A
   const chunks: Blob[] = [];
   const recorder = new MediaRecorder(stream);
   let cancelled = false;
+  /** 取消時中止辨識請求 */
+  const abort = new AbortController();
   const release = () => stream.getTracks().forEach((t) => t.stop());
   const timer = setTimeout(() => recorder.state === "recording" && recorder.stop(), ASR_MAX_SECONDS * 1000);
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
@@ -187,13 +197,16 @@ export async function startAsrSpeech(h: SpeechHandlers, transcribe: (wav: Uint8A
         return;
       }
       h.onTranscribing?.();
-      const text = await transcribe(await toWav16k(blob));
+      const wav = await convert(blob);
+      if (cancelled) return; // 轉檔時已經取消（例如離開頁面）：不送出
+      const text = await transcribe(wav, abort.signal);
+      if (cancelled) return; // 辨識時已經取消：結果不要寫進來
       if (text) h.onText(text);
       else h.onError("no-speech", ERROR_TEXT["no-speech"]);
     } catch (e) {
-      if ((e as Error).name !== "AbortError") h.onError("failed", `${ERROR_TEXT.failed}：${(e as Error).message}`);
+      if (!cancelled && (e as Error).name !== "AbortError") h.onError("failed", `${ERROR_TEXT.failed}：${(e as Error).message}`);
     } finally {
-      h.onEnd();
+      if (!cancelled) h.onEnd();
     }
   };
   recorder.start();
@@ -201,6 +214,7 @@ export async function startAsrSpeech(h: SpeechHandlers, transcribe: (wav: Uint8A
     stop: () => recorder.state === "recording" && recorder.stop(),
     cancel: () => {
       cancelled = true;
+      abort.abort();
       clearTimeout(timer);
       if (recorder.state === "recording") recorder.stop();
       else release();

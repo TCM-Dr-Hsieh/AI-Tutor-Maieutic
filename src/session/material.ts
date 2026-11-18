@@ -4,7 +4,8 @@
  */
 import { findImages, isExternal, resolveInside, splitFrontMatter } from "../pack/markdown";
 import { PROJECTS_DIR, packPath } from "../projects/projects";
-import { joinPath, readText, tryReadJson, writeJson, type FileStore } from "../storage/fs";
+import { joinPath, readJsonIfExists, readText, tryReadJson, writeJson, type FileStore } from "../storage/fs";
+import { enqueueSave } from "../storage/saveQueue";
 import { mimeOf } from "../app/usePackMarkdown";
 import { sessionKey, type SessionRef } from "./types";
 
@@ -120,11 +121,14 @@ export async function loadOverrides(store: FileStore, projectId: string): Promis
   return (await tryReadJson<Overrides>(store, overridesPath(projectId))) ?? {};
 }
 
-export async function saveSessionGuidance(store: FileStore, projectId: string, s: SessionRef, text: string): Promise<void> {
-  const o = await loadOverrides(store, projectId);
-  const guidance = { ...(o.guidance ?? {}) };
-  const clean = text.trim().slice(0, 2000);
-  if (clean) guidance[sessionKey(s)] = clean;
-  else delete guidance[sessionKey(s)];
-  await writeJson(store, overridesPath(projectId), { ...o, guidance });
+export function saveSessionGuidance(store: FileStore, projectId: string, s: SessionRef, text: string): Promise<void> {
+  // 排進寫入佇列（刪除專案時會等它，也會擋掉刪除後才到的寫入）；讀不出原檔就不寫，免得蓋掉其他節點的指引
+  return enqueueSave(overridesPath(projectId), async () => {
+    const o = (await readJsonIfExists<Overrides>(store, overridesPath(projectId))) ?? {};
+    const guidance = { ...(o.guidance ?? {}) };
+    const clean = text.trim().slice(0, 2000);
+    if (clean) guidance[sessionKey(s)] = clean;
+    else delete guidance[sessionKey(s)];
+    await writeJson(store, overridesPath(projectId), { ...o, guidance });
+  });
 }

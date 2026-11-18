@@ -61,6 +61,21 @@ export const DEFAULT_SETTINGS: Settings = {
 const KEY = "wb.settings.v1";
 export const SETTINGS_KEY = KEY;
 
+const isFreeId = (id: string) => /:free$/.test(id.trim()) || id.trim() === "openrouter/free";
+
+/**
+ * 免費模式（SPEC §16.3）：家教與各角色都是免費模型（或空白＝用家教的），而且沒有付費的產圖模型。
+ * 只把家教改成 :free、產圖仍是付費模型時，不算免費模式（不能標示「🆓 免費模式」）。
+ */
+export function isFreeSetup(s: Settings): boolean {
+  const roles = [s.redPenModel, s.assessModel, s.coverageModel, s.quizModel, s.reviewModel, s.mentorModel];
+  return isFreeId(s.agentModel) && !s.imageModel.trim() && roles.every((m) => !m?.trim() || isFreeId(m));
+}
+
+function withFreeMode(s: Settings): Settings {
+  return { ...s, freeMode: isFreeSetup(s) };
+}
+
 export function loadSettings(): Settings {
   let saved: Partial<Settings> = {};
   try {
@@ -68,7 +83,7 @@ export function loadSettings(): Settings {
   } catch {
     saved = {};
   }
-  return { ...DEFAULT_SETTINGS, ...migrate(saved) };
+  return withFreeMode({ ...DEFAULT_SETTINGS, ...migrate(saved) });
 }
 
 /**
@@ -79,7 +94,7 @@ export function readStoredSettings(raw?: string | null): Settings | null {
   try {
     const text = raw === undefined ? localStorage.getItem(KEY) : raw;
     if (!text) return null;
-    return { ...DEFAULT_SETTINGS, ...migrate(JSON.parse(text) as Partial<Settings>) };
+    return withFreeMode({ ...DEFAULT_SETTINGS, ...migrate(JSON.parse(text) as Partial<Settings>) });
   } catch {
     return null;
   }
@@ -112,6 +127,11 @@ function migrate(saved: Partial<Settings> & { mentorToolLimit?: number }): Parti
 export function roleModel(s: Settings, role: ModelRole): string {
   const own = s[ROLE_KEY[role]];
   return (typeof own === "string" && own.trim()) || s.agentModel;
+}
+
+/** 改了金鑰、網址或使用 AI 的同意：進行中的 AI 工作要停止（SPEC §16.4） */
+export function aiAccessChanged(a: Settings, b: Settings): boolean {
+  return a.apiKey !== b.apiKey || a.baseUrl !== b.baseUrl || hasAiConsent(a) !== hasAiConsent(b);
 }
 
 /** 是否已同意使用目前設定的 AI 服務（換了 API 網址就不算） */

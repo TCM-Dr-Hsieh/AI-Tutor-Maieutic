@@ -23,7 +23,7 @@ import {
   iterLectures,
   type LectureRef,
 } from "./types";
-import { codeFenceMask, countDisplayMath, fencedBlocks, findImages, isExternal, parseSlides, resolveInside, splitFrontMatter, splitLines, textLength } from "./markdown";
+import { codeFenceMask, fencedBlocks, findImages, isExternal, parseSlides, resolveInside, splitFrontMatter, splitLines, textLength, unpairedDisplayMath } from "./markdown";
 import { parseReaction } from "../chem/reaction";
 import { SMILES_CHARS } from "../chem/smiles";
 
@@ -151,7 +151,7 @@ class Checker {
     const lines = splitLines(text);
     const { mask, unclosed } = codeFenceMask(lines);
     if (unclosed) this.error(path, "``` 程式碼區塊沒有關閉");
-    if (countDisplayMath(text) % 2) this.error(path, "$$ 不成對");
+    if (unpairedDisplayMath(text)) this.error(path, "$$ 不成對");
     for (const [alt, target] of findImages(text)) {
       const label = `圖片「${target}」`;
       if (isExternal(target)) {
@@ -237,7 +237,8 @@ class Checker {
       }
       const cid = ch.id;
       if (!isStr(cid) || !NODE_ID_RE.test(cid)) this.error(P, `${where}.id 必須符合 [a-z0-9][a-z0-9-]{0,40}`);
-      else if (cid === "overview" || cid === "images") this.error(P, `${where}.id 不能用保留名稱「${cid}」`);
+      else if (cid === "overview" || cid === "images" || cid === "work")
+        this.error(P, `${where}.id 不能用保留名稱「${cid}」${cid === "work" ? "（學習包根目錄的 work/ 是放中間產物的地方，打包時會略過）" : ""}`);
       else if (seenCh.has(cid)) this.error(P, `${where}.id「${cid}」重複`);
       else seenCh.add(cid);
       if (!nonEmpty(ch.title)) this.error(P, `${where}.title 必填`);

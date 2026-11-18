@@ -104,10 +104,21 @@ function mathPlugin(md: MarkdownItT): void {
   md.renderer.rules.math_block = (tokens: Token[], idx: number) => `<div class="math-block">${renderTex(tokens[idx].content, true)}</div>\n`;
 }
 
-const md = new MarkdownIt({ html: false, linkify: true, breaks: true, typographer: false });
-md.use(mathPlugin);
-// 中文：讓 **粗體**緊接全形標點或中文字時也能正確結束（CommonMark 的 CJK 問題）
-md.use(cjkFriendly);
+function createMarkdownIt(): MarkdownItT {
+  const m = new MarkdownIt({ html: false, linkify: true, breaks: true, typographer: false });
+  m.use(mathPlugin);
+  // 中文：讓 **粗體**緊接全形標點或中文字時也能正確結束（CommonMark 的 CJK 問題）
+  m.use(cjkFriendly);
+  return m;
+}
+
+const md = createMarkdownIt();
+/**
+ * 檢查器用的解析器：規則和顯示時完全一樣，只是不把跳脫字元合併回一般文字——
+ * `\$\$` 顯示成字面上的 $$，檢查時才分得出它不是公式符號。
+ */
+const scanMd = createMarkdownIt();
+scanMd.core.ruler.disable("text_join");
 
 const defaultFence = md.renderer.rules.fence!;
 md.renderer.rules.fence = (tokens, idx, options, env, self) => {
@@ -138,6 +149,19 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   token.attrSet("loading", "lazy");
   return defaultImage(tokens, idx, options, env, self);
 };
+
+/**
+ * 只解析、不輸出 HTML：學習包檢查器與圖片收集用，判斷「哪些行是程式碼、引用了哪些圖」和顯示時完全一致
+ * （引文、巢狀、縮排、列表裡的程式碼、參照式圖片都照 markdown-it 的規則）。
+ */
+export function parseMarkdown(text: string): Token[] {
+  return scanMd.parse(text, {});
+}
+
+/** 連結網址轉回原本的寫法（markdown-it 會把空白、中文編碼成 %XX） */
+export function linkTextOf(url: string): string {
+  return scanMd.normalizeLinkText(url);
+}
 
 export function renderMarkdown(text: string, resolveAsset?: AssetResolver): string {
   return md.render(text, { resolveAsset });

@@ -5,12 +5,12 @@
 import type { PendingFile, AttachmentAccessUi } from "../app/ChatAttachments";
 import type { AiAccess } from "../app/ai";
 import type { VoiceAccess } from "../components/useVoice";
-import { transcribeAudio } from "../agent/openrouter";
+import { ensureActive, transcribeAudio } from "../agent/openrouter";
 import { imageNaturalSize, prepareRaster, readFileAsDataUrl } from "../figure/browser";
 import { DEFAULT_SETTINGS } from "../lib/settings";
 import type { FileStore } from "../storage/fs";
 import { renderPdfPage } from "./extract";
-import { base64ToBytes, bytesToBase64, bytesToDataUrl, readAttachmentBytes, readDocText, saveAttachment, type PrepareImage } from "./store";
+import { base64ToBytes, bytesToBase64, bytesToDataUrl, readAttachmentBytes, readDocText, removeAttachments, saveAttachment, type PrepareImage } from "./store";
 import { IMAGE_MAX_SIDE, type Attachment } from "./types";
 import { toTaiwanTraditional } from "../lib/zhConvert";
 
@@ -34,9 +34,15 @@ function prepareImage(keepPng: boolean): PrepareImage {
 /** 送出時把等待中的附件存進這一刷（或總導師對話）的資料夾；任何一個失敗就丟出錯誤 */
 export async function savePending(store: FileStore, dir: string, files: PendingFile[]): Promise<Attachment[]> {
   const out: Attachment[] = [];
-  for (const f of files) {
-    const bytes = new Uint8Array(await f.blob.arrayBuffer());
-    out.push(await saveAttachment(store, dir, { name: f.name, type: f.type, bytes }, { prepareImage: prepareImage(!!f.sketch), sketch: f.sketch }));
+  try {
+    for (const f of files) {
+      const bytes = new Uint8Array(await f.blob.arrayBuffer());
+      out.push(await saveAttachment(store, dir, { name: f.name, type: f.type, bytes }, { prepareImage: prepareImage(!!f.sketch), sketch: f.sketch }));
+    }
+  } catch (e) {
+    // 中途有一個失敗：這次已經存好的也刪掉（不留下沒有對話紀錄的檔案），草稿與附件留在輸入框
+    await removeAttachments(store, dir, out).catch(() => undefined);
+    throw e;
   }
   return out;
 }
@@ -75,22 +81,31 @@ export function voiceAccess(ai: AiAccess): VoiceAccess {
   return {
     mode: asr ? "asr" : "browser",
     transcribe: asr
-      ? async (wav) => {
+      ? async (wav, cancelled) => {
           // 供應商的回應時間很不穩（實測 1 秒～3 分鐘）：20 秒沒回應就重送一次，再等 40 秒
           const audio = bytesToBase64(wav);
           for (const [i, ms] of ASR_TIMEOUTS_MS.entries()) {
+            if (cancelled.aborted) throw new DOMException("已取消", "AbortError");
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), ms);
+            // 使用者取消（離開頁面、再按一下 🎤）：中止這次請求
+            const onCancel = () => controller.abort();
+            cancelled.addEventListener("abort", onCancel);
             try {
               const { settings, llm } = await ai.connect(controller.signal, "語音辨識");
               const text = await transcribeAudio(llm, settings.asrModel.trim() || DEFAULT_SETTINGS.asrModel, audio, "wav", "zh");
-              // 辨識模型常輸出簡體字：轉成繁體（台灣用語）
-              return await toTaiwanTraditional(text);
+              // 辨識模型常輸出簡體字：轉成繁體（台灣用語；第一次要載入字典，會花一點時間）
+              const out = await toTaiwanTraditional(text);
+              // 辨識或轉換時撤回了同意、換了網址或金鑰：結果不採用（ensureActive 會丟出「AI 設定已變更…」）
+              ensureActive(llm);
+              return out;
             } catch (e) {
+              if (cancelled.aborted) throw new DOMException("已取消", "AbortError");
               if (!controller.signal.aborted) throw e;
               if (i === ASR_TIMEOUTS_MS.length - 1) throw new Error("語音辨識服務一直沒有回應，請再試一次，或到「設定」改用瀏覽器內建。");
             } finally {
               clearTimeout(timer);
+              cancelled.removeEventListener("abort", onCancel);
             }
           }
           return "";

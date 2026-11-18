@@ -10,14 +10,14 @@ import ConsentDialog from "../components/ConsentDialog";
 import SettingsDialog from "../components/SettingsDialog";
 import { LlmError } from "../agent/openrouter";
 import { t } from "../i18n";
-import { effectiveApiKey, hasAiConsent, loadDevKey, loadSettings, saveSettings, type Settings } from "../lib/settings";
+import { aiAccessChanged, DEFAULT_SETTINGS, effectiveApiKey, hasAiConsent, isDefaultEndpoint, loadDevKey, loadSettings, saveSettings, type Settings } from "../lib/settings";
 import { loadSettingsWithKey, storeApiKey } from "../lib/secrets";
 import { filesFromZip } from "../pack/sources";
 import type { PackFiles } from "../pack/validate";
 import { loadProjectIndex } from "../projects/projectIndex";
 import { deleteProject, listProjects, setLastNav, touchProject, type ProjectInfo } from "../projects/projects";
 import { latestScores, loadRecords, type AssessmentRecord } from "../session/analytics";
-import { createAttempt, deleteAttempt, listAttempts, renameAttempt, setLastAttempt } from "../session/attempts";
+import { createAttempt, deleteAttempt, listAttempts, onLeftUnsaved, renameAttempt, saveLeftUnsaved, setLastAttempt } from "../session/attempts";
 import { sessionKey, type AttemptMeta, type SessionRef } from "../session/types";
 import { getStore } from "../storage";
 import { ConsentDeclinedError, type AiAccess, type AiConnection } from "./ai";
@@ -26,6 +26,8 @@ import ConfirmDialog from "./ConfirmDialog";
 import ExportDialog, { type ExportSource } from "./ExportDialog";
 import { scopeLabel } from "../export/paths";
 import MentorView from "../mentor/MentorView";
+import OrphanView from "./OrphanView";
+import { findOrphanSessions, type OrphanSession } from "../session/orphans";
 import PaneDivider, { applyLayout, loadLayout, saveLayout } from "./PaneDivider";
 import ProfileEditor from "../mentor/ProfileEditor";
 import { parseGoLink } from "../mentor/data";
@@ -85,6 +87,8 @@ export default function App() {
   /** 左欄收起（SPEC §7.3；記在這台裝置） */
   const [sideCollapsed, setSideCollapsed] = useState(() => !!loadLayout().collapsed);
   useEffect(() => applyLayout(), []);
+  // 已經離開的白板最後一筆沒存成功：提醒（錯誤不能只留在已經關掉的畫面；回到那一刷時會恢復）
+  useEffect(() => onLeftUnsaved((message) => setError(t("session.leftUnsaved", { message }))), []);
   const toggleSide = (collapsed: boolean) => {
     setSideCollapsed(collapsed);
     saveLayout({ ...loadLayout(), collapsed });
@@ -104,11 +108,23 @@ export default function App() {
   settingsRef.current = settings;
   const devKeyRef = useRef(devKey);
   devKeyRef.current = devKey;
+  /**
+   * AI 存取的版本號：撤回或重新同意、換網址或金鑰時加一。每個請求連線時記下，結果回來時版本號不同就不採用
+   * （只比對「當下的設定」不夠：撤回後又同意，設定看起來一樣，但撤回前送出的請求不該再被採用）。
+   */
+  const aiEpoch = useRef(0);
+  const updateSettingsRef = (s: Settings) => {
+    if (aiAccessChanged(settingsRef.current, s)) aiEpoch.current++;
+    settingsRef.current = s;
+  };
   /** 同一個 session 同時只建立一次「第 1 刷」（開發模式的 StrictMode 會執行 effect 兩次） */
   const creating = useRef(new Map<string, Promise<AttemptMeta>>());
   /** 學習總導師：開著的對話或畫像（null = 在專案裡） */
   const [mentor, setMentor] = useState<MentorTarget | null>(null);
   const [conversations, setConversations] = useState<ConversationMeta[]>([]);
+  /** 已移除的節點（SPEC §5.8）：清單，以及目前開著的那一刷 */
+  const [orphans, setOrphans] = useState<OrphanSession[]>([]);
+  const [orphanOpen, setOrphanOpen] = useState<{ o: OrphanSession; attempt: AttemptMeta } | null>(null);
   /** 📋 開的新對話：打開後自動送出的訊息 */
   const [mentorAuto, setMentorAuto] = useState<{ id: string; text: string; mode: MentorAction } | null>(null);
 
@@ -130,7 +146,7 @@ export default function App() {
     // 桌面版：金鑰在 Windows 認證管理員（舊版存在設定裡的會搬過去）
     loadSettingsWithKey()
       .then((s) => {
-        settingsRef.current = s;
+        updateSettingsRef(s);
         setSettings(s);
       })
       .catch((e: unknown) => setError(`讀取金鑰失敗：${(e as Error).message}`));
@@ -146,8 +162,11 @@ export default function App() {
       .then(({ finishBrowserConnect }) => finishBrowserConnect())
       .then((key) => {
         if (!key) return;
-        const s = { ...settingsRef.current, apiKey: key };
-        settingsRef.current = s;
+        // 金鑰是 OpenRouter 的：網址一定改回 OpenRouter；原本用別的服務時要重新同意（不能把金鑰送到舊網址）
+        const cur = settingsRef.current;
+        const wasDefault = isDefaultEndpoint(cur.baseUrl);
+        const s: Settings = { ...cur, apiKey: key, baseUrl: DEFAULT_SETTINGS.baseUrl, aiConsent: wasDefault ? cur.aiConsent : false, consentBaseUrl: wasDefault ? cur.consentBaseUrl : undefined };
+        updateSettingsRef(s);
         saveSettings(s);
         setSettings(s);
       })
@@ -169,6 +188,11 @@ export default function App() {
     loadRecords(store, currentId)
       .then((r) => !cancelled && setRecords(r))
       .catch((e: unknown) => !cancelled && setError((e as Error).message));
+    setOrphans([]);
+    setOrphanOpen(null);
+    findOrphanSessions(store, currentId, pack)
+      .then((o) => !cancelled && setOrphans(o))
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -194,18 +218,26 @@ export default function App() {
 
   const closeDrawer = () => setDrawer(false);
 
+  /** 記住上次的位置：寫進磁碟，也更新記憶體裡的專案資料（「繼續上次的進度」才不會回到舊位置） */
+  const rememberNav = (projectId: string, key: string) => {
+    void setLastNav(store, projectId, key);
+    setProjects((ps) => ps?.map((p) => (p.id === projectId && p.meta ? { ...p, meta: { ...p.meta, lastNav: key } } : p)) ?? ps);
+  };
+
   /** 前往某個位置：只展開所在的路徑，並記住位置（「繼續上次的進度」）。AI 工作中不能切換。 */
   const navigate = useCallback(
     (next: NavTarget) => {
       if (aiBusyRef.current) return;
       setMentor(null);
+      setOrphanOpen(null);
       setTarget(next);
       const keys = new Set(ancestorKeys(next));
       if (next.kind !== "project") keys.add(navKey(next));
       setExpanded(keys);
       closeDrawer();
-      if (currentId && next.kind !== "project") void setLastNav(store, currentId, navKey(next));
+      if (currentId && next.kind !== "project") rememberNav(currentId, navKey(next));
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [currentId, store],
   );
 
@@ -250,6 +282,7 @@ export default function App() {
   const selectProject = (id: string) => {
     if (aiBusyRef.current) return;
     setMentor(null);
+    setOrphanOpen(null);
     setCurrentId(id);
     setTarget(HOME);
     setExpanded(new Set());
@@ -280,8 +313,11 @@ export default function App() {
     return list;
   };
 
+  /** 「＋ 新的一刷」進行中：連按時不要同時建立兩刷（兩次都讀到同一份清單，會蓋掉其中一刷） */
+  const creatingAttempt = useRef(false);
   const newAttempt = async (s: SessionRef) => {
-    if (!currentId || aiBusyRef.current) return;
+    if (!currentId || aiBusyRef.current || creatingAttempt.current) return;
+    creatingAttempt.current = true;
     try {
       await sessionHandle.current?.flush();
       const a = await createAttempt(store, currentId, s);
@@ -289,6 +325,8 @@ export default function App() {
       navigate(sessionTarget(s, a.id));
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      creatingAttempt.current = false;
     }
   };
 
@@ -337,13 +375,16 @@ export default function App() {
 
   const openConversation = (id: string) => {
     if (aiBusyRef.current) return;
+    setOrphanOpen(null);
     setMentor({ kind: "conversation", id });
     closeDrawer();
     void setLastConversation(store, id);
   };
 
+  const creatingConversation = useRef(false);
   const newConversation = async (name?: string, auto?: { text: string; mode: MentorAction }) => {
-    if (aiBusyRef.current) return;
+    if (aiBusyRef.current || creatingConversation.current) return;
+    creatingConversation.current = true;
     try {
       await sessionHandle.current?.flush();
       const c = await createConversation(store, name);
@@ -352,6 +393,8 @@ export default function App() {
       openConversation(c.id);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      creatingConversation.current = false;
     }
   };
 
@@ -395,7 +438,7 @@ export default function App() {
     if (next.kind !== "project") keys.add(navKey(next));
     setExpanded(keys);
     closeDrawer();
-    if (next.kind !== "project") void setLastNav(store, p.id, navKey(next));
+    if (next.kind !== "project") rememberNav(p.id, navKey(next));
   };
 
   const confirmDeleteConversation = async (id: string) => {
@@ -417,14 +460,51 @@ export default function App() {
 
   const currentConversation = mentor?.kind === "conversation" ? conversations.find((c) => c.id === mentor.id) : undefined;
 
-  /** 匯出的範圍：總導師的對話，或專案裡選取的節點 */
-  const exportSource: ExportSource | null = currentConversation
-    ? { title: t("mentor.name"), scope: `${t("mentor.name")}：${currentConversation.name}`, collect: () => collectConversation(store, currentConversation) }
+  /** 匯出前先把目前這一刷（含打字中的內容）存好，才不會讀到舊檔 */
+  const flushNow = async () => {
+    try {
+      await sessionHandle.current?.flush();
+    } catch (e) {
+      throw new Error(`目前這一刷還沒存好，所以沒有匯出（避免匯出舊的內容）：${(e as Error).message}`);
+    }
+    // 剛才離開、最後的內容沒存成功的白板：先重存，存不成功就不匯出
+    await saveLeftUnsaved(store);
+  };
+
+  /** 匯出的範圍：總導師的對話、已移除的節點的某一刷，或專案裡選取的節點 */
+  const exportSource: ExportSource | null = orphanOpen && current && pack
+    ? {
+        title: pack.title,
+        scope: `${t("orphan.short")}：${orphanOpen.o.label} › ${orphanOpen.attempt.name}`,
+        prepare: flushNow,
+        collect: async () => (await import("../export/run")).collectOrphan(store, current.id, pack.title, orphanOpen.o, await loadRecords(store, current.id), orphanOpen.attempt.id),
+        wider: {
+          label: t("orphan.allAttempts"),
+          scope: `${t("orphan.short")}：${orphanOpen.o.label}`,
+          collect: async () => (await import("../export/run")).collectOrphan(store, current.id, pack.title, orphanOpen.o, await loadRecords(store, current.id)),
+        },
+      }
+    : currentConversation
+    ? { title: t("mentor.name"), scope: `${t("mentor.name")}：${currentConversation.name}`, prepare: flushNow, collect: () => collectConversation(store, currentConversation) }
     : !mentor && current && pack && index
       ? {
           title: pack.title,
           scope: scopeLabel(pack, target, index),
-          collect: async () => (await import("../export/run")).collectAttempts(store, current.id, pack, index, target, records),
+          prepare: flushNow,
+          collect: async () => (await import("../export/run")).collectAttempts(store, current.id, pack, index, target, await loadRecords(store, current.id)),
+          // 選到某一刷時，也可以改成匯出這份教學筆記（或這一題）的所有刷
+          ...(sessionOfTarget(target) && (target.kind === "notes" || target.kind === "problem") && target.attempt
+            ? (() => {
+                const all = sessionTarget(sessionOfTarget(target)!);
+                return {
+                  wider: {
+                    label: target.kind === "notes" ? t("export.allNotes") : t("export.allProblem"),
+                    scope: scopeLabel(pack, all, index),
+                    collect: async () => (await import("../export/run")).collectAttempts(store, current.id, pack, index, all, await loadRecords(store, current.id)),
+                  },
+                };
+              })()
+            : {}),
         }
       : null;
 
@@ -441,7 +521,7 @@ export default function App() {
     consentPending.current = null;
     if (ok) {
       const s = { ...settingsRef.current, aiConsent: true, consentBaseUrl: settingsRef.current.baseUrl };
-      settingsRef.current = s;
+      updateSettingsRef(s);
       setSettings(s);
       saveSettings(s);
     }
@@ -456,10 +536,11 @@ export default function App() {
       const apiKey = effectiveApiKey(s, devKeyRef.current);
       if (!hasAiConsent(s)) throw new ConsentDeclinedError(purpose);
       if (!apiKey) throw new Error(t("chat.noKey"));
-      // 每一個請求送出前再檢查一次：撤回同意、換了網址或金鑰後，這一輪不會再送出下一個請求
+      // 每一個請求送出前、結果回來後都再檢查一次：撤回同意（即使之後又同意）、換了網址或金鑰，這一輪就停止、結果不採用
+      const epoch = aiEpoch.current;
       const guard = () => {
         const now = settingsRef.current;
-        if (!hasAiConsent(now) || now.baseUrl !== s.baseUrl || effectiveApiKey(now, devKeyRef.current) !== apiKey) {
+        if (aiEpoch.current !== epoch || !hasAiConsent(now) || now.baseUrl !== s.baseUrl || effectiveApiKey(now, devKeyRef.current) !== apiKey) {
           throw new LlmError("AI 設定已變更或已撤回同意，已停止送出。");
         }
       };
@@ -495,7 +576,17 @@ export default function App() {
         projects={projects ?? []}
         currentId={currentId}
         tree={tree}
-        selectedKey={mentor ? "" : navKey(target)}
+        selectedKey={mentor || orphanOpen ? "" : navKey(target)}
+        orphans={{
+          list: orphans,
+          active: orphanOpen ? `${orphanOpen.o.label}@${orphanOpen.attempt.id}` : undefined,
+          onSelect: (o, a) => {
+            if (aiBusyRef.current) return;
+            setMentor(null);
+            setOrphanOpen({ o, attempt: a });
+            closeDrawer();
+          },
+        }}
         expanded={expanded}
         locked={aiBusy}
         onToggle={toggle}
@@ -515,7 +606,7 @@ export default function App() {
         onExport={
           exportSource
             ? () => {
-                void sessionHandle.current?.flush();
+                void sessionHandle.current?.flush().catch(() => undefined);
                 setDialog({ kind: "export" });
                 closeDrawer();
               }
@@ -527,6 +618,7 @@ export default function App() {
           onOpen: () => void openMentor(),
           onProfile: () => {
             if (aiBusyRef.current) return;
+            setOrphanOpen(null);
             setMentor({ kind: "profile" });
             closeDrawer();
           },
@@ -538,6 +630,7 @@ export default function App() {
         onHome={() => {
           if (aiBusyRef.current) return;
           setMentor(null);
+          setOrphanOpen(null);
           setCurrentId(null);
           setTarget(HOME);
           closeDrawer();
@@ -568,7 +661,9 @@ export default function App() {
             </button>
           </div>
         )}
-        {mentor?.kind === "profile" ? (
+        {orphanOpen && current ? (
+          <OrphanView key={`${orphanOpen.o.label}@${orphanOpen.attempt.id}`} store={store} projectId={current.id} session={orphanOpen.o.ref} attempt={orphanOpen.attempt} label={orphanOpen.o.label} />
+        ) : mentor?.kind === "profile" ? (
           <ProfileEditor store={store} />
         ) : currentConversation ? (
           <MentorView
@@ -629,10 +724,13 @@ export default function App() {
           settings={settings}
           devKey={devKey}
           hasDevKey={!!devKey}
+          aiBusy={aiBusy}
           onSave={(s) => {
+            // 改了金鑰、網址或同意：停止進行中的 AI 工作（使用者已在設定視窗確認）
+            if (aiBusyRef.current && aiAccessChanged(settingsRef.current, s)) sessionHandle.current?.stop();
             // 換了 API 網址、金鑰或撤回同意：進行中的 AI 請求在送出下一個請求前會停止（見 connect 的 guard）
             const keyChanged = s.apiKey !== settingsRef.current.apiKey;
-            settingsRef.current = s;
+            updateSettingsRef(s);
             saveSettings(s);
             setSettings(s);
             setDialog(null);

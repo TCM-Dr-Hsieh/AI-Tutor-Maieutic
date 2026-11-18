@@ -50,6 +50,8 @@ export interface ChatMessage {
   review?: { checked: number; passed: number; rejected: number; errors: number };
   /** 口試的訊息：學生的回答（answer）、口試官的題目／回饋／摘要（examiner） */
   quiz?: { id: string; n: number; kind: "answer" | "examiner"; result?: QuizResult; done?: boolean };
+  /** 這一輪被學生按 ⏹ 手動停止（trace、actions 是停止前已經完成的部分） */
+  stopped?: boolean;
   /** 學生這一則訊息附上的圖片、文件、手寫圖（SPEC §12.6） */
   attachments?: Attachment[];
   /** 學習總導師這一輪寫入的學習者畫像（append：追加的內容；summarize：整理後的全文） */
@@ -94,4 +96,8 @@ export interface Attempt {
   updatedAt: string;
   /** 儲存版本號（同步時判斷衝突用） */
   rev: number;
+  /** 讀取時的提醒（例如某個檔案內容壞掉、已經備份）：畫面顯示，不存檔 */
+  loadNotices?: string[];
+  /** 版本檔（meta.json）內容壞掉，磁碟上的版本未知：有待存稿就直接恢復（不存檔） */
+  revUnknown?: boolean;
 }

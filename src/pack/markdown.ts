@@ -3,6 +3,8 @@
  * 與 skills/ai-tutor-skill/scripts/_common.py 的同名函式行為一致。
  */
 import { parse as parseYaml } from "yaml";
+import type { Token } from "markdown-it";
+import { linkTextOf, parseMarkdown } from "../lib/markdown";
 
 export interface FrontMatterResult {
   front: Record<string, unknown> | null;
@@ -27,46 +29,59 @@ export function splitFrontMatter(text: string): FrontMatterResult {
   return { front: data as Record<string, unknown>, body, error: null };
 }
 
-const FENCE_RE = /^(\s*)(`{3,}|~{3,})(.*)$/;
-
-/** 每一行是否在程式碼區塊內，以及是否有沒關閉的區塊。 */
-export function codeFenceMask(lines: string[]): { mask: boolean[]; unclosed: boolean } {
-  const mask: boolean[] = [];
-  let fence: string | null = null;
-  for (const line of lines) {
-    const m = FENCE_RE.exec(line);
-    if (fence === null) {
-      if (m) {
-        fence = m[2];
-        mask.push(true);
-      } else mask.push(false);
-    } else {
-      mask.push(true);
-      if (m && m[2][0] === fence[0] && m[2].length >= fence.length && !m[3].trim()) fence = null;
-    }
-  }
-  return { mask, unclosed: fence !== null };
+/** 程式碼區塊（``` 與縮排程式碼）：markdown-it 的 token 與它涵蓋的行（0 起算，結束不含） */
+interface CodeRegion {
+  token: Token;
+  start: number;
+  end: number;
 }
 
-/** 程式碼區塊：語言、內容第一行的行號（1 起算）、內容。沒有關閉的區塊不列。 */
-export function fencedBlocks(lines: string[]): Array<{ lang: string; firstLine: number; content: string[] }> {
-  const out: Array<{ lang: string; firstLine: number; content: string[] }> = [];
-  let open: { fence: string; lang: string; firstLine: number; content: string[] } | null = null;
-  lines.forEach((line, i) => {
-    const m = FENCE_RE.exec(line);
-    if (!open) {
-      if (m) open = { fence: m[2], lang: m[3].trim().split(/\s+/)[0].toLowerCase(), firstLine: i + 2, content: [] };
-      return;
-    }
-    if (m && m[2][0] === open.fence[0] && m[2].length >= open.fence.length && !m[3].trim()) {
-      out.push({ lang: open.lang, firstLine: open.firstLine, content: open.content });
-      open = null;
-    } else open.content.push(line);
-  });
+function codeRegions(lines: string[]): CodeRegion[] {
+  const out: CodeRegion[] = [];
+  for (const t of parseMarkdown(lines.join("\n"))) {
+    if ((t.type === "fence" || t.type === "code_block") && t.map) out.push({ token: t, start: t.map[0], end: Math.min(t.map[1], lines.length) });
+  }
   return out;
 }
 
-const INLINE_CODE_RE = /`+[^`]*`+/g;
+/**
+ * ``` 區塊有沒有結束符號：直接看解析結果佔了幾行。有結束符號時是「開頭 + 內容 + 結尾」，
+ * 沒有時少一行。不自己去掉縮排猜（例如縮排四格的 ``` 是內容，不是結尾）。
+ */
+function fenceClosed(t: Token): boolean {
+  const [start, end] = t.map!;
+  const contentLines = t.content === "" ? 0 : t.content.split("\n").length - (t.content.endsWith("\n") ? 1 : 0);
+  return end - start === contentLines + 2;
+}
+
+/** 沒有結束符號、一路延伸到檔案結尾的 ``` 區塊（引文或列表結束時自然結束的不算） */
+const runsToEnd = (r: CodeRegion, lines: string[]) => r.token.type === "fence" && r.end >= lines.length && !fenceClosed(r.token);
+
+/**
+ * 每一行是否在程式碼區塊內，以及是否有沒關閉的區塊。
+ * 用 App 顯示時同一個 markdown-it 判斷（引文、巢狀、縮排、列表裡的程式碼都和顯示一致）。
+ */
+export function codeFenceMask(lines: string[]): { mask: boolean[]; unclosed: boolean } {
+  const mask = new Array<boolean>(lines.length).fill(false);
+  let unclosed = false;
+  for (const r of codeRegions(lines)) {
+    for (let i = r.start; i < r.end; i++) mask[i] = true;
+    if (runsToEnd(r, lines)) unclosed = true;
+  }
+  return { mask, unclosed };
+}
+
+/** ``` 程式碼區塊：語言、內容第一行的行號（1 起算）、內容。沒有結束符號、一路延伸到檔案結尾的不列。 */
+export function fencedBlocks(lines: string[]): Array<{ lang: string; firstLine: number; content: string[] }> {
+  const out: Array<{ lang: string; firstLine: number; content: string[] }> = [];
+  for (const r of codeRegions(lines)) {
+    if (r.token.type !== "fence" || runsToEnd(r, lines)) continue;
+    const content = r.token.content.split("\n");
+    if (content.length && content[content.length - 1] === "") content.pop();
+    out.push({ lang: r.token.info.trim().split(/\s+/)[0].toLowerCase(), firstLine: r.start + 2, content });
+  }
+  return out;
+}
 
 export function splitLines(text: string): string[] {
   const lines = text.split(/\r\n|\r|\n/);
@@ -74,33 +89,35 @@ export function splitLines(text: string): string[] {
   return lines;
 }
 
-/** 程式碼區塊與行內程式碼以外的 `$$` 個數（應為偶數）。 */
-export function countDisplayMath(text: string): number {
-  const lines = splitLines(text);
-  const { mask } = codeFenceMask(lines);
+/**
+ * 沒配成對的 `$$` 個數（應為 0）：用 App 顯示時同一個 markdown-it 與數學外掛解析，
+ * 配成公式的 $$ 會變成公式，程式碼（包括跨行的行內程式碼）裡的不算，剩在一般文字裡的才是沒配成對的。
+ */
+export function unpairedDisplayMath(text: string): number {
   let n = 0;
-  lines.forEach((line, i) => {
-    if (mask[i]) return;
-    n += line.replace(INLINE_CODE_RE, "").split("$$").length - 1;
-  });
+  const walk = (children: Token[] | null) => {
+    for (const c of children ?? []) {
+      if (c.type === "text") n += c.content.split("$$").length - 1;
+      if (c.children) walk(c.children);
+    }
+  };
+  for (const t of parseMarkdown(text)) if (t.type === "inline") walk(t.children);
   return n;
 }
 
-const IMAGE_RE = /!\[([^\]]*)\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
-
-/** Markdown 圖片引用（略過程式碼區塊）：[alt, 路徑]。 */
+/**
+ * Markdown 圖片引用：[alt, 路徑]，依出現順序。用 App 顯示時同一個 markdown-it 解析：
+ * 程式碼裡的不算；參照式寫法（![圖][名稱] 與 [名稱]: 路徑，路徑可以在下一行、可以在引文裡）都照顯示時的規則。
+ */
 export function findImages(text: string): Array<[string, string]> {
-  const lines = splitLines(text);
-  const { mask } = codeFenceMask(lines);
   const out: Array<[string, string]> = [];
-  lines.forEach((line, i) => {
-    if (mask[i]) return;
-    for (const m of line.replace(INLINE_CODE_RE, "").matchAll(IMAGE_RE)) {
-      let target = m[2];
-      if (target.startsWith("<") && target.endsWith(">")) target = target.slice(1, -1);
-      out.push([m[1], target]);
+  const walk = (children: Token[] | null) => {
+    for (const c of children ?? []) {
+      if (c.type === "image") out.push([c.content, linkTextOf(String(c.attrGet("src") ?? ""))]);
+      if (c.children) walk(c.children);
     }
-  });
+  };
+  for (const t of parseMarkdown(text)) if (t.type === "inline") walk(t.children);
   return out;
 }
 

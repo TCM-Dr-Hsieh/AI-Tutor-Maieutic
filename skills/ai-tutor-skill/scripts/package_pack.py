@@ -14,7 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import find_pack_root, load_json, setup_console  # noqa: E402
 from validate_pack import print_report, validate  # noqa: E402
 
-SKIP_NAMES = {"Thumbs.db", "desktop.ini", "__pycache__", "work"}
+SKIP_NAMES = {"Thumbs.db", "desktop.ini", "__pycache__"}
+# 只跳過學習包最上層的 work/（中間產物）；章節或其他地方叫 work 的資料夾照常打包
+SKIP_TOP = {"work"}
 # 已經壓縮過的格式直接存放，不再壓縮（省時間，大小幾乎一樣）
 STORED_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".m4a", ".ogg", ".opus", ".mp4", ".webm", ".m4v", ".zip"}
 
@@ -23,7 +25,7 @@ def pack_files(root: Path) -> list[Path]:
     out = []
     for p in sorted(root.rglob("*")):
         rel = p.relative_to(root)
-        if any(part.startswith(".") or part in SKIP_NAMES for part in rel.parts):
+        if rel.parts[0] in SKIP_TOP or any(part.startswith(".") or part in SKIP_NAMES for part in rel.parts):
             continue
         if p.is_file() and not p.name.endswith(".tmp"):
             out.append(p)

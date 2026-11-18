@@ -297,7 +297,7 @@ export default function Whiteboard(p: WhiteboardProps) {
         </div>
         <div className="tb-group">
           {tb(
-            voice.state === "listening" ? (voice.mode === "asr" ? "⏹ 錄音中…（再按一下結束）" : "⏺ 聆聽中…") : voice.state === "transcribing" ? "⏳ 辨識中…" : "🎤 語音",
+            voice.state === "listening" ? (voice.mode === "asr" ? "⏹ 錄音中…（再按一下結束）" : "⏺ 聆聽中…") : voice.state === "transcribing" ? "⏳ 辨識中…（再按一下取消）" : "🎤 語音",
             voice.mode === "asr" ? "語音輸入：錄音後送 AI 語音辨識（再按一下結束錄音）" : "語音輸入（中文，瀏覽器內建）",
             voice.toggle,
             voice.state !== "idle" ? "rec" : "",

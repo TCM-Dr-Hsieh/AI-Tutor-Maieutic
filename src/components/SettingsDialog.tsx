@@ -1,11 +1,14 @@
 import { useState } from "react";
 import Modal from "./Modal";
-import { DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
+import { aiAccessChanged, DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, isFreeSetup, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
+import ConfirmDialog from "../app/ConfirmDialog";
+import { t } from "../i18n";
 import { isTauri } from "../lib/secrets";
 import { FREE_LIMIT_TEXT, isFreeModel, pickFreePreset, type FreePreset, type Probe } from "../lib/freeModels";
 import { chatCompletion, LlmError } from "../agent/openrouter";
 
-export default function SettingsDialog(props: { settings: Settings; hasDevKey?: boolean; devKey?: string; onSave(s: Settings): void; onClose(): void }) {
+export default function SettingsDialog(props: { settings: Settings; hasDevKey?: boolean; devKey?: string; aiBusy?: boolean; onSave(s: Settings): void; onClose(): void }) {
+  const [confirmStop, setConfirmStop] = useState<Settings | null>(null);
   // 勾選框顯示的是「對目前這個 API 網址」的同意
   const [s, setS] = useState<Settings>({ ...props.settings, aiConsent: hasAiConsent(props.settings) });
   const [show, setShow] = useState(false);
@@ -84,7 +87,12 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
   // 換了 API 網址（資料會送到別的服務）就要重新同意
   const setBaseUrl = (url: string) => setS((x) => ({ ...x, baseUrl: url, aiConsent: url === props.settings.baseUrl ? hasAiConsent(props.settings) : false }));
   // 免費模式：家教 agent 用的是免費模型（對話視窗顯示「🆓 免費模式」）
-  const save = () => props.onSave({ ...s, freeMode: isFreeModel(s.agentModel), readLimit: readLimit(s), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined });
+  const save = () => {
+    const next = { ...s, freeMode: isFreeSetup(s), readLimit: readLimit(s), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined };
+    // AI 工作中改了金鑰、網址或同意：先問，確認後停止 AI 再儲存
+    if (props.aiBusy && aiAccessChanged(props.settings, next)) setConfirmStop(next);
+    else props.onSave(next);
+  };
   return (
     <Modal
       title="⚙ 設定"
@@ -274,6 +282,20 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
           <input type="checkbox" checked={s.strictMode} onChange={(e) => up("strictMode", e.target.checked)} /> 🛡 嚴格模式：家教寫上白板的內容（文字與圖）先由內容審查員對照講義或詳解檢查，沒通過就重寫或不寫入（每次寫白板多 5～15 秒，費用約多一倍）
         </label>
       </div>
+      {confirmStop && (
+        <ConfirmDialog
+          title={t("settings.busyTitle")}
+          message={t("settings.busyBody")}
+          confirmLabel={t("settings.busyConfirm")}
+          danger
+          onCancel={() => setConfirmStop(null)}
+          onConfirm={() => {
+            const next = confirmStop;
+            setConfirmStop(null);
+            props.onSave(next);
+          }}
+        />
+      )}
     </Modal>
   );
 }

@@ -191,6 +191,8 @@ async function runNative(opts: RunOptions, turn: TurnState, supportsImages: bool
       temperature: 0.4,
       max_tokens: 6000,
     });
+    // 撤回同意、換了網址或金鑰、按了 ⏹：這次的回應不採用（SPEC §16.4）
+    ensureActive(opts.llm);
     const msg = res.message;
     if (msg.reasoning) push({ kind: "thinking", title: `第 ${step} 步・思考`, detail: brief(msg.reasoning, 1500) });
     const calls: ToolCall[] = msg.tool_calls ?? [];
@@ -260,6 +262,7 @@ async function runJson(opts: RunOptions, turn: TurnState, supportsImages: boolea
       temperature: 0.4,
       max_tokens: 6000,
     });
+    ensureActive(opts.llm);
     const raw = (res.message.content ?? "").trim();
     messages.push({ role: "assistant", content: raw });
     const obj = parseArgs(raw);

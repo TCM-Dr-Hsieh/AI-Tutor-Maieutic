@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { t } from "../i18n";
 import type { ConversationMeta } from "../mentor/store";
+import type { OrphanSession } from "../session/orphans";
+import type { AttemptMeta } from "../session/types";
 import type { ProjectInfo } from "../projects/projects";
 import type { SessionRef } from "../session/types";
 import type { NavTarget, TreeNode } from "./nav";
@@ -72,7 +74,7 @@ function MentorSection({ m, locked }: { m: SidebarMentor; locked?: boolean }) {
                 )}
                 {editing?.id !== c.id && (
                   <span className="tree-actions">
-                    <button type="button" className="icon-btn small" title={t("tree.rename")} aria-label={`${t("tree.rename")}：${c.name}`} onClick={() => setEditing({ id: c.id, name: c.name })}>
+                    <button type="button" className="icon-btn small" title={locked ? t("tree.locked") : t("tree.rename")} aria-label={`${t("tree.rename")}：${c.name}`} disabled={locked} onClick={() => setEditing({ id: c.id, name: c.name })}>
                       ✎
                     </button>
                     <button type="button" className="icon-btn small" title={t("tree.delete")} aria-label={`${t("tree.delete")}：${c.name}`} disabled={locked} onClick={() => m.onDelete(c.id, c.name)}>
@@ -105,6 +107,45 @@ function MentorSection({ m, locked }: { m: SidebarMentor; locked?: boolean }) {
   );
 }
 
+/** 已移除的節點：學習包更新後不在了的節點，紀錄保留在這裡（唯讀） */
+function OrphanSection({ o, locked }: { o: NonNullable<Parameters<typeof AppSidebar>[0]["orphans"]>; locked?: boolean }) {
+  const [open, setOpen] = useState(!!o.active);
+  const n = o.list.reduce((s, x) => s + x.attempts.length, 0);
+  return (
+    <div className="orphan-side">
+      <button type="button" className="tree-label orphan-toggle" onClick={() => setOpen(!open)} title={t("orphan.tip")}>
+        {open ? "▾" : "▸"} 🗂 {t("orphan.title", { n })}
+      </button>
+      {open && (
+        <ul className="tree">
+          {o.list.map((s) => (
+            <li key={s.label}>
+              <div className="tree-row orphan-session">
+                <span className="tree-text">{s.label}</span>
+              </div>
+              <ul>
+                {s.attempts.map((a) => {
+                  const key = `${s.label}@${a.id}`;
+                  return (
+                    <li key={a.id}>
+                      <div className={`tree-row tree-attempt ${o.active === key ? "on" : ""}`} style={{ paddingLeft: 16 }}>
+                        <button type="button" className="tree-label" disabled={locked} onClick={() => o.onSelect(s, a)}>
+                          <span className="tree-dot" />
+                          <span className="tree-text">{a.name}</span>
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export default function AppSidebar(props: {
   projects: ProjectInfo[];
   currentId: string | null;
@@ -128,6 +169,8 @@ export default function AppSidebar(props: {
   onClose?(): void;
   /** 收起左欄（寬螢幕） */
   onCollapse?(): void;
+  /** 已移除的節點（學習包更新後不在了的節點的紀錄）；active 是目前開著的那一刷 */
+  orphans?: { list: OrphanSession[]; active?: string; onSelect(o: OrphanSession, a: AttemptMeta): void };
   mentor: SidebarMentor;
 }) {
   return (
@@ -172,6 +215,7 @@ export default function AppSidebar(props: {
                   <span className="project-title">{p.pack?.title ?? p.id}</span>
                   <span className="project-meta">{p.problem ? "⚠ " + p.problem : `v${p.pack?.version} · ${p.pack?.audience ?? ""}`}</span>
                 </button>
+                {current && props.orphans && props.orphans.list.length > 0 && <OrphanSection o={props.orphans} locked={props.locked} />}
                 {current && props.tree && (
                   <ProjectTree
                     nodes={props.tree}
@@ -189,14 +233,14 @@ export default function AppSidebar(props: {
             );
           })}
         </ul>
-        <button type="button" className="side-btn" onClick={props.onImport}>
+        <button type="button" className="side-btn" disabled={props.locked} title={props.locked ? t("tree.locked") : undefined} onClick={props.onImport}>
           {t("side.import")}
         </button>
       </section>
 
       <div className="sidebar-bottom">
         {props.onExport && (
-          <button type="button" className="side-btn" disabled={props.locked} onClick={props.onExport}>
+          <button type="button" className="side-btn" disabled={props.locked} title={props.locked ? t("tree.locked") : undefined} onClick={props.onExport}>
             {t("export.button")}
           </button>
         )}

@@ -6,6 +6,8 @@ python-docx>=1.1
 yt-dlp>=2025.1.1
 edge-tts>=7.0
 sympy>=1.12
+# Markdown 解析（判斷程式碼區塊與圖片引用，和 App 用的 markdown-it 同一套演算法）
+markdown-it-py>=3.0
 
 # 化學內容（反應式、機構圖、結構答案）：render_chem.py、check_chem.py
 rdkit>=2025.3

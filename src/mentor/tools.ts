@@ -27,6 +27,8 @@ export interface MentorEnv {
   now?: Date;
   /** 寫入學習者畫像後通知畫面 */
   onProfile?(u: ProfileUpdate): void;
+  /** 寫入學習者畫像前的檢查：已經停止（⏹、撤回同意、對話已關閉）時丟出錯誤，不寫入 */
+  guard?(): void;
 }
 
 const fn = (name: string, description: string, properties: Record<string, unknown> = {}, required: string[] = []): ToolDef => ({
@@ -127,6 +129,8 @@ export function mentorTools(env: MentorEnv): { defs: ToolDef[]; run(name: string
           return { ok: false, content: `錯誤：沒有這個工具：${name}`, summary: `未知工具 ${name}` };
       }
     } catch (e) {
+      // 已經停止：往外丟，讓這一輪結束（不要當成一般的工具錯誤交給 AI 重試）
+      if ((e as Error).name === "AbortError") throw e;
       return { ok: false, content: `錯誤：${(e as Error).message}`, summary: `${name} 失敗` };
     }
   };
@@ -148,11 +152,13 @@ async function updateProfile(env: MentorEnv, mode: string, raw: string): Promise
         summary: "畫像太長，需要先整理",
       };
     }
+    env.guard?.();
     await writeProfile(env.store, next);
     env.onProfile?.({ mode, text, before: current.length, after: next.length });
     return { ok: true, content: `已寫入學習者畫像（現在 ${next.length} 字）。`, summary: "更新學習者畫像" };
   }
   if (text.length > PROFILE_LIMIT) return { ok: false, content: `錯誤：整理後還有 ${text.length} 字，請精簡到 ${PROFILE_LIMIT} 字以內。`, summary: "畫像整理得不夠精簡" };
+  env.guard?.();
   await writeProfile(env.store, text);
   env.onProfile?.({ mode, text, before: current.length, after: text.length });
   return { ok: true, content: `已把學習者畫像整理成新版（${current.length} → ${text.length} 字）。`, summary: "整理學習者畫像" };

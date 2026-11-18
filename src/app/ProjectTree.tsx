@@ -96,7 +96,7 @@ function Node(props: ProjectTreeProps & { node: TreeNode; depth: number }) {
         )}
         {att && editing === null && (
           <span className="tree-actions">
-            <button type="button" className="icon-btn small" title={t("tree.rename")} aria-label={`${t("tree.rename")}：${att.name}`} onClick={() => setEditing(att.name)}>
+            <button type="button" className="icon-btn small" title={props.locked ? t("tree.locked") : t("tree.rename")} aria-label={`${t("tree.rename")}：${att.name}`} disabled={props.locked} onClick={() => setEditing(att.name)}>
               ✎
             </button>
             <button

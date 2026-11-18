@@ -273,9 +273,17 @@ export function extractJson(text: string, who = "評分員"): unknown {
   return JSON.parse(s.slice(a, b + 1));
 }
 
+/**
+ * 評分員給的分數：只接受數字或數字字串。null、空字串、true 經過 Number() 會變成 0 或 1，
+ * 會被當成正式分數，所以一律回傳 NaN（當成格式錯誤，會重試）。
+ */
+export function scoreNumber(raw: unknown): number {
+  return typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : NaN;
+}
+
 function scored(v: unknown, max: number, name: string): Scored {
   const o = (v ?? {}) as Record<string, unknown>;
-  const n = Number(o.score);
+  const n = scoreNumber(o.score);
   if (!Number.isFinite(n)) throw new Error(`評分員的「${name}」沒有分數`);
   return {
     score: Math.max(0, Math.min(max, Math.round(n))),

@@ -99,6 +99,8 @@ function Player(props: { deck: SlidesDeck; assets: { images: Map<string, string>
   const useSpeech = !deck.timing;
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
+  /** 點目前這一頁時遞增：讓播放的 effect 重新開始計時 */
+  const [restart, setRestart] = useState(0);
   const [finished, setFinished] = useState(false);
   const [rate, setRate] = useState(() => loadPrefs().rate);
   const [subs, setSubs] = useState(() => loadPrefs().subs);
@@ -137,8 +139,11 @@ function Player(props: { deck: SlidesDeck; assets: { images: Map<string, string>
       const next = Math.max(0, Math.min(n - 1, i));
       setFinished(false);
       setTime(0);
-      // 點目前這一頁：從頭重播
-      if (next === indexRef.current && audioRef.current) audioRef.current.currentTime = 0;
+      // 點目前這一頁：從頭重播（頁碼沒變，用 restart 讓播放的 effect 重新開始計時）
+      if (next === indexRef.current) {
+        if (audioRef.current) audioRef.current.currentTime = 0;
+        setRestart((r) => r + 1);
+      }
       setIndex(next);
     },
     [n, speechOk],
@@ -194,7 +199,7 @@ function Player(props: { deck: SlidesDeck; assets: { images: Map<string, string>
       timers.current.push(window.setTimeout(advance, ((durations[index] + PAUSE_BETWEEN) / rate) * 1000));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, playing]);
+  }, [index, playing, restart]);
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.playbackRate = rate;
