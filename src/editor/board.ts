@@ -368,6 +368,14 @@ export class BoardController {
     return true;
   }
 
+  /** 捲到某一行並把游標放在行首（涵蓋度的證據行號）；行號超過範圍時捲到最後一行 */
+  revealLine(n: number): void {
+    const doc = this.view.state.doc;
+    const line = doc.line(Math.max(1, Math.min(doc.lines, Math.floor(n))));
+    this.view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
+    this.view.focus();
+  }
+
   setPreview(enabled: boolean): void {
     this.view.dispatch({ effects: this.preview.reconfigure(previewEnabled.of(enabled)) });
   }

@@ -17,7 +17,7 @@ export interface PrintOptions {
   scope: string;
 }
 
-const MODE_NAME: Record<string, string> = { hint: "提示", step: "寫一步", reveal: "看詳解", teach: "教我下一段", feynman: "挑毛病", assess: "評分", review: "紅筆批改" };
+const MODE_NAME: Record<string, string> = { hint: "提示", step: "寫一步", reveal: "看詳解", teach: "教我下一段", feynman: "挑毛病", assess: "評分", review: "紅筆批改", quiz: "考考我" };
 
 function attemptHeader(it: CollectedAttempt): string {
   const latest = it.records[it.records.length - 1];
@@ -34,7 +34,8 @@ function chatHtml(it: CollectedAttempt): string {
   const rows = it.attempt.chat
     .map((m) => {
       if (m.assessment) return `<div class="pr-msg pr-ai"><b>📝 評分</b>：${m.assessment.score}／10</div>`;
-      const who = m.role === "user" ? `🧑 學生${m.mode && MODE_NAME[m.mode] ? `（${MODE_NAME[m.mode]}）` : ""}` : "🤖 AI 家教";
+      const who =
+        m.role === "user" ? `🧑 學生${m.quiz ? "（口試回答）" : m.mode && MODE_NAME[m.mode] ? `（${MODE_NAME[m.mode]}）` : ""}` : m.quiz ? "🙋 口試官" : "🤖 AI 家教";
       return `<div class="pr-msg ${m.role === "user" ? "pr-user" : "pr-ai"}"><div class="pr-who">${who}</div><div class="md">${renderMarkdown(m.text)}</div></div>`;
     })
     .join("");

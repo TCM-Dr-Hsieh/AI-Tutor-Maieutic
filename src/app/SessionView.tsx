@@ -1,7 +1,8 @@
 /**
  * session 的某一刷：白板＋AI 家教（SPEC §8）。
  *
- * - 教學筆記：上方是這一講的學習目標，可以打開講義；快捷按鈕 🎓 教我下一段、🧑‍🏫 挑毛病、💡 提示、📝 評分。
+ * - 教學筆記：上方是這一講的學習目標（含涵蓋度與 🔍 檢查），可以打開講義；快捷按鈕 🎓 教我下一段、🧑‍🏫 挑毛病、💡 提示、🖍 批改、🙋 考考我、📝 評分。
+ *   口試中：學生的訊息交給口試官，白板唯讀、講義收起。
  * - 經典題目：上方是題目卡（可收合）與自己加的教學方針；快捷按鈕 💡 提示、✍️ 寫一步、📖 看詳解、📝 評分。
  *
  * 儲存：修改後 500 毫秒存一次；切到背景、關頁、離開這一刷時立刻存。只看不改不會寫入。
@@ -42,6 +43,26 @@ import {
   type ReviewTrigger,
 } from "../session/annotations";
 import { runRedPenReview } from "../session/redPenReview";
+import { coverageForPrompt, isStale, normalizeCoverage, runCoverageCheck, type CoverageResult, type CoverageTrigger } from "../session/coverage";
+import {
+  activeQuiz,
+  answered,
+  applyAnswer,
+  correctObjectives,
+  endQuiz,
+  examinerAnswer,
+  examinerStart,
+  examinerSummarize,
+  examinerText,
+  latestDoneQuiz,
+  MAX_QUESTIONS,
+  MIN_QUESTIONS,
+  newQuiz,
+  quizForPrompt,
+  type ExaminerInput,
+  type QuizRecord,
+} from "../session/quiz";
+import NotesObjectives from "./NotesObjectives";
 import { roleModel } from "../lib/settings";
 import { loadAttempt, saveAttempt, uid } from "../session/attempts";
 import { imagesAsDataUrls, loadOverrides, loadSessionMaterial, saveSessionGuidance, type SessionMaterial } from "../session/material";
@@ -81,9 +102,9 @@ function historyFrom(chat: ChatMessage[]): HistoryTurn[] {
   for (let i = 0; i < chat.length; i++) {
     const m = chat[i];
     const next = chat[i + 1];
-    // 評分與紅筆批改不是和家教的對話（紅筆的結果每一輪另外附上）
-    if (m.role !== "user" || m.mode === "assess" || m.mode === "review") continue;
-    if (next?.role === "assistant" && !next.error && !next.assessment) {
+    // 評分、紅筆批改、口試不是和家教的對話（紅筆與口試的結果每一輪另外附上）
+    if (m.role !== "user" || m.mode === "assess" || m.mode === "review" || m.mode === "quiz" || m.quiz) continue;
+    if (next?.role === "assistant" && !next.error && !next.assessment && !next.quiz) {
       out.push({ user: m.text, mode: (m.mode as AgentMode) ?? "chat", reply: next.text, actions: next.actions ?? [] });
       i++;
     }
@@ -99,6 +120,9 @@ export default function SessionView(props: SessionViewProps) {
   const [initial, setInitial] = useState<Attempt | null>(null);
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [annotations, setAnnotations] = useState<Annotations>(emptyAnnotations);
+  const [coverage, setCoverage] = useState<CoverageResult | null>(null);
+  const [coverageStale, setCoverageStale] = useState(false);
+  const [quizzes, setQuizzes] = useState<QuizRecord[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -135,6 +159,12 @@ export default function SessionView(props: SessionViewProps) {
         setUserGuidance(o.guidance?.[key] ?? "");
         setChat(a.chat);
         setAnnotations(a.annotations);
+        // 學習目標改過（學習包更新）時，舊的涵蓋度結果作廢
+        const cov = normalizeCoverage(a.coverage, m.lecture.objectives);
+        attRef.current = { ...a, coverage: cov };
+        setCoverage(cov);
+        setCoverageStale(!!cov && isStale(cov, a.markdown));
+        setQuizzes(a.quizzes);
         setInitial(a);
       })
       .catch((e: unknown) => alive && setLoadError((e as Error).message));
@@ -222,6 +252,29 @@ export default function SessionView(props: SessionViewProps) {
     [schedule],
   );
 
+  const updateCoverage = useCallback(
+    (c: CoverageResult) => {
+      const a = attRef.current;
+      if (!a) return;
+      attRef.current = { ...a, coverage: c };
+      setCoverage(c);
+      setCoverageStale(isStale(c, a.markdown));
+      schedule();
+    },
+    [schedule],
+  );
+
+  const updateQuizzes = useCallback(
+    (fn: (q: QuizRecord[]) => QuizRecord[]) => {
+      const a = attRef.current;
+      if (!a) return;
+      attRef.current = { ...a, quizzes: fn(a.quizzes) };
+      setQuizzes(attRef.current.quizzes);
+      schedule();
+    },
+    [schedule],
+  );
+
   const onBoardChange = useCallback(
     (c: BoardChange) => {
       const a = attRef.current;
@@ -230,6 +283,8 @@ export default function SessionView(props: SessionViewProps) {
       const ann = relocate(a.annotations, c.markdown);
       attRef.current = { ...a, markdown: c.markdown, checkpoints: [...c.checkpoints], annotations: ann };
       if (ann !== a.annotations) setAnnotations(ann);
+      // 涵蓋度：白板改過就標示「結果可能過時」（只在狀態改變時重繪）
+      if (a.coverage) setCoverageStale(isStale(a.coverage, c.markdown));
       schedule();
     },
     [schedule],
@@ -420,6 +475,177 @@ export default function SessionView(props: SessionViewProps) {
     return { summary, text: `🖍 ${summaryText(out.marks)}${list ? `\n\n${list}` : ""}` };
   };
 
+  /** 涵蓋度檢查一次（SPEC §8.1）：呼叫檢查員、存下結果。失敗時丟出錯誤，什麼都不寫。 */
+  const doCoverage = async (conn: AiConnection, blame: LineBlame[], trigger: CoverageTrigger): Promise<CoverageResult> => {
+    const m = material!;
+    const text = blame.map((b) => b.text).join("\n");
+    const model = roleModel(conn.settings, "coverage");
+    const items = await runCoverageCheck(conn.llm, model, { language: pack.language, lectureTitle: m.lecture.title, objectives: m.lecture.objectives, lectureBody: m.lecture.body, blame });
+    ensureActive(conn.llm);
+    if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+    const result: CoverageResult = { version: 1, time: new Date().toISOString(), trigger, model, boardHash: boardHash(text), items };
+    updateCoverage(result);
+    return result;
+  };
+
+  /** 🔍 檢查涵蓋度 */
+  const checkCoverage = async () => {
+    const board = boardRef.current;
+    if (!board || !material?.lecture.objectives.length) return;
+    board.flushTyping();
+    const started = await begin(t("session.purposeCoverage"), t("coverage.running"));
+    if (!started) return;
+    try {
+      await doCoverage(started.conn, board.currentBlame(), "button");
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") setBanner((e as Error).message);
+    } finally {
+      end();
+    }
+  };
+
+  /** 跳到白板的某一行（涵蓋度的證據行號） */
+  const jumpToLine = (n: number) => {
+    boardRef.current?.revealLine(n);
+    setChatOpen(false);
+  };
+
+  /** 給口試官的資料：講義、白板、最近的涵蓋度與紅筆、最近幾輪對話 */
+  const examinerInput = (blame: LineBlame[]): ExaminerInput => {
+    const m = material!;
+    const a = attRef.current!;
+    const text = blame.map((b) => b.text).join("\n");
+    const recent = a.chat
+      .filter((x) => !x.error && !x.assessment && !x.quiz && x.mode !== "quiz")
+      .slice(-6)
+      .map((x) => `${x.role === "user" ? "學生" : "家教"}：${x.text.replace(/\s+/g, " ").slice(0, 300)}`)
+      .join("\n");
+    return {
+      language: pack.language,
+      audience: pack.audience,
+      lectureTitle: m.lecture.title,
+      objectives: m.lecture.objectives,
+      lectureBody: m.lecture.body,
+      blame,
+      coverage: a.coverage ? coverageForPrompt(a.coverage) : undefined,
+      redPen: marksForPrompt(a.annotations, text) || undefined,
+      recentChat: recent || undefined,
+    };
+  };
+
+  /** 🙋 開始口試（按鈕，或學生在對話中要求、家教 agent 呼叫 start_quiz） */
+  const startQuiz = async (source: "button" | "agent") => {
+    if (session.kind !== "notes") return;
+    if (activeQuiz(attRef.current?.quizzes ?? [])) {
+      setChatOpen(true); // 口試還在進行：接著考
+      return;
+    }
+    const board = boardRef.current;
+    if (!board) return;
+    board.flushTyping();
+    const started = await begin(t("session.purposeQuiz"), t("quiz.starting"));
+    if (!started) return;
+    const { conn } = started;
+    setChatOpen(true);
+    if (source === "button") updateChat((c) => [...c, { id: uid(), role: "user", text: t("quiz.request"), mode: "quiz", time: new Date().toISOString() }]);
+    try {
+      const model = roleModel(conn.settings, "quiz");
+      const id = uid();
+      const now = new Date().toISOString();
+      const first = await examinerStart(conn.llm, model, examinerInput(board.currentBlame()), { id, startedAt: now, status: "active", model, questions: [] });
+      ensureActive(conn.llm);
+      if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+      updateQuizzes((qs) => [...qs, newQuiz(id, model, now, first)]);
+      updateChat((c) => [
+        ...c,
+        { id: uid(), role: "assistant", text: `${t("quiz.intro", { min: MIN_QUESTIONS, max: MAX_QUESTIONS })}\n\n${examinerText({ next: first, n: 1 })}`, time: new Date().toISOString(), quiz: { id, n: 1, kind: "examiner" } },
+      ]);
+    } catch (e) {
+      const err = e as Error;
+      const stopped = err.name === "AbortError";
+      updateChat((c) => [...c, { id: uid(), role: "assistant", text: stopped ? t("chat.stopped") : err.message, time: new Date().toISOString(), error: true }]);
+    } finally {
+      end();
+    }
+  };
+
+  /** 口試中：學生的回答交給口試官 */
+  const answerQuiz = async (text: string) => {
+    const q = activeQuiz(attRef.current?.quizzes ?? []);
+    const board = boardRef.current;
+    if (!q || !board) return;
+    const started = await begin(t("session.purposeQuiz"), t("quiz.judging"));
+    if (!started) return;
+    const { conn } = started;
+    const n = q.questions.length;
+    updateChat((c) => [...c, { id: uid(), role: "user", text, time: new Date().toISOString(), quiz: { id: q.id, n, kind: "answer" } }]);
+    try {
+      const step = await examinerAnswer(conn.llm, roleModel(conn.settings, "quiz"), examinerInput(board.currentBlame()), q, text);
+      ensureActive(conn.llm);
+      if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+      const now = new Date().toISOString();
+      updateQuizzes((qs) => qs.map((x) => (x.id === q.id ? applyAnswer(x, text, step, now) : x)));
+      updateChat((c) => [
+        ...c,
+        {
+          id: uid(),
+          role: "assistant",
+          text: examinerText({ result: step.result, feedback: step.feedback, next: step.next, n: n + 1, summary: step.summary }),
+          time: now,
+          quiz: { id: q.id, n, kind: "examiner", result: step.result, done: !step.next },
+        },
+      ]);
+    } catch (e) {
+      const err = e as Error;
+      const stopped = err.name === "AbortError";
+      updateChat((c) => [...c, { id: uid(), role: "assistant", text: stopped ? t("chat.stopped") : err.message, time: new Date().toISOString(), error: true }]);
+    } finally {
+      end();
+    }
+  };
+
+  /** 學生提早結束口試：已回答的題目照樣算，請口試官寫摘要；一題都沒答就直接結束 */
+  const finishQuizEarly = async () => {
+    const q = activeQuiz(attRef.current?.quizzes ?? []);
+    const board = boardRef.current;
+    if (!q || !board || busyRef.current) return;
+    const done = answered(q).length;
+    if (!done) {
+      updateQuizzes((qs) => qs.map((x) => (x.id === q.id ? endQuiz(x, new Date().toISOString()) : x)));
+      updateChat((c) => [...c, { id: uid(), role: "assistant", text: t("quiz.cancelled"), time: new Date().toISOString(), quiz: { id: q.id, n: 0, kind: "examiner", done: true } }]);
+      return;
+    }
+    const started = await begin(t("session.purposeQuiz"), t("quiz.summarizing"));
+    if (!started) return;
+    const { conn } = started;
+    let summary: { text: string; weak: string[] } | undefined;
+    let error: string | null = null;
+    try {
+      summary = await examinerSummarize(conn.llm, roleModel(conn.settings, "quiz"), examinerInput(board.currentBlame()), q);
+      ensureActive(conn.llm);
+    } catch (e) {
+      if ((e as Error).name === "AbortError") {
+        end();
+        return;
+      }
+      error = (e as Error).message;
+    }
+    // 摘要寫不出來也結束口試（不要讓學生卡在口試裡），已回答的題目照樣算
+    const now = new Date().toISOString();
+    updateQuizzes((qs) => qs.map((x) => (x.id === q.id ? endQuiz(x, now, summary) : x)));
+    updateChat((c) => [
+      ...c,
+      {
+        id: uid(),
+        role: "assistant",
+        text: `${t("quiz.endedEarly", { n: done })}${summary ? `\n\n${examinerText({ summary })}` : error ? `\n\n${error}` : ""}`,
+        time: now,
+        quiz: { id: q.id, n: done, kind: "examiner", done: true },
+      },
+    ]);
+    end();
+  };
+
   /** 🖍 批改按鈕 */
   const review = async () => {
     const board = boardRef.current;
@@ -455,12 +681,14 @@ export default function SessionView(props: SessionViewProps) {
     const history = historyFrom(attRef.current!.chat);
     updateChat((c) => [...c, { id: uid(), role: "user", text, mode, time: new Date().toISOString() }]);
     setLiveTrace([]);
+    let startQuizAfter = false;
     try {
       const input = promptInput(m);
       const ctx = buildContext(input);
       const images = m.problem ? await imagesAsDataUrls(store, projectId, m.problem.images) : [];
       // 學生在對話中要求批改時，家教 agent 透過工具呼叫同一個紅筆批改員
       let turnReview: RedPenSummary | undefined;
+      let pendingQuiz = false;
       const host = makeHost(conn.llm, conn.settings.imageModel);
       host.redPenReview = async (focus) => {
         const b = boardRef.current;
@@ -471,6 +699,26 @@ export default function SessionView(props: SessionViewProps) {
         turnReview = r.summary;
         return `${r.text}\n\n（學生在白板上看得到這些紅筆。請在 reply 中引導學生先處理最重要的一個，不要直接給正確答案。）`;
       };
+      // 教學筆記的自由對話：學生要求「考考我」時，這一輪結束後開始口試
+      if (session.kind === "notes")
+        host.startQuiz = () => {
+          pendingQuiz = true;
+          return "已安排口試：這一輪結束後，由口試官出第一題。請用 reply 簡短告訴學生口試要開始了（口試中白板唯讀、講義先收起來），不要自己出題。";
+        };
+      // 💡 提示（教學筆記）：先檢查涵蓋度，結果交給家教 agent（白板沒變就沿用上次的）
+      let coverageText: string | undefined;
+      if (session.kind === "notes" && mode === "hint" && m.lecture.objectives.length && board.getText().trim()) {
+        try {
+          const cur = attRef.current!.coverage;
+          const cov = cur && !isStale(cur, board.getText()) ? cur : await doCoverage(conn, board.currentBlame(), "hint");
+          coverageText = coverageForPrompt(cov);
+          setLiveTrace((cur2) => [...cur2, { kind: "observation", title: t("coverage.done") }]);
+        } catch (e) {
+          if ((e as Error).name === "AbortError") throw e;
+          setLiveTrace((cur2) => [...cur2, { kind: "error", title: (e as Error).message }]);
+        }
+      }
+      const lastQuiz = latestDoneQuiz(attRef.current!.quizzes);
       const redPen = marksForPrompt(attRef.current!.annotations, board.getText());
       const res = await runAgentTurn({
         llm: conn.llm,
@@ -483,11 +731,14 @@ export default function SessionView(props: SessionViewProps) {
         userText: text,
         timeline: formatTimelineForAI(board.checkpoints),
         redPen: redPen || undefined,
+        coverage: coverageText,
+        quiz: lastQuiz ? quizForPrompt(lastQuiz) : undefined,
         host,
         chem,
         onTrace: (item) => setLiveTrace((cur) => [...cur, item]),
       });
       updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, redPen: turnReview }]);
+      startQuizAfter = pendingQuiz;
     } catch (e) {
       const err = e as Error;
       const stopped = err.name === "AbortError";
@@ -495,6 +746,7 @@ export default function SessionView(props: SessionViewProps) {
     } finally {
       end();
     }
+    if (startQuizAfter) await startQuiz("agent");
   };
 
   const assess = async () => {
@@ -512,14 +764,20 @@ export default function SessionView(props: SessionViewProps) {
     const m = material!;
     updateChat((c) => [...c, { id: uid(), role: "user", text: t("assess.request"), mode: "assess", time: new Date().toISOString() }]);
     try {
-      // 評分前先用紅筆批改（白板在上次批改之後沒變就沿用）；失敗就不評分（fail-closed）
+      // 評分前先用紅筆批改、檢查涵蓋度（兩個同時跑；白板在上次之後沒變就沿用）；任何一個失敗就不評分（fail-closed）
       const reviewable = hasReviewableLines(blame);
-      if (reviewable && needsReview(attRef.current!.annotations, board.getText())) {
-        setBusyLabel(t("assess.reviewing"));
-        const r = await doReview(conn, blame, "assess");
-        updateChat((c) => [...c, { id: uid(), role: "assistant", text: `${t("redpen.beforeAssess")}\n\n${r.text}`, time: new Date().toISOString(), redPen: r.summary }]);
+      const text = board.getText();
+      const needRed = reviewable && needsReview(attRef.current!.annotations, text);
+      const curCov = attRef.current!.coverage;
+      const needCov = session.kind === "notes" && m.lecture.objectives.length > 0 && (!curCov || isStale(curCov, text));
+      if (needRed || needCov) {
+        setBusyLabel(t(needRed && needCov ? "assess.preparing" : needRed ? "assess.reviewing" : "assess.covering"));
+        const [r] = await Promise.all([needRed ? doReview(conn, blame, "assess") : Promise.resolve(null), needCov ? doCoverage(conn, blame, "assess") : Promise.resolve(null)]);
+        if (r) updateChat((c) => [...c, { id: uid(), role: "assistant", text: `${t("redpen.beforeAssess")}\n\n${r.text}`, time: new Date().toISOString(), redPen: r.summary }]);
         setBusyLabel(t("assess.running"));
       }
+      const cov = session.kind === "notes" ? attRef.current!.coverage : null;
+      const lastQuiz = session.kind === "notes" ? latestDoneQuiz(attRef.current!.quizzes) : undefined;
       const ann = attRef.current!.annotations;
       const shownMarks = locateActive(ann, board.getText()).map((x) => x.mark);
       // 結構答案：找出學生最後畫的結構，用 RDKit 比對（不靠 AI 目測）
@@ -538,6 +796,8 @@ export default function SessionView(props: SessionViewProps) {
         checkpoints: board.checkpoints,
         structure,
         redPen: reviewable ? marksForPrompt(ann, board.getText()) : undefined,
+        coverage: cov?.items,
+        quiz: lastQuiz && { text: quizForPrompt(lastQuiz), correctObjectives: correctObjectives(lastQuiz), questions: answered(lastQuiz).length },
       });
       const counts = countMarks(shownMarks);
       const rec: AssessmentRecord = {
@@ -573,15 +833,16 @@ export default function SessionView(props: SessionViewProps) {
     }
   };
 
-  // ---- 快捷按鈕 ----
-  const actions: QuickAction[] =
+  // ---- 快捷按鈕（口試中全部停用）----
+  const quiz = activeQuiz(quizzes);
+  const baseActions: QuickAction[] =
     session.kind === "notes"
       ? [
           { id: "teach", icon: "🎓", label: t("notes.teach"), title: t("notes.teachTip") },
           { id: "feynman", icon: "🧑‍🏫", label: t("notes.feynman"), title: t("notes.feynmanTip") },
           { id: "hint", icon: "💡", label: t("notes.hint") },
           { id: "review", icon: "🖍", label: t("redpen.button"), title: t("redpen.tip") },
-          { id: "quiz", icon: "🙋", label: t("notes.quiz"), disabled: true, title: t("notes.quizSoon") },
+          { id: "quiz", icon: "🙋", label: t("notes.quiz"), title: t("notes.quizTip") },
           { id: "assess", icon: "📝", label: t("assess.button") },
         ]
       : [
@@ -591,6 +852,7 @@ export default function SessionView(props: SessionViewProps) {
           { id: "reveal", icon: "📖", label: t("problem.reveal"), caution: true },
           { id: "assess", icon: "📝", label: t("assess.button") },
         ];
+  const actions = quiz ? baseActions.map((a) => ({ ...a, disabled: true, title: t("quiz.actionsLocked") })) : baseActions;
 
   const onAction = (id: string) => {
     switch (id) {
@@ -606,6 +868,8 @@ export default function SessionView(props: SessionViewProps) {
         return setConfirmReveal(true);
       case "review":
         return void review();
+      case "quiz":
+        return void startQuiz("button");
       case "assess":
         return void assess();
     }
@@ -619,7 +883,18 @@ export default function SessionView(props: SessionViewProps) {
       <div className="session-main">
         <div className="session-bar">
           {session.kind === "notes" ? (
-            <NotesHeader store={store} projectId={projectId} node={session.node} material={material} />
+            <NotesHeader
+              store={store}
+              projectId={projectId}
+              node={session.node}
+              material={material}
+              coverage={coverage}
+              coverageStale={coverageStale}
+              busy={busy}
+              quizActive={!!quiz}
+              onCheck={() => void checkCoverage()}
+              onJumpLine={jumpToLine}
+            />
           ) : (
             <ProblemHeader
               store={store}
@@ -649,7 +924,8 @@ export default function SessionView(props: SessionViewProps) {
           workspaceKey={`${key}@${attempt.id}`}
           initialText={initial.markdown}
           initialCheckpoints={initial.checkpoints}
-          locked={busy}
+          locked={busy || !!quiz}
+          lockMessage={quiz && !busy ? t("quiz.lock") : undefined}
           resolveAsset={resolveAsset}
           getFigure={getFigure}
           addFigure={addFigure}
@@ -673,8 +949,19 @@ export default function SessionView(props: SessionViewProps) {
         actions={actions}
         modeIcon={MODE_ICON}
         onAction={onAction}
-        onSend={(text) => void runTurn(text, "chat")}
+        onSend={(text) => void (quiz ? answerQuiz(text) : runTurn(text, "chat"))}
         onJumpMark={jumpToMark}
+        placeholder={quiz ? t("quiz.placeholder") : undefined}
+        banner={
+          quiz ? (
+            <div className="quiz-banner">
+              <span>{t("quiz.banner", { n: quiz.questions.length, min: MIN_QUESTIONS, max: MAX_QUESTIONS })}</span>
+              <button type="button" className="btn small" disabled={busy} onClick={() => void finishQuizEarly()}>
+                {t("quiz.end")}
+              </button>
+            </div>
+          ) : undefined
+        }
         onStop={() => abortRef.current?.abort()}
         onClose={() => setChatOpen(false)}
       />
@@ -703,6 +990,7 @@ function NotesIntro() {
         <li>🎓 {t("notes.introTeach")}</li>
         <li>🧑‍🏫 {t("notes.introFeynman")}</li>
         <li>🖍 {t("notes.introReview")}</li>
+        <li>🙋 {t("notes.introQuiz")}</li>
         <li>📝 {t("notes.introAssess")}</li>
       </ul>
     </>
@@ -723,11 +1011,27 @@ function ProblemIntro() {
   );
 }
 
-/** 教學筆記上方：學習目標，可以打開講義（照抄講義的內容在逐行來源記為「貼上」）。 */
-function NotesHeader(props: { store: FileStore; projectId: string; node: string; material: SessionMaterial }) {
+/** 教學筆記上方：學習目標與涵蓋度，可以打開講義（照抄講義的內容在逐行來源記為「貼上」；口試中不能打開）。 */
+function NotesHeader(props: {
+  store: FileStore;
+  projectId: string;
+  node: string;
+  material: SessionMaterial;
+  coverage: CoverageResult | null;
+  coverageStale: boolean;
+  busy: boolean;
+  quizActive: boolean;
+  onCheck(): void;
+  onJumpLine(n: number): void;
+}) {
   const [open, setOpen] = useState(true);
   const [showLecture, setShowLecture] = useState(false);
   const { lecture } = props.material;
+  // 有新的涵蓋度結果時展開，讓學生看得到
+  const covTime = props.coverage?.time;
+  useEffect(() => {
+    if (covTime) setOpen(true);
+  }, [covTime]);
   return (
     <section className={`problem-card notes-card ${open ? "open" : ""}`}>
       <div className="problem-card-head">
@@ -735,23 +1039,29 @@ function NotesHeader(props: { store: FileStore; projectId: string; node: string;
           <span className="problem-card-title">✎ {lecture.title}</span>
           <span className="toggle">{open ? t("session.collapse") : t("notes.showObjectives")}</span>
         </button>
-        <button type="button" className={`restart-btn ${showLecture ? "on" : ""}`} onClick={() => setShowLecture((v) => !v)}>
-          📖 {showLecture ? t("notes.hideLecture") : t("notes.showLecture")}
+        <button
+          type="button"
+          className={`restart-btn ${showLecture && !props.quizActive ? "on" : ""}`}
+          disabled={props.quizActive}
+          title={props.quizActive ? t("quiz.noLecture") : undefined}
+          onClick={() => setShowLecture((v) => !v)}
+        >
+          📖 {showLecture && !props.quizActive ? t("notes.hideLecture") : t("notes.showLecture")}
         </button>
       </div>
       {open && (
         <div className="problem-card-body">
           {lecture.objectives.length > 0 && (
-            <>
-              <div className="muted small objectives-title">{t("lecture.objectives")}</div>
-              <ol className="objectives">
-                {lecture.objectives.map((o, i) => (
-                  <li key={i}>{o}</li>
-                ))}
-              </ol>
-            </>
+            <NotesObjectives
+              objectives={lecture.objectives}
+              coverage={props.coverage}
+              stale={props.coverageStale}
+              busy={props.busy}
+              onCheck={props.onCheck}
+              onJumpLine={props.onJumpLine}
+            />
           )}
-          {showLecture && <LectureBody store={props.store} projectId={props.projectId} node={props.node} />}
+          {showLecture && !props.quizActive && <LectureBody store={props.store} projectId={props.projectId} node={props.node} />}
         </div>
       )}
     </section>

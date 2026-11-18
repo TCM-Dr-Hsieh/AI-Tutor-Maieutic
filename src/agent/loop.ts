@@ -50,6 +50,10 @@ export interface RunOptions {
   timeline: string;
   /** 白板上目前有效的紅筆標記（附在每一輪的訊息裡） */
   redPen?: string;
+  /** 剛剛的涵蓋度檢查結果（💡 提示前自動檢查） */
+  coverage?: string;
+  /** 這一刷最近一次口試的紀錄與摘要 */
+  quiz?: string;
   host: WhiteboardHost;
   onTrace?: (item: AgentTraceItem) => void;
 }
@@ -97,7 +101,7 @@ function baseMessages(opts: RunOptions, system: string, supportsImages: boolean)
   }
   msgs.push({
     role: "user",
-    content: turnMessageText({ mode: opts.mode, userText: opts.userText, numberedBoard: numberLines(opts.host.getMarkdown()), timeline: opts.timeline, redPen: opts.redPen }),
+    content: turnMessageText({ mode: opts.mode, userText: opts.userText, numberedBoard: numberLines(opts.host.getMarkdown()), timeline: opts.timeline, redPen: opts.redPen, coverage: opts.coverage, quiz: opts.quiz }),
   });
   return msgs;
 }
@@ -135,7 +139,7 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
     trace.push(item);
     opts.onTrace?.(item);
   };
-  const turn: TurnState = { mode: opts.mode, boardEdits: 0, chem: !!opts.chem, redPen: !!opts.host.redPenReview };
+  const turn: TurnState = { mode: opts.mode, boardEdits: 0, chem: !!opts.chem, redPen: !!opts.host.redPenReview, quiz: !!opts.host.startQuiz };
   if (protocol === "json") {
     const reply = await runJson(opts, turn, supportsImages, push, actions);
     return { reply: reply.text, trace, actions, steps: reply.steps, protocol };
@@ -158,7 +162,7 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
 type Push = (item: AgentTraceItem) => void;
 
 async function runNative(opts: RunOptions, turn: TurnState, supportsImages: boolean, push: Push, actions: string[]): Promise<{ text: string; steps: number }> {
-  const tools = toolsForMode(opts.mode, !!opts.chem, !!opts.host.redPenReview);
+  const tools = toolsForMode(opts.mode, !!opts.chem, !!opts.host.redPenReview, !!opts.host.startQuiz);
   const messages = baseMessages(opts, systemFor(opts), supportsImages);
   for (let step = 1; step <= opts.maxSteps; step++) {
     const last = step === opts.maxSteps;
@@ -210,14 +214,14 @@ async function runNative(opts: RunOptions, turn: TurnState, supportsImages: bool
   return { text: "（這一輪的步驟用完了，我先停在這裡。你可以再問我一次。）", steps: opts.maxSteps };
 }
 
-function toolDocsForJson(mode: AgentMode, chem = false, redPen = false): string {
-  return toolsForMode(mode, chem, redPen)
+function toolDocsForJson(mode: AgentMode, chem = false, redPen = false, quiz = false): string {
+  return toolsForMode(mode, chem, redPen, quiz)
     .map((t) => `- ${t.function.name}：${t.function.description}\n  參數 schema：${JSON.stringify(t.function.parameters)}`)
     .join("\n");
 }
 
 async function runJson(opts: RunOptions, turn: TurnState, supportsImages: boolean, push: Push, actions: string[]): Promise<{ text: string; steps: number }> {
-  const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode, !!opts.chem, !!opts.host.redPenReview)), supportsImages);
+  const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode, !!opts.chem, !!opts.host.redPenReview, !!opts.host.startQuiz)), supportsImages);
   for (let step = 1; step <= opts.maxSteps; step++) {
     if (step === opts.maxSteps) messages.push({ role: "user", content: "這是最後一步，請輸出 action = reply。" });
     const res = await chatCompletion(opts.llm, {

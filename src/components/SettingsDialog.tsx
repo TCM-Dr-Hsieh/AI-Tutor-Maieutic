@@ -101,12 +101,20 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
           產圖模型
           <input value={s.imageModel} onChange={(e) => up("imageModel", e.target.value.trim())} />
         </label>
-        <details className="role-models" open={!!(s.redPenModel || s.assessModel)}>
+        <details className="role-models" open={!!(s.redPenModel || s.assessModel || s.coverageModel || s.quizModel)}>
           <summary>各角色模型（選填）</summary>
           <p className="muted small">空白表示使用家教 agent 的模型。例如紅筆批改用比較便宜的模型、評分用比較強的模型。</p>
           <label>
             🖍 紅筆批改員
             <input value={s.redPenModel} placeholder={s.agentModel} onChange={(e) => up("redPenModel", e.target.value.trim())} />
+          </label>
+          <label>
+            🔍 涵蓋度檢查員
+            <input value={s.coverageModel} placeholder={s.agentModel} onChange={(e) => up("coverageModel", e.target.value.trim())} />
+          </label>
+          <label>
+            🙋 口試官
+            <input value={s.quizModel} placeholder={s.agentModel} onChange={(e) => up("quizModel", e.target.value.trim())} />
           </label>
           <label>
             📝 評分員

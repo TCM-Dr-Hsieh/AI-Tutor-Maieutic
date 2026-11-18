@@ -10,6 +10,7 @@ import { NON_STUDENT_SOURCES, type Checkpoint, type EditSource, type LineBlame }
 import type { AssessmentItem } from "./analytics";
 import type { ChatMessage, SessionKind } from "./types";
 import type { StructureCheck } from "../chem/answer";
+import { coveredAmount, type CoverageItem, type CoverageLevel } from "./coverage";
 
 export const RUBRIC = { notes: "notes-v1", problem: "problem-v1" } as const;
 
@@ -149,6 +150,10 @@ export interface AssessInput {
   structure?: StructureCheck;
   /** 評分前的紅筆批改結果（每行一個標記；沒有標記時是空字串） */
   redPen?: string;
+  /** 教學筆記：涵蓋度檢查員的結果（有給時，評分員不再自己判斷涵蓋度） */
+  coverage?: CoverageItem[];
+  /** 教學筆記：這一刷最近一次口試 */
+  quiz?: { text: string; correctObjectives: number[]; questions: number };
 }
 
 /** 結構比對的說明（給評分員與評分卡片）。 */
@@ -165,7 +170,18 @@ export interface AssessOutput {
   strengths: string[];
   weaknesses: string[];
   suggestions: string[];
-  stats: SessionStats & { coverage?: Array<{ objective: string; level: string }>; redPen?: Record<string, number> };
+  stats: SessionStats & { coverage?: Array<{ objective: string; level: string }>; redPen?: Record<string, number>; quizQuestions?: number };
+}
+
+/** 涵蓋度與口試（給評分員參考；涵蓋度已經由程式計分） */
+function coverageQuizSection(input: AssessInput): string {
+  const parts: string[] = [];
+  if (input.coverage)
+    parts.push(
+      `【涵蓋度（涵蓋度檢查員的結果，程式已經計分，你不用再判斷）】\n${input.coverage.map((c, i) => `${i + 1}. ${c.level}${c.missing ? `（缺：${c.missing}）` : ""}`).join("\n")}`,
+    );
+  if (input.quiz) parts.push(`【這一刷最近一次口試（口試官的判定）】\n${input.quiz.text}\n口試答錯或不完整的概念，請反映在 correctness。`);
+  return parts.length ? `\n${parts.join("\n\n")}\n` : "";
 }
 
 /** 評分前紅筆批改的結果（給評分員參考） */
@@ -223,15 +239,15 @@ ${redPenSection(input)}${reveal !== null ? `\n【看詳解那一刻的白板】\
 }
 
 function notesPrompt(input: AssessInput): string {
+  const own = !input.coverage;
   return `${COMMON_RULES}
 
 這是一份「教學筆記」：學生用費曼學習法，用自己的話把這一講教給別人。評分項目：
-- correctness（0～3）：概念有沒有錯（主要看紅筆 ✗、刪除的數量與嚴重程度）。3 = 沒有錯誤；2 = 只有小錯；1 = 有重要概念錯誤；0 = 大部分錯誤或幾乎沒寫。
-- coverage：逐條判斷每個學習目標在白板上（以學生寫的內容為主）是 "full"（完整講清楚）、"partial"（有提到但不完整）、"none"（沒有）。
-- clarity（0～2）：費曼清晰度。用自己的話、有例子或比喻、初學者看得懂、沒有堆術語。2 = 都做到；1 = 部分；0 = 照抄或堆術語。
+- correctness（0～3）：概念有沒有錯（主要看紅筆 ✗、刪除的數量與嚴重程度，以及口試答錯的概念）。3 = 沒有錯誤；2 = 只有小錯；1 = 有重要概念錯誤；0 = 大部分錯誤或幾乎沒寫。
+${own ? `- coverage：逐條判斷每個學習目標在白板上（以學生寫的內容為主）是 "full"（完整講清楚）、"partial"（有提到但不完整）、"none"（沒有）。\n` : ""}- clarity（0～2）：費曼清晰度。用自己的話、有例子或比喻、初學者看得懂、沒有堆術語。2 = 都做到；1 = 部分；0 = 照抄或堆術語。
 
 輸出格式：
-{"correctness":{"score":0,"note":"","lines":[]},"coverage":[{"objective":1,"level":"full","lines":[]}],"clarity":{"score":0,"note":"","lines":[]},"strengths":[],"weaknesses":[],"suggestions":[]}
+{"correctness":{"score":0,"note":"","lines":[]},${own ? '"coverage":[{"objective":1,"level":"full","lines":[]}],' : ""}"clarity":{"score":0,"note":"","lines":[]},"strengths":[],"weaknesses":[],"suggestions":[]}
 
 【這一講】${input.lectureTitle}
 【學習目標】
@@ -239,7 +255,7 @@ ${input.objectives.map((o, i) => `${i + 1}. ${o}`).join("\n") || "（沒有列�
 
 【講義（評分的依據）】
 ${input.lectureBody?.trim() || "（沒有講義內容）"}
-${redPenSection(input)}`;
+${redPenSection(input)}${coverageQuizSection(input)}`;
 }
 
 interface Scored {
@@ -299,15 +315,33 @@ export function parseAssessorReply(input: AssessInput, stats: SessionStats, raw:
 
   const correctness = scored(o.correctness, 3, "正確性");
   const clarity = scored(o.clarity, 2, "費曼清晰度");
-  if (!Array.isArray(o.coverage)) throw new Error("評分員沒有逐條判斷學習目標的涵蓋度");
-  const levels: Array<"full" | "partial" | "none"> = input.objectives.map((_, i) => {
-    const hit = (o.coverage as Array<Record<string, unknown>>).find((c) => Number(c?.objective) === i + 1);
-    const l = hit?.level;
-    return l === "full" || l === "partial" ? l : "none";
-  });
-  const covered = levels.reduce((s, l) => s + (l === "full" ? 1 : l === "partial" ? 0.5 : 0), 0);
+  let levels: CoverageLevel[];
+  let coverageLines: number[];
+  let coverageNote = "";
+  if (input.coverage) {
+    // 涵蓋度檢查員的結果；口試答對的目標至少算 partial（SPEC §13.3）
+    const quizOk = new Set(input.quiz?.correctObjectives ?? []);
+    const raised: number[] = [];
+    levels = input.coverage.map((c, i) => {
+      if (c.level === "none" && quizOk.has(i + 1)) {
+        raised.push(i + 1);
+        return "partial";
+      }
+      return c.level;
+    });
+    coverageLines = input.coverage.flatMap((c) => (c.level !== "none" ? c.lines : []));
+    if (raised.length) coverageNote = `；口試答對，第 ${raised.join("、")} 個目標提高為「部分」`;
+  } else {
+    if (!Array.isArray(o.coverage)) throw new Error("評分員沒有逐條判斷學習目標的涵蓋度");
+    levels = input.objectives.map((_, i) => {
+      const hit = (o.coverage as Array<Record<string, unknown>>).find((c) => Number(c?.objective) === i + 1);
+      const l = hit?.level;
+      return l === "full" || l === "partial" ? l : "none";
+    });
+    coverageLines = (o.coverage as Array<Record<string, unknown>>).flatMap((c) => (Array.isArray(c?.lines) ? c.lines.map(Number) : [])).filter((x) => Number.isInteger(x) && x > 0);
+  }
+  const covered = coveredAmount(levels);
   const aut = autonomyScore(stats);
-  const coverageLines = (o.coverage as Array<Record<string, unknown>>).flatMap((c) => (Array.isArray(c?.lines) ? c.lines.map(Number) : [])).filter((x) => Number.isInteger(x) && x > 0);
   const breakdown: AssessmentItem[] = [
     item("correctness", "正確性", correctness, 3),
     {
@@ -316,7 +350,7 @@ export function parseAssessorReply(input: AssessInput, stats: SessionStats, raw:
       score: coverageScore(levels),
       max: 3,
       by: "llm",
-      note: `學習目標涵蓋 ${covered}／${levels.length}`,
+      note: `學習目標涵蓋 ${covered}／${levels.length}${input.coverage ? "（涵蓋度檢查員）" : ""}${coverageNote}`,
       lines: [...new Set(coverageLines)].sort((a, b) => a - b).slice(0, 20),
     },
     item("clarity", "費曼清晰度", clarity, 2),
@@ -326,7 +360,11 @@ export function parseAssessorReply(input: AssessInput, stats: SessionStats, raw:
     rubric: RUBRIC.notes,
     score: totalScore(breakdown),
     breakdown,
-    stats: { ...stats, coverage: input.objectives.map((objective, i) => ({ objective, level: levels[i] })) },
+    stats: {
+      ...stats,
+      coverage: input.objectives.map((objective, i) => ({ objective, level: levels[i] })),
+      ...(input.quiz ? { quizQuestions: input.quiz.questions } : {}),
+    },
     ...common,
   };
 }

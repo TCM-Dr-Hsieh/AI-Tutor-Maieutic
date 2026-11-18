@@ -45,6 +45,8 @@ export interface WhiteboardHost {
   lookupCompound?(name: string): Promise<CompoundHit>;
   /** 呼叫紅筆批改員批改整份白板（SPEC §10）；回傳給 agent 看的結果 */
   redPenReview?(focus: string): Promise<string>;
+  /** 開始口試（SPEC §12.4）：這一輪結束後由口試官出第一題；回傳給 agent 看的說明 */
+  startQuiz?(): string;
 }
 
 export interface ToolOutcome {
@@ -70,6 +72,8 @@ export interface TurnState {
   /** 提供紅筆批改工具（自由對話時） */
   redPen?: boolean;
   redPenCalls?: number;
+  /** 提供開始口試的工具（教學筆記的自由對話） */
+  quiz?: boolean;
 }
 
 const MAX_STEP_EDITS = 2;
@@ -237,6 +241,15 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
       },
     },
   },
+  start_quiz: {
+    type: "function",
+    function: {
+      name: "start_quiz",
+      description:
+        "開始口試：這一輪結束後，由口試官一次問一題（3～5 題）。只有學生在這一輪明確要求「考考我」「口試」「測驗我」時才呼叫。呼叫後用 reply 簡短告訴學生口試要開始了；不要自己出題，題目由口試官負責。",
+      parameters: { type: "object", properties: {} },
+    },
+  },
   reply: {
     type: "function",
     function: {
@@ -251,11 +264,12 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
   },
 };
 
-export function toolsForMode(mode: AgentMode, chem = false, redPen = false): ToolDef[] {
+export function toolsForMode(mode: AgentMode, chem = false, redPen = false, quiz = false): ToolDef[] {
   const readOnly = READ_ONLY_MODES.includes(mode);
+  const chatOnly = mode === "chat" ? [...(redPen ? ["red_pen_review"] : []), ...(quiz ? ["start_quiz"] : [])] : [];
   const names = readOnly
     ? ["calculate", "view_figure", "reply"]
-    : ["edit_whiteboard", "draw_figure", "generate_image", "annotate_image", "view_figure", "calculate", ...(redPen && mode === "chat" ? ["red_pen_review"] : []), "reply"];
+    : ["edit_whiteboard", "draw_figure", "generate_image", "annotate_image", "view_figure", "calculate", ...chatOnly, "reply"];
   const chemNames = !chem ? [] : readOnly ? ["chem_check", "lookup_compound"] : ["draw_chem", "chem_check", "lookup_compound"];
   // reply 放在最後
   return [...names.slice(0, -1).map((n) => TOOL_DEFS[n]), ...chemNames.map((n) => CHEM_TOOL_DEFS[n]), TOOL_DEFS.reply];
@@ -329,7 +343,7 @@ export function latexWarnings(before: string, after: string): string[] {
 
 export async function executeTool(name: string, rawArgs: Record<string, unknown>, host: WhiteboardHost, turn: TurnState): Promise<ToolOutcome> {
   const args = repairLatexEscapes(rawArgs);
-  const allowed = toolsForMode(turn.mode, turn.chem, turn.redPen).some((t) => t.function.name === name);
+  const allowed = toolsForMode(turn.mode, turn.chem, turn.redPen, turn.quiz).some((t) => t.function.name === name);
   if (!allowed) {
     const why =
       turn.mode === "hint"
@@ -338,7 +352,9 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
           ? "費曼法模式下白板是學生自己的講解，你不能修改。請用 reply 追問與指出問題。"
           : name === "red_pen_review"
             ? "只有學生在自由對話中要求批改時才能用紅筆批改；學生可以自己按「🖍 批改」。"
-            : `沒有這個工具：${name}`;
+            : name === "start_quiz"
+              ? "只有教學筆記的自由對話中、學生要求時才能開始口試；學生可以自己按「🙋 考考我」。"
+              : `沒有這個工具：${name}`;
     return { ok: false, content: `錯誤：${why}`, summary: `拒絕 ${name}` };
   }
   if (name === "draw_figure" || name === "draw_chem" || name === "generate_image" || name === "annotate_image") {
@@ -391,6 +407,10 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
         if (turn.redPenCalls > 1) return { ok: false, content: "錯誤：這一輪已經批改過了，請直接 reply。", summary: "拒絕：本輪已批改" };
         const content = await host.redPenReview(String(args.focus ?? ""));
         return { ok: true, content, summary: "紅筆批改" };
+      }
+      case "start_quiz": {
+        if (!host.startQuiz) return { ok: false, content: "錯誤：目前不能開始口試", summary: "口試無法使用" };
+        return { ok: true, content: host.startQuiz(), summary: "安排口試" };
       }
       case "reply": {
         const message = String(args.message ?? "").trim();

@@ -39,6 +39,10 @@ export interface ChatPanelProps {
   onClose?(): void;
   /** 紅筆卡片：跳到白板上的那個標記 */
   onJumpMark?(id: string): void;
+  /** 對話上方的狀態列（例如「口試中」） */
+  banner?: ReactNode;
+  /** 輸入框的提示文字 */
+  placeholder?: string;
 }
 
 /** 紅筆批改的結果：摘要＋每個標記（點一下跳到白板上的位置） */
@@ -127,6 +131,7 @@ export default function ChatPanel(p: ChatPanelProps) {
           </button>
         )}
       </div>
+      {p.banner}
       <div className="chat-list" ref={listRef}>
         {p.messages.length === 0 && (
           <div className="chat-empty">
@@ -135,11 +140,18 @@ export default function ChatPanel(p: ChatPanelProps) {
           </div>
         )}
         {p.messages.map((m) => (
-          <div key={m.id} className={`msg msg-${m.role} ${m.error ? "msg-error" : ""}`}>
+          <div key={m.id} className={`msg msg-${m.role} ${m.error ? "msg-error" : ""} ${m.quiz ? "msg-quiz" : ""}`}>
             {m.role === "user" ? (
               <div className="bubble">
                 {m.mode && p.modeIcon[m.mode] && <span className="mode-tag">{p.modeIcon[m.mode]}</span>}
+                {m.quiz && <span className="mode-tag">🙋</span>}
                 {m.text}
+              </div>
+            ) : m.quiz ? (
+              // 口試官的題目、回饋與摘要
+              <div className={`bubble examiner ${m.quiz.result ? `quiz-${m.quiz.result}` : ""}`}>
+                <div className="examiner-name">{t("quiz.examiner")}</div>
+                <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
               </div>
             ) : m.assessment ? (
               <AssessmentCard record={m.assessment} />
@@ -180,7 +192,7 @@ export default function ChatPanel(p: ChatPanelProps) {
         <textarea
           value={text}
           rows={2}
-          placeholder={t("chat.placeholder")}
+          placeholder={p.placeholder ?? t("chat.placeholder")}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

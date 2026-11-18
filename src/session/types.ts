@@ -2,6 +2,8 @@
 import type { Checkpoint } from "../lib/history";
 import type { AssessmentRecord } from "./analytics";
 import type { Annotations, MarkSeverity, MarkType } from "./annotations";
+import type { CoverageResult } from "./coverage";
+import type { QuizRecord, QuizResult } from "./quiz";
 
 export type SessionKind = "notes" | "problem";
 
@@ -43,6 +45,8 @@ export interface ChatMessage {
   assessment?: AssessmentRecord;
   /** 這一則附了紅筆批改的結果：在對話裡顯示成卡片，點一下跳到那一行 */
   redPen?: RedPenSummary;
+  /** 口試的訊息：學生的回答（answer）、口試官的題目／回饋／摘要（examiner） */
+  quiz?: { id: string; n: number; kind: "answer" | "examiner"; result?: QuizResult; done?: boolean };
 }
 
 /** 對話裡的紅筆批改摘要（批改當時的快照；點選時用 id 找白板上目前的位置） */
@@ -76,6 +80,10 @@ export interface Attempt {
   chat: ChatMessage[];
   /** 紅筆批改（annotations.json） */
   annotations: Annotations;
+  /** 最近一次涵蓋度檢查（coverage.json；只有教學筆記） */
+  coverage: CoverageResult | null;
+  /** 口試紀錄（quizzes.json） */
+  quizzes: QuizRecord[];
   updatedAt: string;
   /** 儲存版本號（同步時判斷衝突用） */
   rev: number;

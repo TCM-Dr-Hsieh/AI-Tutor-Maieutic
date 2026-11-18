@@ -91,7 +91,7 @@ export async function runSelftest(dir: string): Promise<void> {
     const item: CollectedAttempt = {
       unit: { session: { kind: "notes", node: "overview" }, dirs: [], crumbs: ["總覽", "教學筆記"] },
       meta: { id: "a", name: "第 1 刷", createdAt: new Date().toISOString() },
-      attempt: { id: "a", markdown: md, figures: {}, checkpoints: [], chat: [], annotations: { version: 1, marks: [], runs: [] }, updatedAt: new Date().toISOString(), rev: 0 },
+      attempt: { id: "a", markdown: md, figures: {}, checkpoints: [], chat: [], annotations: { version: 1, marks: [], runs: [] }, coverage: null, quizzes: [], updatedAt: new Date().toISOString(), rev: 0 },
       records: [],
     };
     const path = [dir, "selftest.pdf"].join(sep);

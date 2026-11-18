@@ -51,6 +51,8 @@ export interface WhiteboardProps {
   initialText: string;
   initialCheckpoints: Checkpoint[];
   locked: boolean;
+  /** 鎖住時顯示的說明（預設是「AI 正在使用白板」） */
+  lockMessage?: string;
   resolveAsset(path: string): string | undefined;
   getFigure(path: string): string | undefined;
   addFigure(path: string, svg: string): void;
@@ -332,7 +334,7 @@ export default function Whiteboard(p: WhiteboardProps) {
         />
       )}
 
-      {p.locked && <div className="lock-banner">🤖 AI 正在使用白板，請稍候…</div>}
+      {p.locked && <div className="lock-banner">{p.lockMessage ?? "🤖 AI 正在使用白板，請稍候…"}</div>}
 
       <div className="board-scroll">
         <div ref={hostRef} className="board-host" style={{ display: readMode ? "none" : undefined }} />

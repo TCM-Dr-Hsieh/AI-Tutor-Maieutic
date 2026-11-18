@@ -103,6 +103,7 @@ const MODE_NAME: Record<string, string> = {
   feynman: "挑毛病",
   assess: "評分",
   review: "紅筆批改",
+  quiz: "考考我",
 };
 
 /** 完整版：AI 對話紀錄。 */
@@ -111,7 +112,8 @@ export function chatMarkdown(title: string, chat: ChatMessage[]): string {
   if (!chat.length) parts.push("（沒有對話）");
   for (const m of chat) {
     const time = new Date(m.time).toLocaleString();
-    if (m.role === "user") parts.push(`## 🧑 學生${m.mode && m.mode !== "chat" ? `（${MODE_NAME[m.mode] ?? m.mode}）` : ""}　${time}`, "", m.text, "");
+    if (m.role === "user") parts.push(`## 🧑 學生${m.quiz ? "（口試回答）" : m.mode && m.mode !== "chat" ? `（${MODE_NAME[m.mode] ?? m.mode}）` : ""}　${time}`, "", m.text, "");
+    else if (m.quiz) parts.push(`## 🙋 口試官　${time}`, "", m.text, "");
     else if (m.assessment) parts.push(`## 📝 評分　${time}`, "", `${m.assessment.score}／10（詳見 analysis.md）`, "");
     else parts.push(`## 🤖 AI 家教　${time}`, "", m.text, "");
   }
