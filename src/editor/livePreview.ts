@@ -22,10 +22,22 @@ import { FIGURE_LINE_RE } from "../figure/svgFile";
 
 export type BlockKind = "figure" | "mermaid" | "smiles" | "reaction" | "math" | "table" | "inline-math";
 
+/** 圖片上的額外按鈕（SPEC §11）：✂ 裁切、🪄 AI 微調、🏷 請 AI 重新標註 */
+export type FigureAction = "crop" | "refine" | "relabel";
+
+const FIGURE_ACTION_LABEL: Record<FigureAction, { text: string; title: string }> = {
+  crop: { text: "✂ 裁切", title: "裁切這張圖（產生新的圖檔，按 ↶ 可以復原）" },
+  refine: { text: "🪄 AI 微調", title: "說出要改的地方，AI 以這張圖為參考重畫" },
+  relabel: { text: "🏷 重新標註", title: "請 AI 把標籤重新放到正確的位置" },
+};
+
 export interface PreviewHandlers {
   resolveAsset(path: string): string | undefined;
   /** 點了區塊上的「編輯」按鈕 */
   edit(kind: BlockKind, from: number, to: number, content: string, extra?: string): void;
+  /** 這張圖可以用哪些額外按鈕（依圖檔來源） */
+  figureActions?(path: string): FigureAction[];
+  figureAction?(action: FigureAction, from: number, to: number, path: string, caption: string): void;
 }
 
 export const previewHandlers = Facet.define<PreviewHandlers, PreviewHandlers | null>({
@@ -107,17 +119,31 @@ class BlockWidget extends WidgetType {
       });
     }
     if (EDIT_LABEL[b.kind]) {
-      const btn = document.createElement("button");
-      btn.className = "cm-preview-edit";
-      btn.type = "button";
-      btn.textContent = EDIT_LABEL[b.kind];
-      btn.addEventListener("mousedown", (e) => e.preventDefault());
-      btn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        handlers?.edit(b.kind, b.from, b.to, b.content, b.extra);
-      });
-      wrap.appendChild(btn);
+      const button = (text: string, title: string, run: () => void) => {
+        const btn = document.createElement("button");
+        btn.className = "cm-preview-edit";
+        btn.type = "button";
+        btn.textContent = text;
+        btn.title = title;
+        btn.addEventListener("mousedown", (e) => e.preventDefault());
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          run();
+        });
+        return btn;
+      };
+      const edit = button(EDIT_LABEL[b.kind], EDIT_LABEL[b.kind].replace("✎ ", ""), () => handlers?.edit(b.kind, b.from, b.to, b.content, b.extra));
+      const extra = b.kind === "figure" && handlers?.figureActions ? handlers.figureActions(b.extra ?? "") : [];
+      if (extra.length) {
+        // 圖片：一排按鈕（不適用的不顯示）
+        const bar = document.createElement("div");
+        bar.className = "cm-preview-actions";
+        bar.appendChild(edit);
+        for (const a of extra)
+          bar.appendChild(button(FIGURE_ACTION_LABEL[a].text, FIGURE_ACTION_LABEL[a].title, () => handlers?.figureAction?.(a, b.from, b.to, b.extra ?? "", b.content)));
+        wrap.appendChild(bar);
+      } else wrap.appendChild(edit);
     }
     return wrap;
   }

@@ -720,7 +720,7 @@ function drawAxes3d(opt: { length?: number; labels?: [string, string, string] },
     const dir: Dir = i === 0 ? "sw" : i === 1 ? "e" : "n";
     labels.push(placeLabel(names[i], p[0], p[1], dir, 14));
   });
-  labels.push(`<text x="${fmt(o[0] - 6)}" y="${fmt(o[1] + 16)}" font-size="12" text-anchor="end" fill="#4b5563">O</text>`);
+  // 不標原點「O」：它剛好壓在往左下的 x 軸上，看起來像多一個小圈（SPEC §11.1）
 }
 
 /** 給 agent 的 DSL 說明（放進 system prompt 與 tool 描述）。 */

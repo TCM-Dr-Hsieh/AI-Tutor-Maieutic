@@ -18,7 +18,7 @@ import { chatCompletion, ensureActive, generateImage, type LlmConfig } from "../
 import { QUICK_PROMPTS } from "../agent/prompt";
 import { buildContext, buildSystemPrompt, type SessionPromptInput } from "../agent/sessionPrompt";
 import type { AgentMode, WhiteboardHost } from "../agent/tools";
-import { compressImage, svgToPngDataUrl } from "../figure/browser";
+import { compressImage, imageNaturalSize, prepareRaster, svgToPngDataUrl } from "../figure/browser";
 import type { FigureAi } from "../figure/FigureEditor";
 import { stripFigureMeta } from "../figure/svgFile";
 import { t, tOr } from "../i18n";
@@ -63,6 +63,10 @@ import {
   type QuizRecord,
 } from "../session/quiz";
 import NotesObjectives from "./NotesObjectives";
+import { listLectureImages, packImageDataUrl, resolveLectureImage, type LectureImageGroup } from "../session/lectureImages";
+import { relabelImage } from "../figure/relabel";
+import { refinePrompt } from "../figure/refine";
+import type { LectureImageSource } from "../components/ImageFlows";
 import { roleModel } from "../lib/settings";
 import { loadAttempt, saveAttempt, uid } from "../session/attempts";
 import { imagesAsDataUrls, loadOverrides, loadSessionMaterial, saveSessionGuidance, type SessionMaterial } from "../session/material";
@@ -357,8 +361,24 @@ export default function SessionView(props: SessionViewProps) {
         ensureActive(llm);
         return png;
       },
+      async refinePrompt(original, caption, request, subject, signal) {
+        const { settings, llm } = await conn(signal);
+        return refinePrompt(llm, settings.agentModel, original, caption, request, subject);
+      },
+      async relabel(imageDataUrl, labels, signal) {
+        const { settings, llm } = await conn(signal);
+        return relabelImage(llm, settings.agentModel, imageDataUrl, labels);
+      },
     };
   }, [ai]);
+
+  /** 「📘 從講義插入」的圖片來源（本節在最前面） */
+  const lectureGroups = useRef<Promise<LectureImageGroup[]> | null>(null);
+  const loadLectureGroups = useCallback(() => (lectureGroups.current ??= listLectureImages(store, projectId, pack, session.node)), [store, projectId, pack, session.node]);
+  const lectureImages: LectureImageSource = useMemo(
+    () => ({ list: loadLectureGroups, load: (path) => packImageDataUrl(store, projectId, path) }),
+    [loadLectureGroups, store, projectId],
+  );
 
   // ---- AI ----
   const setBusyState = (on: boolean, label?: string) => {
@@ -393,6 +413,16 @@ export default function SessionView(props: SessionViewProps) {
       getLineSources: () => guard().currentBlame().map((b) => b.source),
       // 名稱查詢只送出化合物名稱；設定中關閉時不提供這個工具
       lookupCompound: ai.settings.pubchem !== false ? (name) => lookupCompound(name, { signal: llm.signal }) : undefined,
+      // 從講義插入圖片：路徑相對於這一講（或學習包內的完整路徑）；點陣圖縮到長邊 1600
+      lectureImage: async (ref) => {
+        const hit = resolveLectureImage(await loadLectureGroups(), session.node, ref);
+        if (!hit) return null;
+        const src = await packImageDataUrl(store, projectId, hit.path);
+        ensureActive(llm);
+        if (src.startsWith("data:image/svg+xml")) return { path: hit.path, caption: hit.caption, dataUrl: src, ...(await imageNaturalSize(src)) };
+        const r = await prepareRaster(src);
+        return { path: hit.path, caption: hit.caption, dataUrl: r.dataUrl, width: r.width, height: r.height };
+      },
     };
   };
 
@@ -933,6 +963,7 @@ export default function SessionView(props: SessionViewProps) {
           subjectHint={subjectHint}
           chemLookup={ai.settings.pubchem !== false ? (name) => lookupCompound(name) : undefined}
           redPen={redPenProps}
+          lectureImages={lectureImages}
           onChange={onBoardChange}
           onReady={onBoardReady}
         />

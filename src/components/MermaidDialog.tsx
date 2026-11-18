@@ -18,7 +18,7 @@ const TEMPLATES: Array<{ name: string; code: string }> = [
     code: `mindmap
   root((多邊形))
     內角和
-      (n-2)×180°
+      ["(n-2)×180°"]
     外角和
       360°
     正多邊形

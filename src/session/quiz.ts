@@ -230,7 +230,7 @@ async function ask(llm: LlmConfig, model: string, input: ExaminerInput, q: QuizR
     const res = await chatCompletion(llm, {
       model,
       temperature: 0.4,
-      max_tokens: 2500,
+      max_tokens: 4000,
       messages: [...messages, ...(lastError ? [{ role: "user" as const, content: `上一次的輸出無法使用（${lastError.message}）。請只輸出符合格式的 JSON。` }] : [])],
     });
     ensureActive(llm);

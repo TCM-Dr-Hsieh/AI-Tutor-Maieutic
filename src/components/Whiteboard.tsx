@@ -16,6 +16,7 @@ import MermaidDialog from "./MermaidDialog";
 import TableDialog from "./TableDialog";
 import SmilesDialog from "./SmilesDialog";
 import Modal from "./Modal";
+import ImageFlows, { figureActionsFor, type ImageFlowsHandle, type LectureImageSource } from "./ImageFlows";
 import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, locateActive, type RedPenMark } from "../session/annotations";
 
 /** 化學編輯視窗（含 RDKit、Ketcher）很大，用到時才載入 */
@@ -61,6 +62,8 @@ export interface WhiteboardProps {
   /** 化合物名稱查詢（PubChem）；設定中關閉時不提供 */
   chemLookup?: (name: string) => Promise<CompoundHit>;
   redPen?: WhiteboardRedPen;
+  /** 「📘 從講義插入」的圖片來源（SPEC §11） */
+  lectureImages?: LectureImageSource;
   onChange(c: BoardChange): void;
   onReady(b: BoardController | null): void;
 }
@@ -88,6 +91,7 @@ export default function Whiteboard(p: WhiteboardProps) {
   const [redPenVisible, setRedPenVisible] = useState(loadRedPenVisible);
   const [redPenOpen, setRedPenOpen] = useState(false);
   const recRef = useRef<SpeechRec | null>(null);
+  const imagesRef = useRef<ImageFlowsHandle | null>(null);
   const propsRef = useRef(p);
   propsRef.current = p;
 
@@ -99,13 +103,45 @@ export default function Whiteboard(p: WhiteboardProps) {
       handlers: {
         resolveAsset: (path) => propsRef.current.resolveAsset(path),
         edit: (kind, from, to, content, extra) => openEditor(kind, from, to, content, extra),
+        // 圖片上的按鈕：✂ 裁切、🪄 AI 微調、🏷 重新標註（依圖檔來源）。預覽建立後不會因為鎖定狀態改變而重畫，
+        // 所以按鈕一律顯示，AI 正在使用白板時按了不動作
+        figureActions: (path) => figureActionsFor(propsRef.current.getFigure(path), !!propsRef.current.figureAi),
+        figureAction: (action, from, to, path, caption) => {
+          if (!propsRef.current.locked) imagesRef.current?.figureAction(action, from, to, path, caption);
+        },
       },
       redPen: { dismiss: (id) => propsRef.current.redPen?.onDismiss(id) },
       onChange: (c) => propsRef.current.onChange(c),
     });
     boardRef.current = board;
     p.onReady(board);
+    // 貼上或拖曳圖片檔到白板：開「插入圖片」視窗
+    const host = hostRef.current!;
+    const imageFile = (list: FileList | undefined | null) => [...(list ?? [])].find((f) => f.type.startsWith("image/"));
+    const onPaste = (e: ClipboardEvent) => {
+      const file = imageFile(e.clipboardData?.files);
+      if (!file || propsRef.current.locked) return;
+      e.preventDefault();
+      e.stopPropagation();
+      imagesRef.current?.openFile(file);
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    const onDrop = (e: DragEvent) => {
+      const file = imageFile(e.dataTransfer?.files);
+      if (!file) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!propsRef.current.locked) imagesRef.current?.openFile(file);
+    };
+    host.addEventListener("paste", onPaste, true);
+    host.addEventListener("dragover", onDragOver);
+    host.addEventListener("drop", onDrop, true);
     return () => {
+      host.removeEventListener("paste", onPaste, true);
+      host.removeEventListener("dragover", onDragOver);
+      host.removeEventListener("drop", onDrop, true);
       stopVoice();
       // 只看不改就不補 diff 點（補了會變成一次儲存、推進版本號，讓別的分頁誤判衝突）
       if (board.editedSinceLoad) board.flushTyping();
@@ -293,6 +329,21 @@ export default function Whiteboard(p: WhiteboardProps) {
         </div>
         <div className="tb-group">
           {tb("✎ 圖案", "圖案編輯視窗：手繪、幾何形狀、坐標軸、圖片、AI 產圖", () => setDialog({ type: "figure" }))}
+          <label className={`tb file ${p.locked ? "disabled" : ""}`} title="插入圖片（選檔；也可以直接在白板上貼上或拖曳圖片檔）">
+            🖼 插入圖片
+            <input
+              type="file"
+              accept="image/*"
+              hidden
+              disabled={p.locked}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) imagesRef.current?.openFile(f);
+              }}
+            />
+          </label>
+          {p.lectureImages && tb("📘 從講義插入", "從這個專案的講義挑一張圖插入", () => imagesRef.current?.openLecturePicker())}
           {tb("⧉ 工具圖", "流程圖、心智圖、樹狀圖…（Mermaid）", () => setDialog({ type: "mermaid" }))}
           {tb("▦ 表格", "表格", () => setDialog({ type: "table" }))}
         </div>
@@ -387,6 +438,15 @@ export default function Whiteboard(p: WhiteboardProps) {
           />
         </Suspense>
       )}
+      <ImageFlows
+        ref={imagesRef}
+        board={() => boardRef.current}
+        getFigure={(path) => propsRef.current.getFigure(path)}
+        addFigure={(path, svg) => propsRef.current.addFigure(path, svg)}
+        figureAi={p.figureAi}
+        subjectHint={p.subjectHint}
+        lecture={p.lectureImages}
+      />
       {voiceHelp && (
         <Modal title="🎤 語音輸入" onClose={() => setVoiceHelp(false)}>
           <p>這個瀏覽器（或 App 內嵌的網頁元件）不支援網頁語音辨識，或麥克風權限被拒絕。可以改用系統內建的聽寫：</p>

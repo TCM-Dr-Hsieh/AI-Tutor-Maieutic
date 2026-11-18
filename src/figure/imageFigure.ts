@@ -1,0 +1,149 @@
+/**
+ * 圖片類的圖檔（SPEC §11）：匯入的圖、講義的圖、AI 產圖。
+ *
+ * - 匯入／講義：SVG 裡放一張 <image>（data URL）。點陣圖裁切時重新編碼（檔案比較小）；
+ *   講義的 SVG 圖裁切時只改 viewBox（不損失畫質）。
+ * - AI 產圖（origin = ai-image）：底圖＋向量標籤（tools.ts 的 imageFigureSvg）；裁切時標籤座標跟著換算，
+ *   超出範圍的標籤刪除。
+ * - 圖檔不可變：裁切、AI 微調都產生新的圖檔，metadata 的 parent 記下從哪一張改來的。
+ */
+import { readFigureMeta, wrapFigure, type FigureMeta } from "./svgFile";
+import { renderFigure, type FigureElement } from "./dsl";
+
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type Label = { text: string; at: number[]; pointTo?: number[] };
+
+/** 可以裁切的圖：匯入、講義、AI 產圖（繪圖 DSL、化學圖、手繪不能裁切） */
+export function canCrop(meta: FigureMeta | null): boolean {
+  return !!meta && (meta.origin === "import" || meta.origin === "lecture" || meta.origin === "ai-image");
+}
+
+export function isAiImage(meta: FigureMeta | null): boolean {
+  return meta?.origin === "ai-image";
+}
+
+/** 圖檔裡的底圖（data URL）與它的原始尺寸 */
+export function baseImageOf(svg: string, meta: FigureMeta | null): { href: string; width: number; height: number } | null {
+  const href = /<image\b[^>]*?\s(?:xlink:)?href="(data:[^"]+)"/.exec(svg)?.[1];
+  if (!href) return null;
+  const size = meta?.image;
+  if (size) return { href, width: size.width, height: size.height };
+  const w = Number(/<image\b[^>]*?\swidth="([\d.]+)"/.exec(svg)?.[1] ?? 0);
+  const h = Number(/<image\b[^>]*?\sheight="([\d.]+)"/.exec(svg)?.[1] ?? 0);
+  return w && h ? { href, width: w, height: h } : null;
+}
+
+const fmt = (n: number) => String(Math.round(n * 100) / 100);
+
+/**
+ * 匯入／講義的圖檔 SVG：<image> 是整張原圖，裁切範圍用 viewBox 表示（點陣圖裁切後 crop 就是整張）。
+ * 顯示尺寸最長邊不超過 maxDisplay（白板與匯出 PNG 用的大小）。
+ */
+export function photoSvg(href: string, image: { width: number; height: number }, crop?: Rect, maxDisplay = 1200): string {
+  const c = crop ?? { x: 0, y: 0, width: image.width, height: image.height };
+  const k = Math.min(1, maxDisplay / Math.max(c.width, c.height));
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${fmt(c.width * k)}" height="${fmt(c.height * k)}" viewBox="${fmt(c.x)} ${fmt(c.y)} ${fmt(c.width)} ${fmt(c.height)}">
+<image href="${href}" x="0" y="0" width="${fmt(image.width)}" height="${fmt(image.height)}" preserveAspectRatio="none"/>
+</svg>`;
+}
+
+export function photoFigure(
+  href: string,
+  image: { width: number; height: number },
+  opts: { origin: "import" | "lecture"; caption: string; crop?: Rect; source?: string; parent?: string; createdBy: "student" | "agent" },
+): string {
+  const meta: FigureMeta = {
+    format: "wb-figure",
+    version: 1,
+    origin: opts.origin,
+    caption: opts.caption,
+    image,
+    ...(opts.crop ? { crop: opts.crop } : {}),
+    ...(opts.source ? { source: opts.source } : {}),
+    ...(opts.parent ? { parent: opts.parent } : {}),
+    createdBy: opts.createdBy,
+    createdAt: new Date().toISOString(),
+  };
+  return wrapFigure(photoSvg(href, image, opts.crop), meta);
+}
+
+/** 目前的裁切範圍（沒裁過就是整張） */
+export function currentCrop(meta: FigureMeta | null, base: { width: number; height: number }): Rect {
+  return meta?.crop ?? { x: 0, y: 0, width: base.width, height: base.height };
+}
+
+/** 把裁切範圍限制在圖內、至少 8 px */
+export function clampCrop(c: Rect, size: { width: number; height: number }): Rect {
+  const x = Math.max(0, Math.min(size.width - 8, c.x));
+  const y = Math.max(0, Math.min(size.height - 8, c.y));
+  return { x, y, width: Math.max(8, Math.min(size.width - x, c.width)), height: Math.max(8, Math.min(size.height - y, c.height)) };
+}
+
+/**
+ * AI 產圖裁切後，標籤座標（0～1，原點左上）換算到新的底圖；文字或指的位置超出範圍的標籤刪除。
+ */
+export function cropLabels(labels: Label[], size: { width: number; height: number }, crop: Rect): { labels: Label[]; removed: string[] } {
+  const map = (p: number[]) => [(p[0] * size.width - crop.x) / crop.width, (p[1] * size.height - crop.y) / crop.height];
+  const inside = (p: number[]) => p[0] >= 0 && p[0] <= 1 && p[1] >= 0 && p[1] <= 1;
+  const kept: Label[] = [];
+  const removed: string[] = [];
+  for (const l of labels) {
+    const at = map(l.at);
+    const pointTo = l.pointTo ? map(l.pointTo) : undefined;
+    if (!inside(at) || (pointTo && !inside(pointTo))) removed.push(l.text);
+    else kept.push({ text: l.text, at: at.map((v) => Math.round(v * 1000) / 1000), ...(pointTo ? { pointTo: pointTo.map((v) => Math.round(v * 1000) / 1000) } : {}) });
+  }
+  return { labels: kept, removed };
+}
+
+/** 新版本的 metadata：記下從哪一張改來的、每次的產圖 prompt */
+export function derivedMeta(old: FigureMeta, parentPath: string, patch: Partial<FigureMeta>): FigureMeta {
+  const history = [...(old.promptHistory ?? (old.prompt ? [old.prompt] : []))];
+  if (patch.prompt && patch.prompt !== history[history.length - 1]) history.push(patch.prompt);
+  return { ...old, ...patch, parent: parentPath, ...(history.length ? { promptHistory: history.slice(-10) } : {}), createdAt: new Date().toISOString() };
+}
+
+/** 讀圖檔的 metadata（容許沒有 metadata 的圖） */
+export function figureMetaOf(svg: string | undefined): FigureMeta | null {
+  return svg ? readFigureMeta(svg) : null;
+}
+
+/** 把模型給的標籤整理成合法的標籤（座標限制在 0～1）。 */
+export function cleanLabels(raw: unknown): Label[] {
+  if (!Array.isArray(raw)) return [];
+  const clamp01 = (v: unknown) => Math.min(1, Math.max(0, Number(v) || 0));
+  return raw
+    .filter((l): l is { text: unknown; at: unknown[]; pointTo?: unknown[] } => !!l && typeof l === "object" && Array.isArray((l as { at?: unknown }).at))
+    .map((l) => ({
+      text: String(l.text ?? "").slice(0, 40),
+      at: [clamp01(l.at[0]), clamp01(l.at[1])],
+      pointTo: Array.isArray(l.pointTo) && l.pointTo.length >= 2 ? [clamp01(l.pointTo[0]), clamp01(l.pointTo[1])] : undefined,
+    }))
+    .filter((l) => l.text);
+}
+
+/** 把產圖結果包成圖檔：底圖 + 向量標籤（白底描邊，任何背景都看得清楚）。 */
+export function imageFigureSvg(img: { dataUrl: string; width: number; height: number }, labels: Array<{ text?: string; at?: number[]; pointTo?: number[] }>): string {
+  const maxW = 560;
+  const w = Math.min(maxW, img.width || maxW);
+  const h = Math.round(w * ((img.height || maxW) / (img.width || maxW)));
+  const elements: FigureElement[] = [{ type: "image", href: img.dataUrl, from: [0, 0], to: [w, h] }];
+  for (const l of labels) {
+    if (!l?.text || !Array.isArray(l.at) || l.at.length < 2) continue;
+    const at: [number, number] = [l.at[0] * w, h - l.at[1] * h];
+    if (Array.isArray(l.pointTo) && l.pointTo.length >= 2) {
+      elements.push({ type: "segment", from: at, to: [l.pointTo[0] * w, h - l.pointTo[1] * h], style: { color: "#111827", width: 1.4 } });
+      elements.push({ type: "point", at: [l.pointTo[0] * w, h - l.pointTo[1] * h], style: { color: "#111827" } });
+    }
+    elements.push({ type: "text", at, text: l.text, size: 16, style: { color: "#111827" } });
+  }
+  const r = renderFigure({ width: w + 56, height: h + 56, view: { xMin: 0, xMax: w, yMin: 0, yMax: h, aspect: "equal" }, elements });
+  // 文字加白色描邊
+  return r.svg.replace(/<text /g, '<text paint-order="stroke" stroke="#ffffff" stroke-width="4" ');
+}

@@ -160,12 +160,34 @@ function loadMermaid() {
   return mermaidReady;
 }
 
+/** 心智圖節點的形狀語法：((圓))、(圓角)、[方]、{{六角}}、))爆炸((、)雲(，前面可以有 id */
+const MINDMAP_SHAPE = /^[^\s()[\]{}"]*(\(\(.*\)\)|\(.*\)|\[.*\]|\{\{.*\}\}|\)\).*\(\(|\).*\()$/;
+
+/**
+ * 算繪前的修正（SPEC §11.1）：Mermaid 心智圖把半形括號當成節點形狀，「(n-2)×180°」這種文字會整張畫不出來。
+ * 心智圖裡含括號、但不是形狀語法的節點，自動加上引號：["(n-2)×180°"]。行數不變，錯誤訊息的行號照樣對得上。
+ */
+export function fixMermaid(code: string): string {
+  const lines = code.split("\n");
+  const head = lines.findIndex((l) => l.trim() && !l.trim().startsWith("%%"));
+  if (head < 0 || !/^mindmap\b/.test(lines[head].trim())) return code;
+  return lines
+    .map((line, i) => {
+      if (i <= head) return line;
+      const m = /^(\s*)(.*?)\s*$/.exec(line)!;
+      const text = m[2];
+      if (!text || text.startsWith("::") || text.startsWith("%%") || !/[()[\]{}]/.test(text) || MINDMAP_SHAPE.test(text)) return line;
+      return `${m[1]}["${text.replace(/"/g, "＂")}"]`;
+    })
+    .join("\n");
+}
+
 let mermaidSeq = 0;
 export async function renderMermaid(code: string): Promise<string> {
   const mermaid = await loadMermaid();
   const id = `mmd-${Date.now().toString(36)}-${mermaidSeq++}`;
   try {
-    const { svg } = await mermaid.render(id, code);
+    const { svg } = await mermaid.render(id, fixMermaid(code));
     return svg;
   } catch (e) {
     document.getElementById(id)?.remove();
@@ -210,7 +232,9 @@ export async function hydrate(root: HTMLElement): Promise<void> {
           el.innerHTML = svg;
         })
         .catch((e) => {
-          el.innerHTML = `<pre class="render-error">流程圖語法錯誤：${escapeHtml(String((e as Error).message ?? e)).slice(0, 300)}</pre>`;
+          // 語法有誤：說明第幾行，並顯示原始碼（不要整塊空白）
+          const line = /line (\d+)/i.exec(String((e as Error).message ?? e))?.[1];
+          el.innerHTML = `<div class="render-error"><b>工具圖語法有誤${line ? `：第 ${line} 行` : ""}</b><pre>${escapeHtml(code)}</pre></div>`;
         }),
     );
   });

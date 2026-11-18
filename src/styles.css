@@ -1029,6 +1029,138 @@ code,
     opacity: 0.9;
   }
 }
+/* 圖片上的按鈕列（SPEC §11）：✎ 編輯圖、✂ 裁切、🪄 AI 微調、🏷 重新標註 */
+.cm-preview-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: calc(100% - 12px);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.cm-preview-actions .cm-preview-edit {
+  position: static;
+  opacity: 1;
+}
+.cm-preview-block:hover .cm-preview-actions,
+.cm-preview-actions:focus-within {
+  opacity: 1;
+}
+@media (hover: none) {
+  .cm-preview-actions {
+    opacity: 0.92;
+  }
+}
+/* 插入圖片視窗 */
+.image-dialog {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.crop-stage {
+  position: relative;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  background: repeating-conic-gradient(#f1f5f9 0% 25%, #fff 0% 50%) 50% / 16px 16px;
+}
+.crop-stage img {
+  display: block;
+  pointer-events: none;
+}
+.crop-box {
+  position: absolute;
+  border: 2px solid #fff;
+  outline: 1px solid rgba(15, 23, 42, 0.6);
+  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.45);
+  cursor: move;
+  touch-action: none;
+}
+.crop-handle {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  background: #fff;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  touch-action: none;
+}
+.crop-handle.nw {
+  left: -12px;
+  top: -12px;
+  cursor: nwse-resize;
+}
+.crop-handle.ne {
+  right: -12px;
+  top: -12px;
+  cursor: nesw-resize;
+}
+.crop-handle.sw {
+  left: -12px;
+  bottom: -12px;
+  cursor: nesw-resize;
+}
+.crop-handle.se {
+  right: -12px;
+  bottom: -12px;
+  cursor: nwse-resize;
+}
+.image-caption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  font-size: 14px;
+}
+.image-caption input {
+  flex: 1;
+}
+.lecture-images {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.lecture-images h4 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+.lecture-image-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+.lecture-image-grid button {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  padding: 6px;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  font-size: 12.5px;
+}
+.lecture-image-grid button:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.lecture-image-grid img {
+  width: 100%;
+  height: 96px;
+  object-fit: contain;
+  background: #f8fafc;
+  border-radius: 4px;
+}
 .cm-preview-table table {
   margin: 0;
 }

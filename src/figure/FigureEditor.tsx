@@ -25,6 +25,10 @@ export interface FigureAi {
   expandPrompt(description: string, subjectHint: string, signal?: AbortSignal): Promise<string>;
   /** 產圖（可附參考圖），回傳壓縮後的 data URL 與尺寸。關閉視窗時 signal 會中止，草圖不會再送出 */
   generate(prompt: string, referencePng?: string, signal?: AbortSignal): Promise<{ dataUrl: string; width: number; height: number }>;
+  /** AI 微調（SPEC §11）：把「原始 prompt＋圖說＋要改的地方」改寫成完整的英文產圖 prompt */
+  refinePrompt(original: string, caption: string, request: string, subjectHint: string, signal?: AbortSignal): Promise<string>;
+  /** 🏷 請 AI 重新標註：標籤文字不變，重新放到圖上正確的位置 */
+  relabel(imageDataUrl: string, labels: Array<{ text: string; at: number[]; pointTo?: number[] }>, signal?: AbortSignal): Promise<Array<{ text: string; at: number[]; pointTo?: number[] }>>;
 }
 
 export interface FigureEditorProps {
@@ -67,7 +71,9 @@ export default function FigureEditor(props: FigureEditorProps) {
   const [color, setColor] = useState("#1f2937");
   const [width, setWidth] = useState(3);
   const [caption, setCaption] = useState(props.initialCaption ?? "");
-  const [panel, setPanel] = useState<null | "latex" | "axes2d" | "axes3d" | "function" | "ai" | "beautify">(null);
+  const [panel, setPanel] = useState<null | "latex" | "axes2d" | "axes3d" | "function" | "ai" | "beautify" | "refine">(null);
+  /** 選取中的 AI 圖（可以「🪄 微調這張圖」，SPEC §11） */
+  const [selectedAi, setSelectedAi] = useState<FabricImage | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [historyInfo, setHistoryInfo] = useState({ canUndo: false, canRedo: false });
@@ -204,6 +210,15 @@ export default function FigureEditor(props: FigureEditorProps) {
       /* object:added 已記錄 */
     });
     // 雙擊公式 / 坐標軸 / 函數：重新編輯
+    // 選到 AI 產的圖時，工具列顯示「🪄 微調這張圖」
+    const onSelect = () => {
+      const objs = canvas.getActiveObjects();
+      const o = objs.length === 1 ? (objs[0] as FabricObject & { wbData?: WbData }) : null;
+      setSelectedAi(o instanceof FabricImage && (o as FabricImage & { wbData?: WbData }).wbData?.kind === "ai" ? o : null);
+    };
+    canvas.on("selection:created", onSelect);
+    canvas.on("selection:updated", onSelect);
+    canvas.on("selection:cleared", onSelect);
     canvas.on("mouse:dblclick", (opt) => {
       const target = opt.target as (FabricObject & { wbData?: WbData }) | undefined;
       const data = target?.wbData;
@@ -434,6 +449,44 @@ export default function FigureEditor(props: FigureEditorProps) {
     }
   };
 
+  /** 🪄 微調這張圖：原圖當參考圖重畫，只換掉這張圖（位置、大小、圖層順序不變），其他畫的東西保留 */
+  const runRefine = async (request: string) => {
+    const canvas = canvasRef.current;
+    const target = selectedAi as (FabricImage & { wbData?: WbData }) | null;
+    if (!props.ai || !canvas || !target || target.wbData?.kind !== "ai") return;
+    setError(null);
+    aiAbort.current?.abort();
+    const controller = new AbortController();
+    aiAbort.current = controller;
+    const { signal } = controller;
+    try {
+      setBusy("AI 正在改寫產圖描述…");
+      const prompt = await props.ai.refinePrompt(target.wbData.prompt, caption.trim(), request, props.subjectHint, signal);
+      if (signal.aborted) return;
+      setBusy("AI 微調中（約 10～60 秒）…");
+      const img = await props.ai.generate(prompt, target.getSrc(), signal);
+      if (signal.aborted || !canvasRef.current) return;
+      const next = await FabricImage.fromURL(img.dataUrl);
+      const k = target.getScaledWidth() / (next.width || 1);
+      next.set({ left: target.left, top: target.top, originX: target.originX, originY: target.originY, angle: target.angle, scaleX: k, scaleY: k });
+      (next as FabricImage & { wbData?: WbData }).wbData = { kind: "ai", prompt };
+      const idx = canvas.getObjects().indexOf(target);
+      restoring.current = true; // 換圖算一個 undo 步驟
+      canvas.remove(target);
+      canvas.insertAt(Math.max(0, idx), next);
+      restoring.current = false;
+      canvas.setActiveObject(next);
+      canvas.fire("object:modified", { target: next } as never);
+      canvas.requestRenderAll();
+      closePanel();
+    } catch (e) {
+      if (!signal.aborted) setError(`AI 微調失敗：${(e as Error).message}`);
+    } finally {
+      if (aiAbort.current === controller) aiAbort.current = null;
+      setBusy(null);
+    }
+  };
+
   const toolBtn = (t: Tool, label: string, title: string) => (
     <button type="button" className={`fe-tool ${tool === t ? "on" : ""}`} onClick={() => setTool(t)} title={title}>
       {label}
@@ -464,6 +517,11 @@ export default function FigureEditor(props: FigureEditorProps) {
           </label>
           <button type="button" className="fe-tool ai" onClick={() => setPanel("ai")}>✨ AI 產圖</button>
           <button type="button" className="fe-tool ai" onClick={() => setPanel("beautify")}>🪄 AI 美化</button>
+          {selectedAi && (
+            <button type="button" className="fe-tool ai" onClick={() => setPanel("refine")} title="說出要改的地方，以這張圖為參考重畫；你畫的其他東西都保留">
+              🪄 微調這張圖
+            </button>
+          )}
         </div>
         <div className="fe-group">
           {COLORS.map((c) => (
@@ -509,7 +567,7 @@ export default function FigureEditor(props: FigureEditorProps) {
           onOk={(spec) => void insertDsl(spec, panel)}
         />
       )}
-      {(panel === "ai" || panel === "beautify") && (
+      {(panel === "ai" || panel === "beautify" || panel === "refine") && (
         <AiPanel
           mode={panel}
           busy={!!busy}
@@ -517,7 +575,7 @@ export default function FigureEditor(props: FigureEditorProps) {
             aiAbort.current?.abort(); // 產圖途中按取消：中止請求
             closePanel();
           }}
-          onOk={(desc) => void runAi(desc, panel)}
+          onOk={(desc) => void (panel === "refine" ? runRefine(desc) : runAi(desc, panel))}
         />
       )}
 
@@ -664,22 +722,27 @@ function DslPanel(props: { preset: "axes2d" | "axes3d" | "function"; initial?: F
   );
 }
 
-function AiPanel(props: { mode: "ai" | "beautify"; busy: boolean; onOk(desc: string): void; onCancel(): void }) {
+function AiPanel(props: { mode: "ai" | "beautify" | "refine"; busy: boolean; onOk(desc: string): void; onCancel(): void }) {
   const [desc, setDesc] = useState("");
-  const isAi = props.mode === "ai";
+  const { mode } = props;
+  const needText = mode !== "beautify";
+  const title = mode === "ai" ? "✨ AI 產圖" : mode === "refine" ? "🪄 微調這張圖" : "🪄 AI 美化目前的畫面";
+  const help =
+    mode === "ai"
+      ? "用中文簡單描述想要的圖，AI 會先把它改寫成完整的產圖描述，再交給產圖模型。圖中不會放文字，名稱請之後用「文字」或「公式」自己標上。"
+      : mode === "refine"
+        ? "說出要改的地方。這張圖會當成參考圖重畫，只換掉這張圖（位置、大小不變），你畫的其他東西都保留。"
+        : "會把目前畫布上的內容當成草圖，交給產圖模型重新畫成乾淨的插圖（新圖會放在最底層，原本的筆跡保留，可以自行刪除）。";
+  const placeholder = mode === "ai" ? "例如：植物細胞的剖面圖，要看得到細胞壁、葉綠體、液胞" : mode === "refine" ? "例如：背景改成白色、細胞核畫大一點" : "（選填）例如：畫成立體的燒杯與酒精燈";
   return (
     <div className="fe-panel">
-      <h4>{isAi ? "✨ AI 產圖" : "🪄 AI 美化目前的畫面"}</h4>
-      <p className="muted small">
-        {isAi
-          ? "用中文簡單描述想要的圖，AI 會先把它改寫成完整的產圖描述，再交給產圖模型。圖中不會放文字，名稱請之後用「文字」或「公式」自己標上。"
-          : "會把目前畫布上的內容當成草圖，交給產圖模型重新畫成乾淨的插圖（新圖會放在最底層，原本的筆跡保留，可以自行刪除）。"}
-      </p>
-      <textarea rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder={isAi ? "例如：植物細胞的剖面圖，要看得到細胞壁、葉綠體、液胞" : "（選填）例如：畫成立體的燒杯與酒精燈"} autoFocus />
+      <h4>{title}</h4>
+      <p className="muted small">{help}</p>
+      <textarea rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder={placeholder} autoFocus />
       <div className="fe-row end">
         <button type="button" className="btn" onClick={props.onCancel}>取消</button>
-        <button type="button" className="btn primary" disabled={props.busy || (isAi && !desc.trim())} onClick={() => props.onOk(desc.trim())}>
-          {props.busy ? "產生中…" : "產生"}
+        <button type="button" className="btn primary" disabled={props.busy || (needText && !desc.trim())} onClick={() => props.onOk(desc.trim())}>
+          {props.busy ? "產生中…" : mode === "refine" ? "開始微調" : "產生"}
         </button>
       </div>
     </div>

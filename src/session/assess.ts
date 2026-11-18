@@ -380,7 +380,7 @@ export async function runAssessment(llm: LlmConfig, model: string, input: Assess
     const res = await chatCompletion(llm, {
       model,
       temperature: 0.1,
-      max_tokens: 2000,
+      max_tokens: 4000,
       messages: [
         { role: "system", content: system },
         { role: "user", content: user },

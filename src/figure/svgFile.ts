@@ -6,13 +6,14 @@
  * - origin = "editor"：圖案視窗（Fabric.js）畫的，metadata 存 Fabric 場景 JSON。
  * - origin = "ai-image"：AI 產圖，metadata 存產圖 prompt。
  * - origin = "chem"：化學圖（反應式、機構、投影式），metadata 存化學圖 JSON（docs/chem.md §2），可以重新開啟編輯。
+ * - origin = "import"／"lecture"：匯入的圖、講義的圖；<image> 放整張原圖，裁切範圍存在 crop（SPEC §11）。
  *
  * Fabric 場景裡的圖片（data URL）在 SVG 本體已經有一份，metadata 只存指紋，讀回時再從 SVG 本體找回來，避免檔案變兩倍大。
  */
 import type { FigureSpec } from "./dsl";
 import type { ChemSpec } from "../chem/spec";
 
-export type FigureOrigin = "dsl" | "editor" | "ai-image" | "chem";
+export type FigureOrigin = "dsl" | "editor" | "ai-image" | "chem" | "import" | "lecture";
 
 export interface FigureMeta {
   format: "wb-figure";
@@ -27,6 +28,14 @@ export interface FigureMeta {
   /** ai-image：底圖的原始尺寸與疊加的標籤（座標為 0~1，原點左上） */
   image?: { width: number; height: number };
   labels?: Array<{ text: string; at: number[]; pointTo?: number[] }>;
+  /** import／lecture：顯示範圍（原圖像素；講義的 SVG 圖裁切時只改顯示範圍） */
+  crop?: { x: number; y: number; width: number; height: number };
+  /** lecture：學習包內的路徑 */
+  source?: string;
+  /** 從哪一張圖檔改來的（裁切、AI 微調、重新標註） */
+  parent?: string;
+  /** ai-image：每次產圖的 prompt（最新的在最後） */
+  promptHistory?: string[];
   createdBy: "student" | "agent";
   createdAt: string;
 }

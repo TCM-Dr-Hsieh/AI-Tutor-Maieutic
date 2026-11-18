@@ -139,7 +139,7 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
     trace.push(item);
     opts.onTrace?.(item);
   };
-  const turn: TurnState = { mode: opts.mode, boardEdits: 0, chem: !!opts.chem, redPen: !!opts.host.redPenReview, quiz: !!opts.host.startQuiz };
+  const turn: TurnState = { mode: opts.mode, boardEdits: 0, chem: !!opts.chem, redPen: !!opts.host.redPenReview, quiz: !!opts.host.startQuiz, lectureImages: !!opts.host.lectureImage };
   if (protocol === "json") {
     const reply = await runJson(opts, turn, supportsImages, push, actions);
     return { reply: reply.text, trace, actions, steps: reply.steps, protocol };
@@ -162,7 +162,7 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
 type Push = (item: AgentTraceItem) => void;
 
 async function runNative(opts: RunOptions, turn: TurnState, supportsImages: boolean, push: Push, actions: string[]): Promise<{ text: string; steps: number }> {
-  const tools = toolsForMode(opts.mode, !!opts.chem, !!opts.host.redPenReview, !!opts.host.startQuiz);
+  const tools = toolsForMode(opts.mode, !!opts.chem, !!opts.host.redPenReview, !!opts.host.startQuiz, !!opts.host.lectureImage);
   const messages = baseMessages(opts, systemFor(opts), supportsImages);
   for (let step = 1; step <= opts.maxSteps; step++) {
     const last = step === opts.maxSteps;
@@ -214,14 +214,14 @@ async function runNative(opts: RunOptions, turn: TurnState, supportsImages: bool
   return { text: "（這一輪的步驟用完了，我先停在這裡。你可以再問我一次。）", steps: opts.maxSteps };
 }
 
-function toolDocsForJson(mode: AgentMode, chem = false, redPen = false, quiz = false): string {
-  return toolsForMode(mode, chem, redPen, quiz)
+function toolDocsForJson(mode: AgentMode, chem = false, redPen = false, quiz = false, lectureImages = false): string {
+  return toolsForMode(mode, chem, redPen, quiz, lectureImages)
     .map((t) => `- ${t.function.name}：${t.function.description}\n  參數 schema：${JSON.stringify(t.function.parameters)}`)
     .join("\n");
 }
 
 async function runJson(opts: RunOptions, turn: TurnState, supportsImages: boolean, push: Push, actions: string[]): Promise<{ text: string; steps: number }> {
-  const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode, !!opts.chem, !!opts.host.redPenReview, !!opts.host.startQuiz)), supportsImages);
+  const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode, !!opts.chem, !!opts.host.redPenReview, !!opts.host.startQuiz, !!opts.host.lectureImage)), supportsImages);
   for (let step = 1; step <= opts.maxSteps; step++) {
     if (step === opts.maxSteps) messages.push({ role: "user", content: "這是最後一步，請輸出 action = reply。" });
     const res = await chatCompletion(opts.llm, {

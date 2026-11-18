@@ -62,3 +62,71 @@ export function readFileAsDataUrl(file: Blob): Promise<string> {
     r.readAsDataURL(file);
   });
 }
+
+export interface CropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 圖片的原始尺寸。SVG 沒有寫 width／height 時用 viewBox，再不行用 600×400。 */
+export async function imageNaturalSize(dataUrl: string): Promise<{ width: number; height: number }> {
+  if (dataUrl.startsWith("data:image/svg+xml")) {
+    const text = svgTextOf(dataUrl);
+    const num = (re: RegExp) => Number(re.exec(text)?.[1] ?? NaN);
+    const w = num(/<svg\b[^>]*\swidth="([\d.]+)(?:px)?"/);
+    const h = num(/<svg\b[^>]*\sheight="([\d.]+)(?:px)?"/);
+    if (w > 0 && h > 0) return { width: w, height: h };
+    const vb = /<svg\b[^>]*\sviewBox="[\d.\s-]*?([\d.]+)[\s,]+([\d.]+)\s*"/.exec(text);
+    if (vb) return { width: Number(vb[1]), height: Number(vb[2]) };
+    return { width: 600, height: 400 };
+  }
+  const img = await loadImage(dataUrl);
+  return { width: img.naturalWidth, height: img.naturalHeight };
+}
+
+function svgTextOf(dataUrl: string): string {
+  const comma = dataUrl.indexOf(",");
+  const head = dataUrl.slice(0, comma);
+  const body = dataUrl.slice(comma + 1);
+  try {
+    return head.includes(";base64") ? new TextDecoder().decode(Uint8Array.from(atob(body), (c) => c.charCodeAt(0))) : decodeURIComponent(body);
+  } catch {
+    return "";
+  }
+}
+
+/** 文字 → base64 data URL（UTF-8） */
+export function textDataUrl(text: string, mime: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `data:${mime};base64,${btoa(bin)}`;
+}
+
+/**
+ * 匯入的點陣圖（SPEC §11）：裁切、縮到最長邊 ≤ maxSide；有透明像素存 PNG，否則存 JPEG（檔案小很多）。
+ */
+export async function prepareRaster(dataUrl: string, crop?: CropRect, maxSide = 1600): Promise<{ dataUrl: string; width: number; height: number; format: "png" | "jpeg" }> {
+  const img = await loadImage(dataUrl);
+  const c = crop ?? { x: 0, y: 0, width: img.naturalWidth, height: img.naturalHeight };
+  const k = Math.min(1, maxSide / Math.max(c.width, c.height));
+  const width = Math.max(1, Math.round(c.width * k));
+  const height = Math.max(1, Math.round(c.height * k));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d")!;
+  ctx.drawImage(img, c.x, c.y, c.width, c.height, 0, 0, width, height);
+  let transparent = false;
+  const data = ctx.getImageData(0, 0, width, height).data;
+  for (let i = 3; i < data.length; i += 16) {
+    if (data[i] < 250) {
+      transparent = true;
+      break;
+    }
+  }
+  if (transparent) return { dataUrl: canvas.toDataURL("image/png"), width, height, format: "png" };
+  return { dataUrl: canvas.toDataURL("image/jpeg", 0.86), width, height, format: "jpeg" };
+}

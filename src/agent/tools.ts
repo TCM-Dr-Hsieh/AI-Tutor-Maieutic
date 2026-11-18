@@ -5,11 +5,13 @@ import { compile, format as mathFormat, evaluate, parse, simplify } from "mathjs
 import katex from "katex";
 import "katex/contrib/mhchem";
 import { applyLineOps, numberLines, parseLineNumber, splitLines } from "../lib/lineOps";
-import { FIGURE_DSL_GUIDE, renderFigure, type FigureElement, type FigureSpec } from "../figure/dsl";
+import { FIGURE_DSL_GUIDE, renderFigure, type FigureSpec } from "../figure/dsl";
 import { FIGURE_LINE_RE, figureMarkdown, newFigurePath, readFigureMeta, stripFigureMeta, wrapFigure } from "../figure/svgFile";
 import type { ToolDef } from "./openrouter";
 import type { CompoundHit } from "../chem/pubchem";
 import { CHEM_TOOL_DEFS, chemCheck, drawChem, lookupTool } from "./chemTools";
+import { baseImageOf, cleanLabels, derivedMeta, imageFigureSvg, photoFigure, type Label } from "../figure/imageFigure";
+export { imageFigureSvg } from "../figure/imageFigure";
 
 /**
  * 家教的模式。經典題目：hint、step、reveal、chat；教學筆記（SPEC §8.1）：teach、feynman、hint、chat。
@@ -47,6 +49,8 @@ export interface WhiteboardHost {
   redPenReview?(focus: string): Promise<string>;
   /** 開始口試（SPEC §12.4）：這一輪結束後由口試官出第一題；回傳給 agent 看的說明 */
   startQuiz?(): string;
+  /** 本專案講義的圖片（SPEC §11）：講義裡寫的路徑或學習包內的路徑 → 圖片；找不到回傳 null */
+  lectureImage?(ref: string): Promise<{ path: string; caption: string; dataUrl: string; width: number; height: number } | null>;
 }
 
 export interface ToolOutcome {
@@ -74,6 +78,8 @@ export interface TurnState {
   redPenCalls?: number;
   /** 提供開始口試的工具（教學筆記的自由對話） */
   quiz?: boolean;
+  /** 提供從講義插入圖片的工具 */
+  lectureImages?: boolean;
 }
 
 const MAX_STEP_EDITS = 2;
@@ -229,6 +235,40 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
       },
     },
   },
+  insert_lecture_image: {
+    type: "function",
+    function: {
+      name: "insert_lecture_image",
+      description:
+        "從本專案的講義插入一張圖（講義裡 ![圖說](images/x.png) 引用的圖）。講義已經有合適的圖時直接用它，不要重畫。path 用講義裡寫的路徑（例如 images/x.svg），或學習包內的路徑（例如 ch01/s01/images/x.svg）。",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          caption: { type: "string", description: "圖說（15 字以內）；省略時用講義的圖說" },
+          insert_before_line: { type: "integer", description: "插在原始第幾行之前（文末用 總行數+1）" },
+        },
+        required: ["path", "insert_before_line"],
+      },
+    },
+  },
+  edit_image: {
+    type: "function",
+    function: {
+      name: "edit_image",
+      description:
+        "AI 微調：以白板上一張 AI 產圖（generate_image 產生的）為參考圖重畫新版本，取代原圖。prompt 是完整的英文產圖 prompt：保留原圖不需要改的部分（view_figure 看得到原本的 prompt），寫清楚要改的地方，最後加上 no text, no labels。原本的中文標籤會保留，但位置可能要用 annotate_image 重新調整。",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "要微調的圖檔路徑（figures/img-xxx.svg）" },
+          prompt: { type: "string" },
+          caption: { type: "string", description: "新的圖說（省略時沿用）" },
+        },
+        required: ["path", "prompt"],
+      },
+    },
+  },
   red_pen_review: {
     type: "function",
     function: {
@@ -264,12 +304,23 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
   },
 };
 
-export function toolsForMode(mode: AgentMode, chem = false, redPen = false, quiz = false): ToolDef[] {
+export function toolsForMode(mode: AgentMode, chem = false, redPen = false, quiz = false, lectureImages = false): ToolDef[] {
   const readOnly = READ_ONLY_MODES.includes(mode);
   const chatOnly = mode === "chat" ? [...(redPen ? ["red_pen_review"] : []), ...(quiz ? ["start_quiz"] : [])] : [];
   const names = readOnly
     ? ["calculate", "view_figure", "reply"]
-    : ["edit_whiteboard", "draw_figure", "generate_image", "annotate_image", "view_figure", "calculate", ...chatOnly, "reply"];
+    : [
+        "edit_whiteboard",
+        "draw_figure",
+        "generate_image",
+        "annotate_image",
+        "edit_image",
+        ...(lectureImages ? ["insert_lecture_image"] : []),
+        "view_figure",
+        "calculate",
+        ...chatOnly,
+        "reply",
+      ];
   const chemNames = !chem ? [] : readOnly ? ["chem_check", "lookup_compound"] : ["draw_chem", "chem_check", "lookup_compound"];
   // reply 放在最後
   return [...names.slice(0, -1).map((n) => TOOL_DEFS[n]), ...chemNames.map((n) => CHEM_TOOL_DEFS[n]), TOOL_DEFS.reply];
@@ -343,7 +394,7 @@ export function latexWarnings(before: string, after: string): string[] {
 
 export async function executeTool(name: string, rawArgs: Record<string, unknown>, host: WhiteboardHost, turn: TurnState): Promise<ToolOutcome> {
   const args = repairLatexEscapes(rawArgs);
-  const allowed = toolsForMode(turn.mode, turn.chem, turn.redPen, turn.quiz).some((t) => t.function.name === name);
+  const allowed = toolsForMode(turn.mode, turn.chem, turn.redPen, turn.quiz, turn.lectureImages).some((t) => t.function.name === name);
   if (!allowed) {
     const why =
       turn.mode === "hint"
@@ -357,7 +408,7 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
               : `沒有這個工具：${name}`;
     return { ok: false, content: `錯誤：${why}`, summary: `拒絕 ${name}` };
   }
-  if (name === "draw_figure" || name === "draw_chem" || name === "generate_image" || name === "annotate_image") {
+  if (name === "draw_figure" || name === "draw_chem" || name === "generate_image" || name === "annotate_image" || name === "edit_image") {
     turn.drawCalls = (turn.drawCalls ?? 0) + 1;
     if (turn.drawCalls > MAX_DRAW_CALLS) {
       return {
@@ -370,6 +421,8 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
   const modifies =
     name === "edit_whiteboard" ||
     name === "annotate_image" || // 會用新版本取代白板上的圖
+    name === "edit_image" ||
+    name === "insert_lecture_image" ||
     ((name === "draw_figure" || name === "draw_chem" || name === "generate_image") && (args.insert_before_line != null || args.replace_path != null));
   if (modifies && STEPWISE_MODES.includes(turn.mode) && turn.boardEdits >= MAX_STEP_EDITS) {
     return {
@@ -393,6 +446,10 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
         return countEdit(await annotateImage(args, host, turn.mode), turn);
       case "view_figure":
         return await viewFigure(args, host);
+      case "edit_image":
+        return countEdit(await editImage(args, host, turn.mode), turn);
+      case "insert_lecture_image":
+        return countEdit(await insertLectureImage(args, host, turn.mode), turn);
       case "draw_chem":
         return countEdit(await drawChem(args, host, turn.mode), turn);
       case "chem_check":
@@ -602,21 +659,6 @@ async function genImage(args: Record<string, unknown>, host: WhiteboardHost, mod
   };
 }
 
-type Label = { text: string; at: number[]; pointTo?: number[] };
-
-function cleanLabels(raw: unknown): Label[] {
-  if (!Array.isArray(raw)) return [];
-  const clamp01 = (v: unknown) => Math.min(1, Math.max(0, Number(v) || 0));
-  return raw
-    .filter((l): l is { text: unknown; at: unknown[]; pointTo?: unknown[] } => !!l && typeof l === "object" && Array.isArray((l as { at?: unknown }).at))
-    .map((l) => ({
-      text: String(l.text ?? "").slice(0, 40),
-      at: [clamp01(l.at[0]), clamp01(l.at[1])],
-      pointTo: Array.isArray(l.pointTo) && l.pointTo.length >= 2 ? [clamp01(l.pointTo[0]), clamp01(l.pointTo[1])] : undefined,
-    }))
-    .filter((l) => l.text);
-}
-
 async function annotateImage(args: Record<string, unknown>, host: WhiteboardHost, mode: AgentMode): Promise<ToolOutcome> {
   const oldPath = String(args.path ?? "");
   const svg = host.getFigure(oldPath);
@@ -642,24 +684,51 @@ async function annotateImage(args: Record<string, unknown>, host: WhiteboardHost
   };
 }
 
-/** 把產圖結果包成圖檔：底圖 + 向量標籤（白底描邊，任何背景都看得清楚）。 */
-export function imageFigureSvg(img: GeneratedImage, labels: Array<{ text?: string; at?: number[]; pointTo?: number[] }>): string {
-  const maxW = 560;
-  const w = Math.min(maxW, img.width || maxW);
-  const h = Math.round(w * ((img.height || maxW) / (img.width || maxW)));
-  const elements: FigureElement[] = [{ type: "image", href: img.dataUrl, from: [0, 0], to: [w, h] }];
-  for (const l of labels) {
-    if (!l?.text || !Array.isArray(l.at) || l.at.length < 2) continue;
-    const at: [number, number] = [l.at[0] * w, h - l.at[1] * h];
-    if (Array.isArray(l.pointTo) && l.pointTo.length >= 2) {
-      elements.push({ type: "segment", from: at, to: [l.pointTo[0] * w, h - l.pointTo[1] * h], style: { color: "#111827", width: 1.4 } });
-      elements.push({ type: "point", at: [l.pointTo[0] * w, h - l.pointTo[1] * h], style: { color: "#111827" } });
-    }
-    elements.push({ type: "text", at, text: l.text, size: 16, style: { color: "#111827" } });
-  }
-  const r = renderFigure({ width: w + 56, height: h + 56, view: { xMin: 0, xMax: w, yMin: 0, yMax: h, aspect: "equal" }, elements });
-  // 文字加白色描邊
-  return r.svg.replace(/<text /g, '<text paint-order="stroke" stroke="#ffffff" stroke-width="4" ');
+/** AI 微調（SPEC §11）：原圖（不含中文標籤的底圖）當參考圖重畫，標籤保留，新圖檔取代原圖 */
+async function editImage(args: Record<string, unknown>, host: WhiteboardHost, mode: AgentMode): Promise<ToolOutcome> {
+  const oldPath = String(args.path ?? "");
+  const svg = host.getFigure(oldPath);
+  const meta = svg ? readFigureMeta(svg) : null;
+  if (!svg || !meta) return { ok: false, content: `錯誤：找不到圖檔 ${oldPath}`, summary: "AI 微調失敗" };
+  if (meta.origin !== "ai-image") return { ok: false, content: "錯誤：edit_image 只能用在 AI 產圖（generate_image 產生的圖）。", summary: "AI 微調失敗" };
+  const prompt = String(args.prompt ?? "").trim();
+  if (!prompt) return { ok: false, content: "錯誤：prompt 不可為空", summary: "AI 微調失敗" };
+  const base = baseImageOf(svg, meta);
+  if (!base) return { ok: false, content: "錯誤：圖檔裡找不到底圖", summary: "AI 微調失敗" };
+  const img = await host.generateImage(prompt, base.href);
+  const labels = (meta.labels ?? []) as Label[];
+  const caption = String(args.caption ?? meta.caption ?? "AI 插圖").slice(0, 80);
+  const newSvg = imageFigureSvg(img, labels);
+  const path = newFigurePath("img");
+  host.saveFigure(path, wrapFigure(newSvg, derivedMeta(meta, oldPath, { prompt, caption, image: { width: img.width, height: img.height }, labels, createdBy: "agent" })));
+  const { placed, modified } = placeFigure(host, path, caption, undefined, oldPath, `AI 微調：${caption}`, mode);
+  const png = await host.svgToPng(newSvg);
+  return {
+    ok: true,
+    modified,
+    content: `已產生新版本 ${path}（取代 ${oldPath}）。${placed}${labels.length ? `\n原本的 ${labels.length} 個標籤保留了，但位置可能不對：請看附上的圖，必要時用 annotate_image（path: "${path}"）重新放置。` : ""}`,
+    images: png ? [{ label: `edit_image 結果（${path}）`, dataUrl: png }] : undefined,
+    summary: `AI 微調：${caption}`,
+  };
+}
+
+/** 從講義插入圖片（SPEC §11） */
+async function insertLectureImage(args: Record<string, unknown>, host: WhiteboardHost, mode: AgentMode): Promise<ToolOutcome> {
+  if (!host.lectureImage) return { ok: false, content: "錯誤：目前不能從講義插入圖片", summary: "插入講義圖片失敗" };
+  const ref = String(args.path ?? "").trim();
+  const img = ref ? await host.lectureImage(ref) : null;
+  if (!img) return { ok: false, content: `錯誤：講義裡沒有這張圖：${ref}。請用講義裡 ![圖說](路徑) 寫的路徑。`, summary: "插入講義圖片失敗" };
+  const caption = (String(args.caption ?? "").trim() || img.caption || "講義圖片").slice(0, 80);
+  const svg = photoFigure(img.dataUrl, { width: img.width, height: img.height }, { origin: "lecture", caption, source: img.path, createdBy: "agent" });
+  const path = newFigurePath("img");
+  host.saveFigure(path, svg);
+  const { placed, modified } = placeFigure(host, path, caption, args.insert_before_line, undefined, `插入講義圖片：${caption}`, mode);
+  return {
+    ok: true,
+    modified,
+    content: `已插入講義圖片 ${img.path}（圖檔 ${path}）。${placed}${modified ? `\n\n${boardView(host)}` : ""}`,
+    summary: `插入講義圖片：${caption}`,
+  };
 }
 
 async function viewFigure(args: Record<string, unknown>, host: WhiteboardHost): Promise<ToolOutcome> {
