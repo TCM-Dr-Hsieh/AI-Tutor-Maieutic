@@ -37,6 +37,43 @@ export async function mediaUrl(store: FileStore, path: string, type = ""): Promi
   return { url, release: () => URL.revokeObjectURL(url) };
 }
 
+/**
+ * 一個畫面用到的一組媒體網址：畫面關掉（切走）時一起釋放。關掉之後才讀完的檔案立刻釋放、不再讀下一個，
+ * 不會留下沒人用的 Blob 網址（瀏覽器版的網址佔記憶體，反覆切換大型教材時會累積）。
+ */
+export function mediaUrls(store: FileStore) {
+  let closed = false;
+  const releases: Array<() => void> = [];
+  const keep = (m: { url: string; release(): void }): string | null => {
+    if (closed) {
+      m.release();
+      return null;
+    }
+    releases.push(m.release);
+    return m.url;
+  };
+  return {
+    get closed() {
+      return closed;
+    },
+    /** 讀成網址（桌面版從磁碟串流）；已經關掉就回傳 null */
+    async media(path: string, type = ""): Promise<string | null> {
+      if (closed) return null;
+      return keep(await mediaUrl(store, path, type));
+    },
+    /** 一律讀成 Blob 網址（小檔，例如字幕）；已經關掉就回傳 null */
+    async blob(path: string, type = ""): Promise<string | null> {
+      if (closed) return null;
+      const url = URL.createObjectURL(await store.readBlob(path, type));
+      return keep({ url, release: () => URL.revokeObjectURL(url) });
+    },
+    close(): void {
+      closed = true;
+      releases.splice(0).forEach((release) => release());
+    },
+  };
+}
+
 export class NotFoundError extends Error {
   constructor(path: string) {
     super(`找不到檔案：${path}`);

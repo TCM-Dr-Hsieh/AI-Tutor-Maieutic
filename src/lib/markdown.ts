@@ -154,8 +154,21 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
  * 只解析、不輸出 HTML：學習包檢查器與圖片收集用，判斷「哪些行是程式碼、引用了哪些圖」和顯示時完全一致
  * （引文、巢狀、縮排、列表裡的程式碼、參照式圖片都照 markdown-it 的規則）。
  */
-export function parseMarkdown(text: string): Token[] {
-  return scanMd.parse(text, {});
+export function parseMarkdown(text: string, references?: MarkdownReferences): Token[] {
+  return scanMd.parse(text, references ? { references: { ...references } } : {});
+}
+
+/** 參照式連結的定義（[名稱]: 路徑），markdown-it 存放的格式 */
+export type MarkdownReferences = Record<string, { href: string; title: string }>;
+
+/**
+ * 收集一份文件裡所有的參照式定義。投影片逐頁顯示時，定義對整份投影片有效（和 Marp 一樣）：
+ * 先從整份投影片收集，每一頁顯示、載入圖片時都帶著這份定義。
+ */
+export function collectReferences(text: string): MarkdownReferences {
+  const env: { references?: MarkdownReferences } = {};
+  md.parse(text, env);
+  return env.references ?? {};
 }
 
 /** 連結網址轉回原本的寫法（markdown-it 會把空白、中文編碼成 %XX） */
@@ -163,8 +176,9 @@ export function linkTextOf(url: string): string {
   return scanMd.normalizeLinkText(url);
 }
 
-export function renderMarkdown(text: string, resolveAsset?: AssetResolver): string {
-  return md.render(text, { resolveAsset });
+export function renderMarkdown(text: string, resolveAsset?: AssetResolver, references?: MarkdownReferences): string {
+  // markdown-it 解析時會把這一份文件的定義加進 references（同名的以先出現的為準），所以每次給一份複本
+  return md.render(text, references ? { resolveAsset, references: { ...references } } : { resolveAsset });
 }
 
 /** 單行內容（圖說等）：支援 $數學$、粗體，不產生段落。 */

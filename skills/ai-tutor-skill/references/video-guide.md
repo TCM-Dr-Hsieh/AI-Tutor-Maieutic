@@ -90,6 +90,6 @@ python scripts/render_video.py <pack>/ch01/s01/video
 
 ## 4. 線上影片
 
-- 每節一支：在 `video.json` 寫 `online` 項目（`url`、`title`；從影片中間開始時加 `start` 秒數）。
+- 每節一支：在 `video.json` 寫 `online` 項目（`url`、`title`；從影片中間開始時加 `start` 秒數）。`start` 只對 YouTube 單支影片（`watch?v=`、`youtu.be/`、直播回放 `live/`、短片 `shorts/` 加上 11 碼影片 ID）、Vimeo、Bilibili 與直接的影音檔網址（網址原本沒有 `#`）有效（YouTube 的頻道、入口頁、播放清單頁都帶不進去）；`end` 只對 Vimeo 與直接的影音檔網址（網址原本沒有 `#`）有效（YouTube 不會停在 `end`）。`lecture.mp4#t=15` 這類已經有 `#` 的影音檔網址會保留原本的 `#`，起點和結束都帶不進去。YouTube 請寫一般觀看網址（`https://www.youtube.com/watch?v=<影片 ID>`）；播放清單寫 `https://www.youtube.com/playlist?list=<清單 ID>`。寫成內嵌網址（`/embed/…`、`/embed?listType=…`）App 也會改用一般網址打開，因為內嵌網址直接打開會出現播放錯誤 153；但內嵌網址自己帶的 `end`（播放清單網址的 `start` 也是）會遺失，`playlist` 參數列的其他影片也只會另列連結，`validate_pack.py` 都會警告。影片 ID 一定是 11 碼，複製網址時注意不要截短（檢查器會列出不是 11 碼的 ID）。帶不進去的部分，App 會請使用者自己拖到起點、自己停下，`validate_pack.py` 也會警告。這種情況在 lecture 或標題寫明從幾分幾秒看到幾分幾秒。
 - 撰寫 lecture 需要影片內容：用 `scripts/fetch_subtitles.py <url>` 抓字幕（`--list` 可列出播放清單裡的每支影片）。
 - 沒有字幕：依使用者的選擇，用 `fetch_subtitles.py --download-audio` 下載音訊再用 `transcribe.py` 轉錄（先告訴使用者：下載音訊在部分網站的使用條款上屬於灰色地帶），或請使用者提供逐字稿，或只依影片標題與說明撰寫（並告訴使用者內容可能不完整）。

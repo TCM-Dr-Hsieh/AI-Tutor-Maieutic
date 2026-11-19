@@ -388,6 +388,199 @@ def find_images(text: str) -> list[tuple[str, str]]:
     return out
 
 
+# 線上影片的起點與結束：哪些網址能在打開時直接跳到 start、停在 end（和 App 的 src/pack/onlineVideo.ts 同一套規則）
+#   起點：youtube（?t=90s）、vimeo（#t=1m30s）、bilibili（?t=90）、直接的影音檔網址（媒體片段 #t=90；網址原本有 # 就不能加）
+#   結束：只有 vimeo（&end=3m10s）與直接的影音檔網址（#t=90,120）
+#   YouTube 內嵌網址（/embed/<ID>、/embed?listType=…，含 youtube-nocookie.com）不能直接打開（內嵌播放器要求 Referer，
+#   會出現錯誤 153）：App 改用一般網址打開，影片 → 觀看網址（規則和觀看網址相同；網址自己的 end 帶不進去），
+#   播放清單（videoseries、listType=playlist 或沒寫 listType）→ 播放清單頁（不能帶起點）；其他轉不了的照樣打開但要警告
+START_MANUAL_WARNING = (
+    "這個網站沒辦法在打開時自動跳到 start 的時間（只支援 YouTube 單支影片、Vimeo、Bilibili 與直接的影音檔網址），使用者要自己拖到起點"
+)
+END_MANUAL_WARNING = "這個網站沒辦法在打開時自動停在 end 的時間（只支援 Vimeo 與直接的影音檔網址），使用者要自己停下"
+EMBED_END_WARNING = (
+    "YouTube 內嵌網址裡的 end 帶不進去（App 改用一般觀看網址打開），使用者要自己停下：建議改用觀看網址，並在 video.json 寫 end"
+)
+UNPLAYABLE_EMBED_WARNING = (
+    "這個 YouTube 內嵌網址沒辦法改成一般網址，直接打開會出現播放錯誤 153：請改用影片（watch?v=）或播放清單（playlist?list=）的網址"
+)
+EMBED_START_WARNING = "YouTube 內嵌網址裡的 start 帶不進去（App 改開播放清單頁），使用者要自己拖到起點"
+EMBED_PLAYLIST_WARNING = (
+    "YouTube 內嵌網址的 playlist 列了接著播放的影片：App 只打開第一支，其他的另列連結；建議改用播放清單（playlist?list=）的網址"
+)
+ONLINE_END_STYLES = ("vimeo", "media")
+_MEDIA_EXT_RE = re.compile(r"\.(mp4|m4v|webm|ogv|ogg|mov|mp3|m4a|wav|oga|opus|flac)$", re.IGNORECASE)
+
+
+def _http_parts(url: str):
+    from urllib.parse import urlsplit
+
+    try:
+        u = urlsplit(url)
+        host = (u.hostname or "").lower()
+    except ValueError:
+        return None
+    if u.scheme.lower() not in ("http", "https") or not host:
+        return None
+    return u, host
+
+
+def _is_youtube_host(host: str) -> bool:
+    return host == "youtu.be" or any(host == d or host.endswith("." + d) for d in ("youtube.com", "youtube-nocookie.com"))
+
+
+def _youtube_embed(url: str):
+    """YouTube 內嵌網址：回傳（影片 ID、第一個值的查詢參數）；不是內嵌網址回傳 None。"""
+    from urllib.parse import parse_qs, unquote
+
+    parts = _http_parts(url)
+    if not parts or not _is_youtube_host(parts[1]):
+        return None
+    u = parts[0]
+    if not (u.path == "/embed" or u.path.startswith("/embed/")):
+        return None
+    query = {k: v[0] for k, v in parse_qs(u.query, keep_blank_values=True).items()}
+    vid = unquote(u.path[len("/embed/"):].split("/")[0]) if u.path.startswith("/embed/") else ""
+    return vid, query
+
+
+# YouTube 影片 ID：11 碼，英數、_、-（截短的 ID 打不開；和 App 的 VIDEO_ID_RE 相同）
+_VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
+BAD_VIDEO_ID_WARNING = "YouTube 網址裡的影片 ID 不是 11 碼（網址可能不完整），請確認："
+EMPTY_VIDEO_ID = "（空白）"
+
+
+def _watch_video_id(u, host: str) -> str | None:
+    """單支影片的 YouTube 一般網址（watch?v=、youtu.be/、直播回放 /live/、短片 /shorts/）上寫的影片 ID（空白就是 ""）；
+    不是這幾種網址回傳 None。和 App 的 watchVideoId 相同。"""
+    from urllib.parse import parse_qs, unquote
+
+    if host == "youtu.be":
+        return unquote(u.path[1:].split("/")[0])
+    if u.path == "/watch":
+        return (parse_qs(u.query, keep_blank_values=True).get("v") or [""])[0]
+    for prefix in ("/live", "/shorts"):
+        # 直播回放 /live/<ID>、短片 /shorts/<ID>：加 t 和觀看網址一樣會跳到起點（瀏覽器實測）。
+        # 後面沒有 ID 的 /live、/shorts 是 YouTube 的直播、短片入口頁（正常網頁，不是貼漏的網址）：不算單支影片，也不算 ID 空白
+        if u.path == prefix or u.path.startswith(prefix + "/"):
+            return unquote(u.path[len(prefix) + 1:].split("/")[0]) or None
+    return None
+
+
+def _embed_videos(url: str):
+    """內嵌網址要打開的影片（和 App 的 embedVideos 相同）：回傳（第一支、播放清單、接著播放的其他影片、不合格的 ID）；
+    不是內嵌網址回傳 None。
+
+    不是 11 碼的 ID 不用：路徑上有合格的影片就從它開始；沒有時，有播放清單（list，listType 是 playlist 或沒寫）
+    就開播放清單頁，不然從 playlist 參數（逗號分隔的影片 ID）第一個合格的開始。接著播放的不含第一支、不重複
+    （loop=1&playlist=<同一支> 是官方讓單支影片重複播放的寫法，不算）。
+    """
+    e = _youtube_embed(url)
+    if e is None:
+        return None
+    vid, q = e
+    lst = q.get("list") if q.get("list") and q.get("listType") in (None, "playlist") else None
+    listed = [v.strip() for v in (q.get("playlist") or "").split(",") if v.strip()]
+    queued = [v for v in listed if _VIDEO_ID_RE.fullmatch(v)]
+    has_path_video = bool(vid) and vid != "videoseries"
+    path_video = vid if has_path_video and _VIDEO_ID_RE.fullmatch(vid) else None
+    invalid = list(dict.fromkeys(([vid] if has_path_video and not path_video else []) + [v for v in listed if not _VIDEO_ID_RE.fullmatch(v)]))
+    main = path_video or (queued[0] if not lst and queued else None)
+    following = [v for v in dict.fromkeys(queued) if v != main]
+    return main, lst, following, invalid
+
+
+def _embed_kind(url: str) -> str | None:
+    """內嵌網址會怎麼打開：watch（觀看網址）、playlist（播放清單頁）、unplayable（轉不了）；不是內嵌網址回傳 None。"""
+    e = _embed_videos(url)
+    if e is None:
+        return None
+    main, lst, _, _ = e
+    if main:
+        return "watch"
+    if lst:
+        return "playlist"
+    return "unplayable"
+
+
+def bad_youtube_video_ids(url: str) -> list[str]:
+    """YouTube 網址裡不合格（不是 11 碼，或是空白）的影片 ID（和 App 的 badVideoIds 相同）：內嵌網址的路徑與 playlist 參數、
+    一般觀看網址的 v、youtu.be 短網址。空白的 ID 寫成 EMPTY_VIDEO_ID。"""
+
+    e = _embed_videos(url)
+    if e is not None:
+        return e[3]
+    parts = _http_parts(url)
+    if not parts or not _is_youtube_host(parts[1]):
+        return []
+    u, host = parts
+    vid = _watch_video_id(u, host)
+    if vid is None or _VIDEO_ID_RE.fullmatch(vid):
+        return []
+    return [vid or EMPTY_VIDEO_ID]
+
+
+def youtube_embed_following(url: str) -> list[str]:
+    """內嵌網址的 playlist 參數列的、接著播放的其他影片 ID（App 只打開第一支，這些另列連結）。"""
+    e = _embed_videos(url)
+    return e[2] if e else []
+
+
+def unplayable_youtube_embed(url: str) -> bool:
+    """轉不成一般網址的 YouTube 內嵌網址（直接打開會出現播放錯誤 153）。"""
+    return _embed_kind(url) == "unplayable"
+
+
+def effective_online_range(url: str, start: float | None = None, end: float | None = None) -> tuple[float, float]:
+    """實際要看的範圍（0 表示沒有）：學習包的 start、end 為準，沒填的部分用 YouTube 內嵌網址自己帶的 start、end。"""
+    frm = start if _num(start) and start > 0 else 0
+    to = end if _num(end) and end > frm else 0
+    if to:
+        return frm, to
+    e = _youtube_embed(url)
+    q = e[1] if e else {}
+
+    def sec(k: str) -> float:
+        v = q.get(k)
+        return float(int(v)) if v is not None and re.fullmatch(r"\d+", v) and int(v) > 0 else 0
+
+    s = frm or sec("start")
+    own_end = sec("end")
+    return s, own_end if own_end > s else 0
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def online_start_style(url: str) -> str | None:
+    """回傳 youtube、vimeo、bilibili、media；沒辦法帶入起點的網站回傳 None（依 App 實際打開的網址判斷）。"""
+    parts = _http_parts(url)
+    if not parts:
+        return None
+    u, host = parts
+
+    def under(domain: str) -> bool:
+        return host == domain or host.endswith("." + domain)
+
+    if _is_youtube_host(host):
+        kind = _embed_kind(url)
+        if kind is not None:
+            # 內嵌網址：影片改用觀看網址打開；播放清單頁、轉不了的都沒有起點可帶
+            return "youtube" if kind == "watch" else None
+        # 只有單支影片的網址（合格的 watch?v=<11 碼>、youtu.be/<11 碼>、/live/<11 碼>、/shorts/<11 碼>）能帶起點；
+        # 頻道、首頁、播放清單頁、ID 空白或不合格的網址，加了 t 也不會跳到起點
+        vid = _watch_video_id(u, host)
+        return "youtube" if vid is not None and _VIDEO_ID_RE.fullmatch(vid) else None
+    if under("vimeo.com"):
+        return "vimeo"
+    if under("bilibili.com"):
+        return "bilibili"
+    if _MEDIA_EXT_RE.search(u.path) and not u.fragment:
+        return "media"
+    return None
+
+
 def is_external(target: str) -> bool:
     return bool(re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target)) or target.startswith("//")
 

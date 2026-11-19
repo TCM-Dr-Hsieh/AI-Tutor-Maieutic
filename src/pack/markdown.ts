@@ -4,7 +4,7 @@
  */
 import { parse as parseYaml } from "yaml";
 import type { Token } from "markdown-it";
-import { linkTextOf, parseMarkdown } from "../lib/markdown";
+import { linkTextOf, parseMarkdown, type MarkdownReferences } from "../lib/markdown";
 
 export interface FrontMatterResult {
   front: Record<string, unknown> | null;
@@ -109,7 +109,7 @@ export function unpairedDisplayMath(text: string): number {
  * Markdown 圖片引用：[alt, 路徑]，依出現順序。用 App 顯示時同一個 markdown-it 解析：
  * 程式碼裡的不算；參照式寫法（![圖][名稱] 與 [名稱]: 路徑，路徑可以在下一行、可以在引文裡）都照顯示時的規則。
  */
-export function findImages(text: string): Array<[string, string]> {
+export function findImages(text: string, references?: MarkdownReferences): Array<[string, string]> {
   const out: Array<[string, string]> = [];
   const walk = (children: Token[] | null) => {
     for (const c of children ?? []) {
@@ -117,7 +117,7 @@ export function findImages(text: string): Array<[string, string]> {
       if (c.children) walk(c.children);
     }
   };
-  for (const t of parseMarkdown(text)) if (t.type === "inline") walk(t.children);
+  for (const t of parseMarkdown(text, references)) if (t.type === "inline") walk(t.children);
   return out;
 }
 

@@ -24,6 +24,21 @@ import {
   type LectureRef,
 } from "./types";
 import { codeFenceMask, fencedBlocks, findImages, isExternal, parseSlides, resolveInside, splitFrontMatter, splitLines, textLength, unpairedDisplayMath } from "./markdown";
+import {
+  BAD_VIDEO_ID_WARNING,
+  badVideoIds,
+  canStopAtEnd,
+  effectiveRange,
+  EMBED_END_WARNING,
+  EMBED_PLAYLIST_WARNING,
+  EMBED_START_WARNING,
+  END_MANUAL_WARNING,
+  followingVideos,
+  onlineStartStyle,
+  START_MANUAL_WARNING,
+  UNPLAYABLE_EMBED_WARNING,
+  unplayableEmbed,
+} from "./onlineVideo";
 import { parseReaction } from "../chem/reaction";
 import { SMILES_CHARS } from "../chem/smiles";
 
@@ -97,6 +112,29 @@ class Checker {
 
   error(path: string, message: string): void {
     this.issues.push({ level: "error", path: path || ".", message });
+  }
+
+  /**
+   * 線上影片的起點、結束帶不帶得進去（和影片頁顯示的「實際範圍」相同：學習包沒填的部分用 YouTube 內嵌網址自己帶的）。
+   * 規則與訊息見 onlineVideo.ts；和 validate_pack.py 的 _check_online_range 相同。
+   */
+  private checkOnlineRange(vjson: string, where: string, url: string, start: unknown, end: unknown): void {
+    const style = onlineStartStyle(url);
+    const packStart = isNum(start) && start > 0;
+    const packEnd = isNum(end) && end > 0;
+    if (packStart && !style) this.warn(vjson, `${where}：${START_MANUAL_WARNING}`);
+    if (packEnd && !canStopAtEnd(style)) this.warn(vjson, `${where}：${END_MANUAL_WARNING}`);
+    const bad = badVideoIds(url);
+    if (bad.length) this.warn(vjson, `${where}：${BAD_VIDEO_ID_WARNING}${bad.join("、")}`);
+    if (unplayableEmbed(url)) {
+      this.warn(vjson, `${where}：${UNPLAYABLE_EMBED_WARNING}`);
+      return;
+    }
+    // 學習包沒填、YouTube 內嵌網址自己帶的起點、結束：轉成一般網址時帶不進去的也要警告
+    const range = effectiveRange(url, isNum(start) ? start : undefined, isNum(end) ? end : undefined);
+    if (!packStart && range.start > 0 && !style) this.warn(vjson, `${where}：${EMBED_START_WARNING}`);
+    if (!packEnd && range.end > 0 && !canStopAtEnd(style)) this.warn(vjson, `${where}：${EMBED_END_WARNING}`);
+    if (followingVideos(url).length) this.warn(vjson, `${where}：${EMBED_PLAYLIST_WARNING}`);
   }
 
   warn(path: string, message: string): void {
@@ -415,11 +453,13 @@ class Checker {
         return;
       }
       if (it.kind === "online") {
-        if (!isStr(it.url) || !/^https?:\/\/\S+$/.test(it.url)) this.error(vjson, `${where}.url 必須是 http(s) 網址`);
+        const urlOk = isStr(it.url) && /^https?:\/\/\S+$/.test(it.url);
+        if (!urlOk) this.error(vjson, `${where}.url 必須是 http(s) 網址`);
         for (const k of ["start", "end"]) {
           if (k in it && (!isNum(it[k]) || (it[k] as number) < 0)) this.error(vjson, `${where}.${k} 必須是 ≥ 0 的秒數`);
         }
         if (isNum(it.start) && isNum(it.end) && it.end <= it.start) this.error(vjson, `${where}.end 必須大於 start`);
+        if (urlOk) this.checkOnlineRange(vjson, where, it.url as string, it.start, it.end);
       } else if (it.kind === "file") {
         const p = this.videoPath(vdir, it.path, vjson, `${where}.path`);
         if (p && !VIDEO_EXTS.includes(ext(p))) this.error(vjson, `${where}.path 格式不支援（可用 ${VIDEO_EXTS.join("、")}）`);

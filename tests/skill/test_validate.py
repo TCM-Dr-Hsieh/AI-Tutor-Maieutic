@@ -182,6 +182,201 @@ def test_video_errors(pack: Path):
     assert "items[3].kind" in errs
 
 
+def test_online_start_warning(pack: Path):
+    """第十七輪：帶不進起點的網站設了 start 給警告（不是錯誤）；能帶入的、start 是 0 的不警告。和 App 的檢查器同一句。"""
+    from _common import START_MANUAL_WARNING
+
+    write(pack / "ch01" / "s01" / "video" / "video.json", json.dumps({"items": [
+        {"kind": "online", "url": "https://example.com/watch?id=1", "start": 90},
+        {"kind": "online", "url": "https://www.youtube.com/watch?v=abc12345678", "start": 90},
+        {"kind": "online", "url": "https://cdn.example.com/a.mp4", "start": 90},
+        {"kind": "online", "url": "https://example.com/other", "start": 0},
+    ]}))
+    r = validate(pack)
+    assert r.ok
+    warns = [m for m in messages(r, "warning") if START_MANUAL_WARNING in m]
+    assert warns == [f"ch01/s01/video/video.json：items[0]：{START_MANUAL_WARNING}"]
+
+
+def test_youtube_embed_warnings(pack: Path):
+    """第二十二輪：轉不了的內嵌網址、內嵌網址自己帶的 end 都警告（和 review-round22.test.ts 同一批案例）。"""
+    from _common import EMBED_END_WARNING, END_MANUAL_WARNING, START_MANUAL_WARNING, UNPLAYABLE_EMBED_WARNING
+
+    clip = "https://www.youtube.com/embed/abc12345678?start=6&end=15"
+    write(pack / "ch01" / "s01" / "video" / "video.json", json.dumps({"items": [
+        {"kind": "online", "url": "https://www.youtube.com/embed?listType=playlist&list=PLC77007E23FF423C6", "start": 90},
+        {"kind": "online", "url": "https://www.youtube.com/embed?listType=user_uploads&list=SomeUser"},
+        {"kind": "online", "url": clip},
+        {"kind": "online", "url": clip, "end": 30},
+        {"kind": "online", "url": clip, "start": 20},
+        {"kind": "online", "url": "https://www.youtube.com/embed/abc12345678?start=6"},
+    ]}))
+    r = validate(pack)
+    assert r.ok
+    kinds = (START_MANUAL_WARNING, END_MANUAL_WARNING, EMBED_END_WARNING, UNPLAYABLE_EMBED_WARNING)
+    warns = [m for m in messages(r, "warning") if any(k in m for k in kinds)]
+    v = "ch01/s01/video/video.json"
+    assert warns == [
+        f"{v}：items[0]：{START_MANUAL_WARNING}",
+        f"{v}：items[1]：{UNPLAYABLE_EMBED_WARNING}",
+        f"{v}：items[2]：{EMBED_END_WARNING}",
+        f"{v}：items[3]：{END_MANUAL_WARNING}",
+    ]
+
+
+def test_youtube_embed_start_and_playlist_warnings(pack: Path):
+    """第二十三輪：內嵌播放清單網址自己帶的 start、playlist 列的其他影片都警告（和 review-round23.test.ts 同一批案例）。"""
+    from _common import EMBED_PLAYLIST_WARNING, EMBED_START_WARNING, START_MANUAL_WARNING
+
+    at90 = "https://www.youtube.com/embed?listType=playlist&list=PLC77007E23FF423C6&start=90"
+    write(pack / "ch01" / "s01" / "video" / "video.json", json.dumps({"items": [
+        {"kind": "online", "url": at90},
+        {"kind": "online", "url": at90, "start": 30},
+        {"kind": "online", "url": at90, "end": 120},
+        {"kind": "online", "url": "https://www.youtube.com/embed/AAAAAAAAAAA?start=90"},
+        {"kind": "online", "url": "https://www.youtube.com/embed/AAAAAAAAAAA?playlist=BBBBBBBBBBB,CCCCCCCCCCC"},
+        {"kind": "online", "url": "https://www.youtube.com/embed/AAAAAAAAAAA?loop=1&playlist=AAAAAAAAAAA"},
+    ]}))
+    r = validate(pack)
+    assert r.ok
+    kinds = (START_MANUAL_WARNING, EMBED_START_WARNING, EMBED_PLAYLIST_WARNING)
+    warns = [m for m in messages(r, "warning") if any(k in m for k in kinds)]
+    v = "ch01/s01/video/video.json"
+    assert warns == [
+        f"{v}：items[0]：{EMBED_START_WARNING}",
+        f"{v}：items[1]：{START_MANUAL_WARNING}",
+        f"{v}：items[4]：{EMBED_PLAYLIST_WARNING}",
+    ]
+
+
+def test_bad_youtube_video_id_warning(pack: Path):
+    """第二十四輪：YouTube 影片 ID 不是 11 碼時警告並列出（和 review-round24.test.ts 同一批案例）。"""
+    from _common import BAD_VIDEO_ID_WARNING, UNPLAYABLE_EMBED_WARNING
+
+    short, good = "M7lc1UVf-V", "qlzSMFWs0xQ"
+    write(pack / "ch01" / "s01" / "video" / "video.json", json.dumps({"items": [
+        {"kind": "online", "url": f"https://www.youtube.com/embed?playlist={short},{good}"},
+        {"kind": "online", "url": f"https://www.youtube.com/watch?v={short}"},
+        {"kind": "online", "url": f"https://www.youtube.com/embed/{short}"},
+        {"kind": "online", "url": f"https://www.youtube.com/watch?v={good}"},
+        {"kind": "online", "url": f"https://www.youtube.com/embed/{good}?loop=1&playlist={good}"},
+    ]}))
+    r = validate(pack)
+    assert r.ok
+    warns = [m for m in messages(r, "warning") if BAD_VIDEO_ID_WARNING in m or UNPLAYABLE_EMBED_WARNING in m]
+    v = "ch01/s01/video/video.json"
+    assert warns == [
+        f"{v}：items[0]：{BAD_VIDEO_ID_WARNING}{short}",
+        f"{v}：items[1]：{BAD_VIDEO_ID_WARNING}{short}",
+        f"{v}：items[2]：{BAD_VIDEO_ID_WARNING}{short}",
+        f"{v}：items[2]：{UNPLAYABLE_EMBED_WARNING}",
+    ]
+
+
+def test_empty_youtube_video_id_warning(pack: Path):
+    """第二十五輪：空白的影片 ID 警告（標成空白），start 帶不進去也警告（和 review-round25.test.ts 同一批案例）。"""
+    from _common import BAD_VIDEO_ID_WARNING, EMPTY_VIDEO_ID, START_MANUAL_WARNING
+
+    write(pack / "ch01" / "s01" / "video" / "video.json", json.dumps({"items": [
+        {"kind": "online", "url": "https://www.youtube.com/watch?v=", "start": 90},
+        {"kind": "online", "url": "https://youtu.be/"},
+        {"kind": "online", "url": "https://www.youtube.com/@SomeChannel", "start": 90},
+        {"kind": "online", "url": "https://www.youtube.com/watch?v=qlzSMFWs0xQ", "start": 90},
+    ]}))
+    r = validate(pack)
+    assert r.ok
+    warns = [m for m in messages(r, "warning") if BAD_VIDEO_ID_WARNING in m or START_MANUAL_WARNING in m]
+    v = "ch01/s01/video/video.json"
+    assert warns == [
+        f"{v}：items[0]：{START_MANUAL_WARNING}",
+        f"{v}：items[0]：{BAD_VIDEO_ID_WARNING}{EMPTY_VIDEO_ID}",
+        f"{v}：items[1]：{BAD_VIDEO_ID_WARNING}{EMPTY_VIDEO_ID}",
+        f"{v}：items[2]：{START_MANUAL_WARNING}",
+    ]
+
+
+def test_youtube_entry_page_warnings(pack: Path):
+    """第二十八輪：/shorts、/live 入口頁不警告 ID 空白；設了 start 只給起點帶不進去的警告（和 review-round28.test.ts 同一批案例）。"""
+    from _common import BAD_VIDEO_ID_WARNING, EMPTY_VIDEO_ID, START_MANUAL_WARNING
+
+    write(pack / "ch01" / "s01" / "video" / "video.json", json.dumps({"items": [
+        {"kind": "online", "url": "https://www.youtube.com/shorts/"},
+        {"kind": "online", "url": "https://www.youtube.com/live", "start": 30},
+        {"kind": "online", "url": "https://www.youtube.com/watch?v="},
+    ]}))
+    r = validate(pack)
+    assert r.ok
+    warns = [m for m in messages(r, "warning") if BAD_VIDEO_ID_WARNING in m or START_MANUAL_WARNING in m]
+    v = "ch01/s01/video/video.json"
+    assert warns == [
+        f"{v}：items[1]：{START_MANUAL_WARNING}",
+        f"{v}：items[2]：{BAD_VIDEO_ID_WARNING}{EMPTY_VIDEO_ID}",
+    ]
+
+
+def test_youtube_shorts_warnings(pack: Path):
+    """第二十七輪：/shorts/<ID> 的 start 不警告，end 照舊警告，ID 截短照舊警告（和 review-round27.test.ts 同一批案例）。"""
+    from _common import BAD_VIDEO_ID_WARNING, END_MANUAL_WARNING, START_MANUAL_WARNING
+
+    shorts = "https://www.youtube.com/shorts/iGbiFtk2CUw"
+    write(pack / "ch01" / "s01" / "video" / "video.json", json.dumps({"items": [
+        {"kind": "online", "url": shorts, "start": 25},
+        {"kind": "online", "url": shorts, "start": 25, "end": 40},
+        {"kind": "online", "url": "https://www.youtube.com/shorts/iGbiFtk2CU", "start": 25},
+    ]}))
+    r = validate(pack)
+    assert r.ok
+    kinds = (START_MANUAL_WARNING, END_MANUAL_WARNING, BAD_VIDEO_ID_WARNING)
+    warns = [m for m in messages(r, "warning") if any(k in m for k in kinds)]
+    v = "ch01/s01/video/video.json"
+    assert warns == [
+        f"{v}：items[1]：{END_MANUAL_WARNING}",
+        f"{v}：items[2]：{START_MANUAL_WARNING}",
+        f"{v}：items[2]：{BAD_VIDEO_ID_WARNING}iGbiFtk2CU",
+    ]
+
+
+def test_youtube_live_replay_warnings(pack: Path):
+    """第二十六輪：/live/<ID> 的 start 不警告，end 照舊警告，ID 截短照舊警告（和 review-round26.test.ts 同一批案例）。"""
+    from _common import BAD_VIDEO_ID_WARNING, END_MANUAL_WARNING, START_MANUAL_WARNING
+
+    live = "https://www.youtube.com/live/M7lc1UVf-VE"
+    write(pack / "ch01" / "s01" / "video" / "video.json", json.dumps({"items": [
+        {"kind": "online", "url": live, "start": 6},
+        {"kind": "online", "url": live, "start": 6, "end": 15},
+        {"kind": "online", "url": "https://www.youtube.com/live/M7lc1UVf-V", "start": 6},
+    ]}))
+    r = validate(pack)
+    assert r.ok
+    kinds = (START_MANUAL_WARNING, END_MANUAL_WARNING, BAD_VIDEO_ID_WARNING)
+    warns = [m for m in messages(r, "warning") if any(k in m for k in kinds)]
+    v = "ch01/s01/video/video.json"
+    assert warns == [
+        f"{v}：items[1]：{END_MANUAL_WARNING}",
+        f"{v}：items[2]：{START_MANUAL_WARNING}",
+        f"{v}：items[2]：{BAD_VIDEO_ID_WARNING}M7lc1UVf-V",
+    ]
+
+
+def test_online_end_warning(pack: Path):
+    """第十八輪：沒辦法停在 end 的網站（YouTube、Bilibili、其他）給警告；Vimeo、直接的影音檔不警告。和 App 的檢查器同一句。"""
+    from _common import END_MANUAL_WARNING, START_MANUAL_WARNING
+
+    write(pack / "ch01" / "s01" / "video" / "video.json", json.dumps({"items": [
+        {"kind": "online", "url": "https://www.youtube.com/watch?v=abc12345678", "start": 30, "end": 90},
+        {"kind": "online", "url": "https://example.com/watch?id=1", "end": 90},
+        {"kind": "online", "url": "https://vimeo.com/123", "start": 30, "end": 90},
+        {"kind": "online", "url": "https://cdn.example.com/a.mp4", "end": 90},
+        # 第二十一輪：YouTube 內嵌網址改用一般觀看網址打開，和觀看網址一樣停不在 end（警告）
+        {"kind": "online", "url": "https://www.youtube.com/embed/abc12345678?start=30&end=60", "start": 90, "end": 120},
+    ]}))
+    r = validate(pack)
+    assert r.ok
+    warns = [m for m in messages(r, "warning") if END_MANUAL_WARNING in m or START_MANUAL_WARNING in m]
+    v = "ch01/s01/video/video.json"
+    assert warns == [f"{v}：items[0]：{END_MANUAL_WARNING}", f"{v}：items[1]：{END_MANUAL_WARNING}", f"{v}：items[4]：{END_MANUAL_WARNING}"]
+
+
 def test_slides_narration_warnings(pack: Path):
     v = pack / "ch01" / "s01" / "video"
     write(v / "slides.md", "---\nmarp: true\n---\n\n# 一\n\n<!-- 公式是 $x^2$ -->\n\n---\n\n# 二\n")

@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from _common import code_fence_mask, fenced_blocks, find_images, mp3_duration, parse_slides, split_front_matter, text_length, unpaired_display_math
-from _subtitles import cues_to_text, format_srt, format_vtt, narration_cues, parse_subtitles, parse_time, slice_cues
+from _common import code_fence_mask, fenced_blocks, find_images, mp3_duration, online_start_style, parse_slides, split_front_matter, text_length, unpaired_display_math
+from _subtitles import cues_to_text, format_srt, format_vtt, narration_cues, parse_subtitles, parse_time, slice_cues, split_sentences
 from conftest import SLIDES, needs_ffmpeg
 
 
@@ -77,6 +77,175 @@ def test_display_math_matches_app():
     assert unpaired_display_math("行內 $$x$$ 公式") == 0
     # 第十三輪：用跳脫字元寫的字面 $$ 不算
     assert unpaired_display_math("字面上的 \\$\\$ 符號") == 0
+
+
+def test_online_start_style_matches_app():
+    """和 App 的 src/pack/onlineVideo.ts 同一套規則（review-round17.test.ts 有相同的網址）。"""
+    cases = {
+        "https://www.youtube.com/watch?v=abc12345678": "youtube",
+        "https://m.youtube.com/watch?v=abc12345678": "youtube",
+        "https://youtu.be/abc12345678": "youtube",
+        # 第二十一輪：內嵌網址改用一般觀看網址打開（直接打開沒有 Referer，會出現錯誤 153），規則和觀看網址相同
+        "https://www.youtube.com/embed/abc12345678?start=30&end=60": "youtube",
+        "https://www.youtube-nocookie.com/embed/abc12345678": "youtube",
+        "https://www.youtube.com/embed/videoseries?list=PL1": None,
+        "https://www.youtube.com/embed/": None,
+        "https://www.youtube.com/playlist?list=PL1": None,
+        # 第二十二輪：不帶斜線的 /embed?listType=…（官方播放清單格式）也是內嵌網址
+        "https://www.youtube.com/embed?listType=playlist&list=PLC77007E23FF423C6": None,
+        "https://www.youtube.com/embed?listType=user_uploads&list=SomeUser": None,
+        "https://www.youtube.com/embed": None,
+        "https://vimeo.com/123456": "vimeo",
+        "https://player.vimeo.com/video/1": "vimeo",
+        "https://www.bilibili.com/video/BV1xx411c7mD": "bilibili",
+        "https://cdn.example.com/v/lecture.mp4": "media",
+        "https://cdn.example.com/v/lecture.MP4?sig=1": "media",
+        "https://cdn.example.com/a.mp4#intro": None,
+        "https://example.com/watch?id=1": None,
+        "https://notyoutube.com/watch?v=abc12345678": None,
+        "ftp://example.com/a.mp4": None,
+        "不是網址": None,
+    }
+    for url, style in cases.items():
+        assert online_start_style(url) == style, url
+
+
+def test_split_sentences_keeps_abbreviations():
+    """第二十一輪：英文縮寫後面的句點不算句尾（和 App 的 splitSentences 同一批案例，見 review-round21.test.ts）。"""
+    assert split_sentences("Dr. Lee explains the first rule. Next one.") == ["Dr. Lee explains the first rule.", "Next one."]
+    assert split_sentences("Mr. and Mrs. Smith agree, e.g. on rules (cf. Fig. 2). Done.") == [
+        "Mr. and Mrs. Smith agree, e.g. on rules (cf. Fig. 2).",
+        "Done.",
+    ]
+    assert split_sentences("Take vitamin C. It helps.") == ["Take vitamin C.", "It helps."]
+    assert split_sentences("Hello there. How are you? Fine!") == ["Hello there.", "How are you?", "Fine!"]
+    assert split_sentences("第一句。第二句！第三句？Really!? Wait... Then.") == ["第一句。", "第二句！", "第三句？", "Really!?", "Wait...", "Then."]
+    assert split_sentences("價格 3.14 元。") == ["價格 3.14 元。"]
+    # 第二十二輪：縮寫後面的句點看下一個字（和 review-round22.test.ts 同一批案例）
+    assert split_sentences("No. Check the sign.") == ["No.", "Check the sign."]
+    assert split_sentences("Bring gloves, masks, etc. Then start.") == ["Bring gloves, masks, etc.", "Then start."]
+    assert split_sentences("See No. 5 and Fig. 2 on p. 10. Done.") == ["See No. 5 and Fig. 2 on p. 10.", "Done."]
+    assert split_sentences("Use tools, etc. and more. Done.") == ["Use tools, etc. and more.", "Done."]
+    assert split_sentences("Apple vs. Microsoft, e.g. Paris, i.e. France. Done.") == ["Apple vs. Microsoft, e.g. Paris, i.e. France.", "Done."]
+    assert split_sentences("I live on Main St. It is quiet.") == ["I live on Main St.", "It is quiet."]
+    # 第二十三輪：句尾標點後面的右引號、右括號算在同一句（和 review-round23.test.ts 同一批案例）
+    assert split_sentences("She said, “Stop.” Then we left.") == ["She said, “Stop.”", "Then we left."]
+    assert split_sentences('He said "Go." Then left.') == ['He said "Go."', "Then left."]
+    assert split_sentences("老師說：「先看題目。」再試一次。") == ["老師說：「先看題目。」", "再試一次。"]
+    assert split_sentences("他說：「好！」『真的？』（對。）然後走了。") == ["他說：「好！」", "『真的？』", "（對。）", "然後走了。"]
+    assert split_sentences("(See above.) Next one.") == ["(See above.)", "Next one."]
+    # 第二十四輪：連續的句尾標點是一個句尾（和 review-round24.test.ts 同一批案例）
+    assert split_sentences("她問：「真的嗎？！」") == ["她問：「真的嗎？！」"]
+    assert split_sentences("她問：「真的嗎？！」他說：「對。」") == ["她問：「真的嗎？！」", "他說：「對。」"]
+    assert split_sentences("Really?! Yes!! OK.") == ["Really?!", "Yes!!", "OK."]
+    assert split_sentences("等一下。。然後呢？？") == ["等一下。。", "然後呢？？"]
+    # 第二十五輪：句尾標點後面緊接的省略號算同一個句尾（和 review-round25.test.ts 同一批案例）
+    assert split_sentences("Wait!... Check the sign.") == ["Wait!...", "Check the sign."]
+    assert split_sentences("等一下！...再看一次。") == ["等一下！...", "再看一次。"]
+    assert split_sentences("等一下！……再看一次。") == ["等一下！……", "再看一次。"]
+    assert split_sentences("Really?... Yes.") == ["Really?...", "Yes."]
+    assert [c.text for c in narration_cues("等一下！...", 0, 3)] == ["等一下！..."]
+    # 合成影片的字幕：最後一段不會只有標點
+    assert [c.text for c in narration_cues("她問：「真的嗎？！」", 0, 3)] == ["她問：「真的嗎？！」"]
+
+
+def test_youtube_video_ids_must_be_11_chars():
+    """第二十四輪：影片 ID 必須 11 碼（和 review-round24.test.ts 同一批案例）。"""
+    from _common import bad_youtube_video_ids, online_start_style, unplayable_youtube_embed, youtube_embed_following
+
+    short, good = "M7lc1UVf-V", "qlzSMFWs0xQ"
+    url = f"https://www.youtube.com/embed?playlist={short},{good}"
+    assert youtube_embed_following(url) == []
+    assert bad_youtube_video_ids(url) == [short]
+    assert online_start_style(url) == "youtube"
+    assert youtube_embed_following(f"https://www.youtube.com/embed/{short}?playlist={good}") == []
+    assert online_start_style(f"https://www.youtube.com/embed/{short}?list=PL1") is None
+    assert unplayable_youtube_embed(f"https://www.youtube.com/embed/{short}")
+    assert bad_youtube_video_ids(f"https://www.youtube.com/watch?v={short}") == [short]
+    assert bad_youtube_video_ids(f"https://youtu.be/{short}?t=5") == [short]
+    assert bad_youtube_video_ids(f"https://www.youtube.com/watch?v={good}") == []
+    assert bad_youtube_video_ids("https://www.youtube.com/playlist?list=PL1") == []
+    assert bad_youtube_video_ids("https://vimeo.com/123") == []
+
+
+def test_youtube_single_video_only():
+    """第二十五輪：只有單支影片的網址能帶起點；空白的 ID 也不合格（和 review-round25.test.ts 同一批案例）。"""
+    from _common import EMPTY_VIDEO_ID, bad_youtube_video_ids, online_start_style
+
+    good = "qlzSMFWs0xQ"
+    for url in ("https://www.youtube.com/watch?v=", "https://www.youtube.com/watch", "https://youtu.be/"):
+        assert online_start_style(url) is None, url
+        assert bad_youtube_video_ids(url) == [EMPTY_VIDEO_ID], url
+    # 第二十七輪：Shorts 實測加 t 會跳到起點，改算單支影片（見 test_youtube_shorts_is_single_video），從這裡移除
+    for url in ("https://www.youtube.com/@SomeChannel", "https://www.youtube.com/"):
+        assert online_start_style(url) is None, url
+        assert bad_youtube_video_ids(url) == [], url
+    assert online_start_style(f"https://www.youtube.com/watch?v={good}") == "youtube"
+    assert online_start_style(f"https://youtu.be/{good}") == "youtube"
+    assert online_start_style(f"https://m.youtube.com/watch?v={good}&list=PL1") == "youtube"
+
+
+def test_youtube_shorts_is_single_video():
+    """第二十七輪：短片 /shorts/<ID> 加 t 會跳到起點（瀏覽器實測），和 /live/ 一樣算單支影片（和 review-round27.test.ts 同一批案例）。"""
+    from _common import EMPTY_VIDEO_ID, bad_youtube_video_ids, online_start_style
+
+    good = "iGbiFtk2CUw"
+    assert online_start_style(f"https://www.youtube.com/shorts/{good}") == "youtube"
+    assert online_start_style(f"https://m.youtube.com/shorts/{good}?feature=share") == "youtube"
+    assert bad_youtube_video_ids(f"https://www.youtube.com/shorts/{good}") == []
+    for url, bad in (
+        # 第二十八輪：後面沒有 ID 的 /shorts、/shorts/ 是 YouTube 的入口頁，不算 ID 空白（見 test_youtube_entry_pages_are_not_missing_ids）
+        ("https://www.youtube.com/shorts/iGbiFtk2CU", "iGbiFtk2CU"),
+    ):
+        assert online_start_style(url) is None, url
+        assert bad_youtube_video_ids(url) == [bad], url
+    assert online_start_style("https://www.youtube.com/@SomeChannel/shorts") is None
+    assert bad_youtube_video_ids("https://www.youtube.com/@SomeChannel/shorts") == []
+
+
+def test_youtube_entry_pages_are_not_missing_ids():
+    """第二十八輪：/shorts、/live 後面沒有 ID 是 YouTube 的入口頁：不警告 ID 空白，但不能帶起點（和 review-round28.test.ts 同一批案例）。"""
+    from _common import EMPTY_VIDEO_ID, bad_youtube_video_ids, online_start_style
+
+    for url in ("https://www.youtube.com/shorts/", "https://www.youtube.com/shorts", "https://www.youtube.com/live/", "https://www.youtube.com/live"):
+        assert online_start_style(url) is None, url
+        assert bad_youtube_video_ids(url) == [], url
+    # 真的貼漏的網址照舊警告
+    assert bad_youtube_video_ids("https://www.youtube.com/watch?v=") == [EMPTY_VIDEO_ID]
+    assert bad_youtube_video_ids("https://youtu.be/") == [EMPTY_VIDEO_ID]
+    assert bad_youtube_video_ids("https://www.youtube.com/shorts/iGbiFtk2CU") == ["iGbiFtk2CU"]
+
+
+def test_youtube_live_replay_is_single_video():
+    """第二十六輪：直播回放 /live/<ID> 和觀看網址一樣能帶起點（和 review-round26.test.ts 同一批案例）。"""
+    from _common import EMPTY_VIDEO_ID, bad_youtube_video_ids, online_start_style
+
+    good = "M7lc1UVf-VE"
+    assert online_start_style(f"https://www.youtube.com/live/{good}") == "youtube"
+    assert online_start_style(f"https://m.youtube.com/live/{good}?si=abc") == "youtube"
+    assert bad_youtube_video_ids(f"https://www.youtube.com/live/{good}") == []
+    for url, bad in (
+        # 第二十八輪：後面沒有 ID 的 /live、/live/ 是 YouTube 的入口頁，不算 ID 空白（見 test_youtube_entry_pages_are_not_missing_ids）
+        ("https://www.youtube.com/live/M7lc1UVf-V", "M7lc1UVf-V"),
+    ):
+        assert online_start_style(url) is None, url
+        assert bad_youtube_video_ids(url) == [bad], url
+    assert online_start_style("https://www.youtube.com/@SomeChannel/live") is None
+    assert bad_youtube_video_ids("https://www.youtube.com/@SomeChannel/live") == []
+
+
+def test_youtube_embed_following():
+    """第二十三輪：內嵌網址的 playlist 參數（和 review-round23.test.ts 同一批案例）。"""
+    from _common import online_start_style, youtube_embed_following
+
+    assert youtube_embed_following("https://www.youtube.com/embed/AAAAAAAAAAA?playlist=BBBBBBBBBBB,CCCCCCCCCCC,AAAAAAAAAAA,BBBBBBBBBBB&start=6") == ["BBBBBBBBBBB", "CCCCCCCCCCC"]
+    assert youtube_embed_following("https://www.youtube.com/embed?playlist=AAAAAAAAAAA,BBBBBBBBBBB") == ["BBBBBBBBBBB"]
+    assert online_start_style("https://www.youtube.com/embed?playlist=AAAAAAAAAAA,BBBBBBBBBBB") == "youtube"
+    assert youtube_embed_following("https://www.youtube.com/embed/AAAAAAAAAAA?loop=1&playlist=AAAAAAAAAAA") == []
+    assert youtube_embed_following("https://www.youtube.com/embed/AAAAAAAAAAA?playlist=BBBBBBBBBBB,%3Cx%3E,,CCCCCCCCCCC") == ["BBBBBBBBBBB", "CCCCCCCCCCC"]
+    assert youtube_embed_following("https://www.youtube.com/watch?v=AAAAAAAAAAA&playlist=BBBBBBBBBBB") == []
+    # 合成影片的字幕（narration_cues）用同一套斷句
+    assert [c.text for c in narration_cues("Dr. Lee explains. Next.", 0, 4)] == ["Dr. Lee explains.", "Next."]
 
 
 def test_text_length_counts_cjk_and_words():

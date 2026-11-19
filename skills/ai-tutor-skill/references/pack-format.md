@@ -168,7 +168,7 @@ estimatedMinutes: 25
 
 | kind | 欄位 | 說明 |
 |---|---|---|
-| `online` | `url`（必填，http/https）、`title`、`start`（秒）、`end`（秒） | 線上影片，App 用系統瀏覽器開啟 |
+| `online` | `url`（必填，http/https）、`title`、`start`（秒）、`end`（秒） | 線上影片，App 用系統瀏覽器開啟。`start` 只對 YouTube 單支影片（`watch?v=`、`youtu.be/`、直播回放 `live/`、短片 `shorts/` 加上 11 碼影片 ID）、Vimeo、Bilibili 與直接的影音檔網址（`.mp4`、`.webm`、`.mp3` 等，網址不能已經有 `#`）有效，YouTube 的頻道、入口頁（`/live`、`/shorts`）、播放清單頁都帶不進去；`end` 只對 Vimeo 與直接的影音檔網址（網址原本沒有 `#`）有效。YouTube 內嵌網址（`/embed/…`、`/embed?listType=…`）App 會改用一般網址打開（直接打開會出現播放錯誤 153）：影片改開觀看網址，規則和觀看網址相同（內嵌網址自己帶的 `end` 帶不進去）；播放清單改開播放清單頁（不能帶起點）。帶不進去的部分，使用者要自己拖到起點、自己停下。有 `end` 時，`start`～`end` 整段取代網址自己的片段（沒填 `start` 就從頭開始）；只有 `start` 時只換起點 |
 | `file` | `path`（必填，`.mp4`／`.webm`／`.m4v`）、`subtitles`（`.vtt`） | 本機影片檔（切割後的影片、或由投影片合成的 mp4） |
 | `slides` | `slides`（預設 `slides.md`）、`timing`（預設 `timing.json`，可省略） | 旁白投影片，App 內播放 |
 
@@ -324,4 +324,11 @@ guidance: |
 - 沒有 `credits.md`；封面字數不在建議範圍；學習目標不在 3～7 條；lecture 內容太短。
 - 有題目的節，題數少於 4 題或多於 10 題；`verified: false` 的題目；`origin: ai-authored` 但 `license` 不是 `ai-authored`。
 - 投影片沒有旁白、旁白裡有 LaTeX 或 Markdown 符號；沒有 `timing.json`。
+- 線上影片設了 `start`，但網址沒辦法在打開時自動跳到起點：不是 YouTube 單支影片（`watch?v=`、`youtu.be/`、直播回放 `live/`、短片 `shorts/` 加上 11 碼影片 ID）、Vimeo、Bilibili 或直接的影音檔網址（網址原本沒有 `#`）。YouTube 的頻道、入口頁（`/live`、`/shorts`）、播放清單頁都算帶不進去；`lecture.mp4#t=15` 這類已經有 `#` 的影音檔網址會保留原本的 `#`，帶不進新的起點，使用者要自己拖到起點。
+- 線上影片設了 `end`，但網址沒辦法在打開時自動停在那裡：不是 Vimeo 或直接的影音檔網址（網址原本沒有 `#`）。YouTube 觀看網址、內嵌網址都不行；`lecture.mp4#t=15` 這類已經有 `#` 的影音檔網址會保留原本的 `#`，帶不進新的結束，使用者要自己停下。
+- YouTube 內嵌網址自己帶了 `end`（學習包沒填 `end`）：轉成觀看網址時帶不進去。
+- YouTube 內嵌網址轉不成一般網址（例如 `listType=user_uploads`），直接打開會出現播放錯誤 153。
+- YouTube 內嵌播放清單網址自己帶了 `start`（學習包沒填 `start`）：App 開的是播放清單頁，帶不進去。
+- YouTube 內嵌網址的 `playlist` 參數列了接著播放的其他影片：App 只打開第一支，其他的另列連結。
+- YouTube 網址裡的影片 ID 不是 11 碼或是空白（網址可能被截短）：內嵌網址裡的會被略過，一般網址打不開。`/live`、`/shorts` 後面沒有 ID 是 YouTube 的入口頁，不算空白。
 - 學習包裡有 `pack.json` 沒列出的資料夾；圖片超過 2 MB；整個學習包超過 500 MB。

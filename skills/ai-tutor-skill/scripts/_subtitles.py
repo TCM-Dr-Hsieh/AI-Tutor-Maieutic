@@ -124,9 +124,44 @@ def slice_cues(cues: list[Cue], start: float, end: float) -> list[Cue]:
     return out
 
 
+# 英文縮寫後面的句點算不算句尾，看下一個字（和 App 的 src/app/video.ts 的 keepsSentence 相同）：
+# - 稱謂與很少放在句尾的縮寫（Dr. Lee、vs. Microsoft、e.g. Paris、cf. Fig. 2）：一律不算句尾
+# - 接編號的（No. 5、Fig. 2、p. 10）：下一個字是數字才不算（No. Check the sign. 是兩句）
+# - etc.：下一個字是小寫、數字或左括號才不算（masks, etc. Then start. 是兩句）
+# St、Jr、Sr 與單一大寫字母不列入：放在句尾也很常見（Main St.、John Smith Jr.、vitamin C.）。
+_ALWAYS_ABBREVIATIONS = {"Mr", "Mrs", "Ms", "Dr", "Prof", "vs", "e.g", "i.e", "cf", "approx"}
+_NUMBER_ABBREVIATIONS = {"No", "Fig", "Vol", "Eq", "p", "pp"}
+
+
+def _keeps_sentence(word: str, nxt: str) -> bool:
+    if word in _ALWAYS_ABBREVIATIONS:
+        return True
+    if word in _NUMBER_ABBREVIATIONS:
+        return bool(re.match(r"[0-9]", nxt))
+    if word == "etc":
+        return bool(re.match(r"[a-z0-9(]", nxt))
+    return False
+
+
 def split_sentences(text: str) -> list[str]:
-    parts = re.split(r"(?<=[。！？!?；;])\s*|(?<=[.])\s+", text.strip())
-    return [p.strip() for p in parts if p.strip()]
+    """依句子切開：中文的。！？；與 !?; 之後、英文句點加空白之後（縮寫除外）。和 App 的 splitSentences 相同。
+
+    句尾標點後面緊接的右引號、右括號算在同一句（She said, “Stop.” Then … 是兩句；「先看題目。」不會把 」 切到下一句）。
+    連續的句尾標點是一個句尾，後面緊接的句點、省略號也算（真的嗎？！」、Really!?、Wait!...、等一下！…… 不會切出只有標點的一段）。
+    """
+    s = text.strip()
+    out: list[str] = []
+    start = 0
+    for m in re.finditer(r"[。！？!?；;]+[.…]*[”’\"'」』）)\]]*\s*|\.[”’\"'」』）)\]]*\s+", s):
+        if m.group().startswith("."):
+            seg = s[start:m.start()]
+            word = seg.split()[-1].lstrip("(\"'“‘") if seg and not seg[-1].isspace() else ""
+            if _keeps_sentence(word, s[m.end():m.end() + 1]):
+                continue
+        out.append(s[start:m.end()])
+        start = m.end()
+    out.append(s[start:])
+    return [p.strip() for p in out if p.strip()]
 
 
 def narration_cues(narration: str, start: float, duration: float, max_chars: int = 40) -> list[Cue]:

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { importPack, planImport } from "../projects/projects";
 import { makePack } from "../pack/testing";
 import { MemoryStore } from "../storage/memory";
-import { cueAt, formatClock, loadSlidesDeck, loadVideoItems, narrationCues, parseVideoJson, splitSentences, urlWithStart } from "./video";
+import { cueAt, formatClock, loadSlidesDeck, loadVideoItems, narrationCues, parseVideoJson, splitSentences, urlWithRange } from "./video";
 
 describe("video.json", () => {
   it("補上預設值、略過不認得的項目", () => {
@@ -56,10 +56,10 @@ describe("字幕", () => {
 
 describe("線上影片", () => {
   it("YouTube 加上起始秒數，其他網站不變", () => {
-    expect(urlWithStart("https://www.youtube.com/watch?v=abc", 75)).toBe("https://www.youtube.com/watch?v=abc&t=75s");
-    expect(urlWithStart("https://youtu.be/abc", 10)).toBe("https://youtu.be/abc?t=10s");
-    expect(urlWithStart("https://example.com/v", 10)).toBe("https://example.com/v");
-    expect(urlWithStart("https://www.youtube.com/watch?v=abc")).toBe("https://www.youtube.com/watch?v=abc");
+    expect(urlWithRange("https://www.youtube.com/watch?v=abc12345678", 75)).toBe("https://www.youtube.com/watch?v=abc12345678&t=75s");
+    expect(urlWithRange("https://youtu.be/abc12345678", 10)).toBe("https://youtu.be/abc12345678?t=10s");
+    expect(urlWithRange("https://example.com/v", 10)).toBe("https://example.com/v");
+    expect(urlWithRange("https://www.youtube.com/watch?v=abc12345678")).toBe("https://www.youtube.com/watch?v=abc12345678");
   });
   it("時間格式", () => {
     expect(formatClock(65)).toBe("1:05");

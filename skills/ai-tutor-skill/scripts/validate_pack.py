@@ -19,33 +19,46 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (  # noqa: E402
     AUDIO_EXTS,
+    BAD_VIDEO_ID_WARNING,
+    EMBED_END_WARNING,
+    EMBED_PLAYLIST_WARNING,
+    EMBED_START_WARNING,
+    END_MANUAL_WARNING,
     FORMAT_NAME,
     FORMAT_VERSION,
     IMAGE_EXTS,
     KNOWN_LICENSES,
     LICENSE_RE,
     NODE_ID_RE,
+    ONLINE_END_STYLES,
     PACK_ID_RE,
     PROBLEM_ORIGINS,
     PROBLEM_TYPES,
     SEMVER_RE,
     SOURCE_KINDS,
+    START_MANUAL_WARNING,
     SUBJECT_PROFILES,
+    UNPLAYABLE_EMBED_WARNING,
     VIDEO_EXTS,
     VIDEO_KINDS,
     LectureRef,
+    bad_youtube_video_ids,
     code_fence_mask,
+    effective_online_range,
     unpaired_display_math,
     fenced_blocks,
     find_images,
     find_pack_root,
     is_external,
     iter_lectures,
+    online_start_style,
     parse_slides,
     read_text,
     resolve_inside,
     setup_console,
     split_front_matter,
+    unplayable_youtube_embed,
+    youtube_embed_following,
     text_length,
 )
 from _chem import SMILES_CHARS, parse_reaction  # noqa: E402
@@ -111,6 +124,31 @@ def _is_int(v: Any) -> bool:
 
 def _is_num(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _check_online_range(r: "Report", vjson: str, where: str, url: str, start: Any, end: Any) -> None:
+    """線上影片的起點、結束帶不帶得進去（和 App 影片頁顯示的「實際範圍」相同；和 validate.ts 的 checkOnlineRange 相同）。"""
+    style = online_start_style(url)
+    pack_start = _is_num(start) and start > 0
+    pack_end = _is_num(end) and end > 0
+    if pack_start and not style:
+        r.warn(vjson, f"{where}：{START_MANUAL_WARNING}")
+    if pack_end and style not in ONLINE_END_STYLES:
+        r.warn(vjson, f"{where}：{END_MANUAL_WARNING}")
+    bad = bad_youtube_video_ids(url)
+    if bad:
+        r.warn(vjson, f"{where}：{BAD_VIDEO_ID_WARNING}{'、'.join(bad)}")
+    if unplayable_youtube_embed(url):
+        r.warn(vjson, f"{where}：{UNPLAYABLE_EMBED_WARNING}")
+        return
+    # 學習包沒填、YouTube 內嵌網址自己帶的起點、結束：轉成一般網址時帶不進去的也要警告
+    eff_start, eff_end = effective_online_range(url, start if _is_num(start) else None, end if _is_num(end) else None)
+    if not pack_start and eff_start > 0 and not style:
+        r.warn(vjson, f"{where}：{EMBED_START_WARNING}")
+    if not pack_end and eff_end > 0 and style not in ONLINE_END_STYLES:
+        r.warn(vjson, f"{where}：{EMBED_END_WARNING}")
+    if youtube_embed_following(url):
+        r.warn(vjson, f"{where}：{EMBED_PLAYLIST_WARNING}")
 
 
 # ---------------------------------------------------------------------------
@@ -450,13 +488,16 @@ def check_video(lec: LectureRef, r: Report, stats: dict[str, Any]) -> None:
         kind = it["kind"]
         if kind == "online":
             url = it.get("url")
-            if not isinstance(url, str) or not re.match(r"^https?://\S+$", url):
+            url_ok = isinstance(url, str) and bool(re.match(r"^https?://\S+$", url))
+            if not url_ok:
                 r.error(vjson, f"{where}.url 必須是 http(s) 網址")
             for k in ("start", "end"):
                 if k in it and (not _is_num(it[k]) or it[k] < 0):
                     r.error(vjson, f"{where}.{k} 必須是 ≥ 0 的秒數")
             if _is_num(it.get("start")) and _is_num(it.get("end")) and it["end"] <= it["start"]:
                 r.error(vjson, f"{where}.end 必須大於 start")
+            if url_ok:
+                _check_online_range(r, vjson, where, url, it.get("start"), it.get("end"))
         elif kind == "file":
             p = _video_path(vdir, it.get("path"), r, vjson, f"{where}.path")
             if p and p.suffix.lower() not in VIDEO_EXTS:

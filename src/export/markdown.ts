@@ -106,7 +106,26 @@ const MODE_NAME: Record<string, string> = {
   quiz: "考考我",
 };
 
-/** 完整版：AI 對話紀錄。 */
+/**
+ * 相對路徑 → Markdown 連結網址：每一段各自編碼（encodeURI 不會編碼 # 和 ?，
+ * 「Homework #1.txt」的 #1.txt 會被當成頁內錨點）。encodeURIComponent 也不編碼括號，
+ * 但連結網址遇到不成對的 ) 就結束（「1) Homework.txt」會被截成 appendix/1），所以括號另外編碼。
+ */
+export function linkPath(rel: string): string {
+  return rel
+    .split("/")
+    .map((seg) => encodeURIComponent(seg).replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29")))
+    .join("/");
+}
+
+/**
+ * 檔名當成連結文字：會改變行內格式的字元都用反斜線跳脫（CommonMark 允許跳脫任何 ASCII 標點）。
+ * 方括號不跳脫連結會斷；* _ ~ 會變成強調或刪除線；` 會變成程式碼；$ 會被當成數學式；< > & 會被當成 HTML。
+ */
+function escapeLinkText(text: string): string {
+  return text.replace(/[\\[\]`*_~$<>&]/g, (c) => `\\${c}`);
+}
+
 /** 完整版：這一刷的 AI 對話。links：附件 id → appendix/ 裡的相對路徑 */
 export function chatMarkdown(title: string, chat: ChatMessage[], links: Map<string, string> = new Map()): string {
   const parts = [`# ${title}：AI 對話`, ""];
@@ -117,8 +136,8 @@ export function chatMarkdown(title: string, chat: ChatMessage[], links: Map<stri
       parts.push(`## 🧑 學生${m.quiz ? "（口試回答）" : m.mode && m.mode !== "chat" ? `（${MODE_NAME[m.mode] ?? m.mode}）` : ""}　${time}`, "", m.text, "");
       for (const a of m.attachments ?? []) {
         const href = links.get(a.id);
-        const label = a.sketch ? `手寫草稿（${a.name}）` : a.name;
-        parts.push(href ? (a.kind === "image" ? `![${label}](${encodeURI(href)})` : `📎 [${label}](${encodeURI(href)})`) : `📎 ${label}（檔案不見了）`, "");
+        const label = escapeLinkText(a.sketch ? `手寫草稿（${a.name}）` : a.name);
+        parts.push(href ? (a.kind === "image" ? `![${label}](${linkPath(href)})` : `📎 [${label}](${linkPath(href)})`) : `📎 ${label}（檔案不見了）`, "");
       }
     }
     else if (m.quiz) parts.push(`## 🙋 口試官　${time}`, "", m.text, "");
