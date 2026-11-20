@@ -67,6 +67,31 @@ export class OpfsStore implements FileStore {
     }
   }
 
+  /** 大檔：createWritable 一段一段寫（OPFS 的 File 也是直接從磁碟讀），close 時才取代舊檔 */
+  async writeBlob(path: string, data: Blob): Promise<void> {
+    const parts = normalizePath(path).split("/");
+    const name = parts.pop()!;
+    if (!name) throw new Error("不能寫入根目錄");
+    const d = (await this.dir(parts, true))!;
+    const w = await (await d.getFileHandle(name, { create: true })).createWritable();
+    try {
+      await w.write(data);
+      await w.close();
+    } catch (e) {
+      await w.abort().catch(() => undefined);
+      throw e;
+    }
+  }
+
+  /** OPFS 的 File 只讀檔頭資訊，不讀內容 */
+  async size(path: string): Promise<number> {
+    return (await this.readBlob(path)).size;
+  }
+
+  async copy(from: string, to: string): Promise<void> {
+    await this.writeBlob(to, await this.readBlob(from));
+  }
+
   async writeBytes(path: string, data: Uint8Array): Promise<void> {
     const parts = normalizePath(path).split("/");
     const name = parts.pop()!;

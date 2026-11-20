@@ -21,6 +21,10 @@ export interface FileStore {
   readBlob(path: string, type?: string): Promise<Blob>;
   /** 寫入檔案（自動建立上層資料夾）。實作應盡量做到原子寫入（寫完才取代舊檔）。 */
   writeBytes(path: string, data: Uint8Array): Promise<void>;
+  /** 寫入大檔（影片）：一段一段寫，不整個讀進記憶體。沒有時用 writeBytes。 */
+  writeBlob?(path: string, data: Blob): Promise<void>;
+  /** 在 App 的資料夾裡複製檔案（影片）：不經過記憶體。沒有時用 readBlob + writeBlob。 */
+  copy?(from: string, to: string): Promise<void>;
   exists(path: string): Promise<boolean>;
   /** 列出資料夾內容；資料夾不存在時回傳空陣列。 */
   list(dir: string): Promise<DirEntry[]>;
@@ -28,6 +32,27 @@ export interface FileStore {
   remove(path: string): Promise<void>;
   /** 可以直接播放的網址（桌面版：asset 協定，從磁碟串流、不讀進記憶體）。沒有時用 readBlob。 */
   fileUrl?(path: string): Promise<string>;
+  /** 磁碟上的完整路徑（桌面版；匯出影片時直接複製檔案） */
+  diskPath?(path: string): Promise<string>;
+  /** 檔案大小（位元組），不讀內容。沒有時用 readBlob */
+  size?(path: string): Promise<number>;
+}
+
+/** 寫入大檔：支援串流寫入的用串流，不然整個讀進來再寫 */
+export async function writeBlob(store: FileStore, path: string, data: Blob): Promise<void> {
+  if (store.writeBlob) return store.writeBlob(path, data);
+  await store.writeBytes(path, new Uint8Array(await data.arrayBuffer()));
+}
+
+/** 檔案大小：能直接查的直接查（不把大檔讀進記憶體） */
+export async function fileSize(store: FileStore, path: string): Promise<number> {
+  return store.size ? store.size(path) : (await store.readBlob(path)).size;
+}
+
+/** 複製檔案（App 的資料夾裡）：支援的用原生複製，不然讀成 Blob 再寫 */
+export async function copyFile(store: FileStore, from: string, to: string): Promise<void> {
+  if (store.copy) return store.copy(from, to);
+  await writeBlob(store, to, await store.readBlob(from));
 }
 
 /** 影片、音檔、圖片的播放網址；用完呼叫 release（Blob 網址才需要釋放）。 */

@@ -2,6 +2,8 @@
  * 使用者設定（存在這台裝置的 localStorage）。
  * 金鑰由玩家自己提供（BYOK），只存在本機，請求直接送到玩家設定的 API（預設 OpenRouter），不經過我們的伺服器。
  */
+import { defaultQueryPrefix, isLocalUrl, SEMANTIC_DEFAULTS, type SemanticConfig } from "../agent/semantic";
+
 export type ToolProtocol = "auto" | "native" | "json";
 
 export interface Settings {
@@ -19,9 +21,18 @@ export interface Settings {
   mentorModel: string;
   /** AI 每次讀取資料的字數上限（總導師的資料、對話附件；超過就截斷並註明；模型更強時可以拉高） */
   readLimit: number;
+  /** 上下文壓縮門檻（token，SPEC §12.8）：有效門檻 = min(這個值, 模型上下文長度 × 80%) */
+  contextLimit: number;
   /** 語音輸入（SPEC §12.6）：browser = 瀏覽器內建（免費、即時）；asr = 錄音後送 AI 語音辨識模型 */
   speechMode: "browser" | "asr";
   asrModel: string;
+  /**
+   * AI 看影片（SPEC §9.2）：frames = 在本機截圖、附上字幕（所有能讀圖的模型）；
+   * native = 模型支援影片輸入、檔案不大時直接送整支影片
+   */
+  videoInput: "frames" | "native";
+  /** AI 看影片時，沒有字幕就用語音辨識模型把那一段的聲音轉成文字 */
+  videoAsr: boolean;
   /** 嚴格模式（SPEC §12.4）：家教寫上白板前先送內容審查員 */
   strictMode: boolean;
   /** 免費模式（SPEC §16.3）：用「使用免費模型」套用的整組免費模型 */
@@ -34,6 +45,21 @@ export interface Settings {
   consentBaseUrl?: string;
   /** 允許用化合物名稱查 PubChem（只送出名稱） */
   pubchem: boolean;
+  /** 語意搜尋（SPEC §12.8），預設關閉 */
+  semanticEnabled: boolean;
+  /** 向量服務（OpenAI 相容的 /embeddings；預設本機的 LM Studio） */
+  semanticUrl: string;
+  semanticModel: string;
+  /** 向量服務的金鑰（選填）：桌面版存在系統的安全儲存，不寫進設定 */
+  semanticKey: string;
+  /** 每段長度（字）、重疊（字）、最相近的幾段 */
+  semanticChunk: number;
+  semanticOverlap: number;
+  semanticTopK: number;
+  /** 查詢前綴；沒有設定（undefined）時依模型自動決定 */
+  semanticPrefix?: string;
+  /** 同意把資料送去算向量的外部服務網址（本機不用同意） */
+  semanticConsentUrl?: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -48,18 +74,54 @@ export const DEFAULT_SETTINGS: Settings = {
   reviewModel: "",
   mentorModel: "",
   readLimit: 8000,
+  contextLimit: 128000,
   speechMode: "browser",
   asrModel: "qwen/qwen3-asr-1.7b",
+  videoInput: "frames",
+  videoAsr: true,
   strictMode: false,
   freeMode: false,
   protocol: "auto",
   maxSteps: 10,
   aiConsent: false,
   pubchem: true,
+  semanticEnabled: false,
+  semanticUrl: SEMANTIC_DEFAULTS.baseUrl,
+  semanticModel: "",
+  semanticKey: "",
+  semanticChunk: SEMANTIC_DEFAULTS.chunkChars,
+  semanticOverlap: SEMANTIC_DEFAULTS.overlapChars,
+  semanticTopK: SEMANTIC_DEFAULTS.topK,
 };
+
+/** 語意搜尋的範圍限制 */
+export const SEMANTIC_RANGE = { chunk: { min: 100, max: 4000 }, topK: { min: 1, max: 50 } } as const;
+
+/**
+ * 語意搜尋的設定（SPEC §12.8）：沒有開啟、沒有模型，或外部服務還沒同意時回傳 null。
+ * 本機的網址（127.0.0.1、localhost、::1）不用另外同意。
+ */
+export function semanticConfig(s: Settings): SemanticConfig | null {
+  const url = (s.semanticUrl ?? "").trim();
+  const model = (s.semanticModel ?? "").trim();
+  if (!s.semanticEnabled || !url || !model) return null;
+  if (!isLocalUrl(url) && s.semanticConsentUrl !== url) return null;
+  const clamp = (v: unknown, lo: number, hi: number, d: number) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.min(hi, Math.max(lo, Math.round(Number(v)))) : d);
+  const chunkChars = clamp(s.semanticChunk, SEMANTIC_RANGE.chunk.min, SEMANTIC_RANGE.chunk.max, SEMANTIC_DEFAULTS.chunkChars);
+  return {
+    baseUrl: url,
+    model,
+    apiKey: s.semanticKey || undefined,
+    chunkChars,
+    overlapChars: Math.min(Math.floor(chunkChars / 2), Math.max(0, Math.round(Number(s.semanticOverlap) || 0))),
+    topK: clamp(s.semanticTopK, SEMANTIC_RANGE.topK.min, SEMANTIC_RANGE.topK.max, SEMANTIC_DEFAULTS.topK),
+    queryPrefix: s.semanticPrefix ?? defaultQueryPrefix(model),
+  };
+}
 
 const KEY = "wb.settings.v1";
 export const SETTINGS_KEY = KEY;
+
 
 const isFreeId = (id: string) => /:free$/.test(id.trim()) || id.trim() === "openrouter/free";
 
@@ -118,6 +180,13 @@ export function readLimit(s: Settings): number {
   return Number.isFinite(n) ? Math.min(READ_LIMIT_RANGE.max, Math.max(READ_LIMIT_RANGE.min, Math.round(n))) : DEFAULT_SETTINGS.readLimit;
 }
 
+/** 上下文壓縮門檻（token）：範圍 16k～2M（SPEC §12.8） */
+export const CONTEXT_LIMIT_RANGE = { min: 16000, max: 2000000 } as const;
+export function contextLimit(s: Settings): number {
+  const n = Number(s.contextLimit);
+  return Number.isFinite(n) && n > 0 ? Math.min(CONTEXT_LIMIT_RANGE.max, Math.max(CONTEXT_LIMIT_RANGE.min, Math.round(n))) : DEFAULT_SETTINGS.contextLimit;
+}
+
 /** 舊版的設定欄位改名：mentorToolLimit → readLimit */
 function migrate(saved: Partial<Settings> & { mentorToolLimit?: number }): Partial<Settings> {
   const { mentorToolLimit, ...rest } = saved;
@@ -172,7 +241,7 @@ export function saveSettings(s: Settings): void {
   try {
     // 桌面版的金鑰存在 Windows 認證管理員（lib/secrets.ts），不寫進設定
     const tauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-    localStorage.setItem(KEY, JSON.stringify(tauri ? { ...s, apiKey: "" } : s));
+    localStorage.setItem(KEY, JSON.stringify(tauri ? { ...s, apiKey: "", semanticKey: "" } : s));
   } catch {
     /* 私密模式等情況存不了，就只在這次使用 */
   }

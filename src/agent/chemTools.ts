@@ -8,7 +8,7 @@ import { renderChem } from "../chem/render";
 import { checkSpec, specMolecules } from "../chem/spec";
 import { newFigurePath, readFigureMeta, wrapFigure } from "../figure/svgFile";
 import type { ToolDef } from "./openrouter";
-import { boardView, placeFigure, type AgentMode, type ToolOutcome, type WhiteboardHost } from "./tools";
+import { LATEST_BOARD_NOTE, placeFigure, type AgentMode, type ToolOutcome, type WhiteboardHost } from "./tools";
 
 export const CHEM_TOOL_DEFS: Record<string, ToolDef> = {
   draw_chem: {
@@ -147,7 +147,7 @@ export async function drawChem(args: Record<string, unknown>, host: WhiteboardHo
   return {
     ok: true,
     modified,
-    content: `化學圖 ${path} 已建立。${placed}${warn}\n請檢查附上的渲染圖（箭頭的起點、終點、電荷、孤對電子）；有錯就用 draw_chem 並填 replace_path: "${path}" 重畫。${modified ? `\n\n${boardView(host)}` : ""}`,
+    content: `化學圖 ${path} 已建立。${placed}${warn}\n請檢查附上的渲染圖（箭頭的起點、終點、電荷、孤對電子）；有錯就用 draw_chem 並填 replace_path: "${path}" 重畫。${modified ? `\n\n${LATEST_BOARD_NOTE}` : ""}`,
     images: png ? [{ label: `draw_chem 渲染結果（${path}）`, dataUrl: png }] : undefined,
     summary: `化學圖：${caption}`,
   };

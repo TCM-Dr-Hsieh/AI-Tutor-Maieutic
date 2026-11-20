@@ -1,13 +1,14 @@
 /**
- * 學習總導師的工具（SPEC §12.5）：讀取各專案的資料（唯讀）、使用教學、學習者畫像。
- * 另外和家教一樣有白板工具（edit_whiteboard、draw_figure、view_figure、calculate），由 agent 迴圈提供。
+ * 學習總導師的工具（SPEC §12.5）：程式算好的統計（專案清單、進度、評分）、使用教學、學習者畫像。
+ * 讀各專案的講義與各刷用虛擬檔案系統（list、read、search、view，SPEC §12.8）；
+ * 白板工具（edit_whiteboard、draw_figure、view_figure、calculate）由 agent 迴圈提供。
  *
- * 清單類的結果只在這一輪有效：下一輪的對話紀錄只留回覆與動作摘要，不會越積越多。
+ * 結果只在這一輪有效：下一輪的對話紀錄只留回覆與動作摘要，不會越積越多。
  */
 import type { ToolDef } from "../agent/openrouter";
 import type { ToolOutcome } from "../agent/tools";
 import type { FileStore } from "../storage/fs";
-import { attemptText, capText, lectureText, loadAllProjects, loadProjectData, progressText, projectsOverview, scoresText, type ProjectData } from "./data";
+import { capText, loadAllProjects, loadProjectData, progressText, projectsOverview, scoresText, type ProjectData } from "./data";
 import { guideSection, type GuideSection } from "./guide";
 import { PROFILE_LIMIT, readProfile, writeProfile } from "./store";
 
@@ -40,7 +41,7 @@ const PROJECT_ID = { type: "string", description: "專案 id（list_projects 或
 
 export const MENTOR_TOOL_DEFS: ToolDef[] = [
   fn("list_projects", "列出所有專案與整體進度（已開始、已完成的 session 數、評分次數、最近活動）。"),
-  fn("get_progress", "某個專案各節點的完成狀態與最近分數，以及各章摘要。回傳的節點代碼可以用在 read_attempt、read_lecture 與連結。", { project_id: PROJECT_ID }, ["project_id"]),
+  fn("get_progress", "某個專案各節點的完成狀態與最近分數，以及各章摘要。回傳的節點代碼用在對話的連結；各節點的講義與各刷在虛擬檔案系統的 /projects/<專案 id>/course/<節點>/ 與 /projects/<專案 id>/attempts/<節點>/。", { project_id: PROJECT_ID }, ["project_id"]),
   fn(
     "get_scores",
     "評分紀錄，以及程式算好的統計：同一個 session 的進步（分數變化與間隔天數）、各章最近分數、學習習慣（用了哪些功能、求助次數的變化、自己寫的比例）、每週學習時間。不給 project_id 時列出所有專案。",
@@ -50,18 +51,6 @@ export const MENTOR_TOOL_DEFS: ToolDef[] = [
       since: { type: "string", description: "選填：只看這一天之後，YYYY-MM-DD" },
     },
   ),
-  fn(
-    "read_attempt",
-    "讀某一刷：白板（標出 AI 寫的與貼上的行）、紅筆、涵蓋度、口試、評分；題目的 session 附題目（不含參考答案與詳解）。預設精簡版，full: true 加上 AI 對話。",
-    {
-      project_id: PROJECT_ID,
-      session: { type: "string", description: "節點代碼：notes:<節點> 或 problem:<節點>/<題目>" },
-      attempt: { type: "string", description: "選填：刷的名稱（例如「第 2 刷」）；不給 = 最近寫的那一刷" },
-      full: { type: "boolean", description: "選填：true 時加上 AI 對話（比較長）" },
-    },
-    ["project_id", "session"],
-  ),
-  fn("read_lecture", "讀某一講的學習目標與講義內容。", { project_id: PROJECT_ID, node: { type: "string", description: "講義的節點代碼，例如 lecture:ch01/s01、lecture:overview" } }, ["project_id", "node"]),
   fn("read_guide", "讀內建的使用教學（App 怎麼用）。不給 section 時回傳目錄。", { section: { type: "string", description: "章號或章名，例如 5 或「紅筆」" } }),
   fn(
     "update_profile",
@@ -92,7 +81,6 @@ export function mentorTools(env: MentorEnv): { defs: ToolDef[]; run(name: string
     return p;
   };
   const ok = (content: string, summary: string): ToolOutcome => ({ ok: true, content: capText(content, env.limit), summary });
-
   const run = async (name: string, args: Record<string, unknown>): Promise<ToolOutcome> => {
     try {
       switch (name) {
@@ -110,16 +98,6 @@ export function mentorTools(env: MentorEnv): { defs: ToolDef[]; run(name: string
           }
           const all = await loadAllProjects(env.store);
           return ok(all.length ? all.map((d) => scoresText(d, filter)).join("\n\n---\n\n") : "目前沒有任何專案。", "讀取所有專案的評分紀錄");
-        }
-        case "read_attempt": {
-          const d = await project(args.project_id);
-          const text = await attemptText(env.store, d, String(args.session ?? ""), args.attempt ? String(args.attempt) : undefined, args.full === true);
-          return text.startsWith("錯誤：") ? { ok: false, content: text, summary: "read_attempt 失敗" } : ok(text, `讀取 ${String(args.session)}${args.full ? "（完整版）" : ""}`);
-        }
-        case "read_lecture": {
-          const d = await project(args.project_id);
-          const text = await lectureText(env.store, d, String(args.node ?? ""));
-          return text.startsWith("錯誤：") ? { ok: false, content: text, summary: "read_lecture 失敗" } : ok(text, `讀取講義 ${String(args.node)}`);
         }
         case "read_guide":
           return ok(guideSection(env.guide, String(args.section ?? "")), `讀取使用教學${args.section ? `「${String(args.section)}」` : "目錄"}`);

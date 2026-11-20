@@ -17,6 +17,9 @@ import TableDialog from "./TableDialog";
 import SmilesDialog from "./SmilesDialog";
 import Modal from "./Modal";
 import ImageFlows, { figureActionsFor, type ImageFlowsHandle, type LectureImageSource } from "./ImageFlows";
+import VideoDialog, { type WhiteboardVideo } from "./VideoDialog";
+import { isVideoPath, parseVideoLine, videoLine, type VideoRef } from "../figure/video";
+import { hydrateVideos } from "../editor/videoBlock";
 import { useVoice, type VoiceAccess } from "./useVoice";
 import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, locateActive, type RedPenMark } from "../session/annotations";
 
@@ -30,7 +33,8 @@ type DialogState =
   | { type: "table"; range?: Range; initial?: string }
   | { type: "smiles"; range?: Range; initial?: string }
   | { type: "figure"; range?: Range; initialSvg?: string; caption?: string }
-  | { type: "chemfig"; range?: Range; initialSvg?: string; caption?: string };
+  | { type: "chemfig"; range?: Range; initialSvg?: string; caption?: string }
+  | { type: "video"; range?: Range; initial?: VideoRef; file?: File };
 
 /** 紅筆（SPEC §10）：標記存在這一刷，白板只負責顯示 */
 export interface WhiteboardRedPen {
@@ -65,6 +69,8 @@ export interface WhiteboardProps {
   redPen?: WhiteboardRedPen;
   /** 「📘 從講義插入」的圖片來源（SPEC §11） */
   lectureImages?: LectureImageSource;
+  /** 白板裡的影片（SPEC §9.2）：播放、插入的來源；沒給時不顯示「🎬 影片」 */
+  video?: WhiteboardVideo;
   onChange(c: BoardChange): void;
   onReady(b: BoardController | null): void;
   /** 語音輸入用哪一層（設定）；沒給時用瀏覽器內建 */
@@ -100,6 +106,7 @@ export default function Whiteboard(p: WhiteboardProps) {
         figureAction: (action, from, to, path, caption) => {
           if (!propsRef.current.locked) imagesRef.current?.figureAction(action, from, to, path, caption);
         },
+        media: (path) => propsRef.current.video?.media(path) ?? Promise.resolve(null),
       },
       redPen: { dismiss: (id) => propsRef.current.redPen?.onDismiss(id) },
       onChange: (c) => propsRef.current.onChange(c),
@@ -109,22 +116,29 @@ export default function Whiteboard(p: WhiteboardProps) {
     // 貼上或拖曳圖片檔到白板：開「插入圖片」視窗
     const host = hostRef.current!;
     const imageFile = (list: FileList | undefined | null) => [...(list ?? [])].find((f) => f.type.startsWith("image/"));
+    // 影片檔：開「🎬 影片」視窗（有影片功能時）
+    const videoFile = (list: FileList | undefined | null) => (propsRef.current.video ? [...(list ?? [])].find((f) => isVideoPath(f.name)) : undefined);
     const onPaste = (e: ClipboardEvent) => {
-      const file = imageFile(e.clipboardData?.files);
-      if (!file || propsRef.current.locked) return;
+      const video = videoFile(e.clipboardData?.files);
+      const file = video ? undefined : imageFile(e.clipboardData?.files);
+      if ((!file && !video) || propsRef.current.locked) return;
       e.preventDefault();
       e.stopPropagation();
-      imagesRef.current?.openFile(file);
+      if (video) setDialog({ type: "video", file: video });
+      else imagesRef.current?.openFile(file!);
     };
     const onDragOver = (e: DragEvent) => {
       if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
     };
     const onDrop = (e: DragEvent) => {
-      const file = imageFile(e.dataTransfer?.files);
-      if (!file) return;
+      const video = videoFile(e.dataTransfer?.files);
+      const file = video ? undefined : imageFile(e.dataTransfer?.files);
+      if (!file && !video) return;
       e.preventDefault();
       e.stopPropagation();
-      if (!propsRef.current.locked) imagesRef.current?.openFile(file);
+      if (propsRef.current.locked) return;
+      if (video) setDialog({ type: "video", file: video });
+      else imagesRef.current?.openFile(file!);
     };
     host.addEventListener("paste", onPaste, true);
     host.addEventListener("dragover", onDragOver);
@@ -171,7 +185,10 @@ export default function Whiteboard(p: WhiteboardProps) {
     setReadHtml(renderMarkdown(boardRef.current?.getText() ?? "", p.resolveAsset));
   }, [readMode, p]);
   useEffect(() => {
-    if (readMode && readRef.current) void hydrate(readRef.current);
+    if (!readMode || !readRef.current) return;
+    void hydrate(readRef.current);
+    // 影片：換成播放器；離開閱讀模式或內容改變時釋放
+    return hydrateVideos(readRef.current, { media: (path) => propsRef.current.video?.media(path) ?? Promise.resolve(null) });
   }, [readHtml, readMode]);
 
   function openEditor(kind: BlockKind, from: number, to: number, content: string, extra?: string) {
@@ -189,6 +206,10 @@ export default function Whiteboard(p: WhiteboardProps) {
     } else if (kind === "mermaid") setDialog({ type: "mermaid", range, initial: content });
     else if (kind === "table") setDialog({ type: "table", range, initial: content });
     else if (kind === "smiles") setDialog({ type: "smiles", range, initial: content.trim() });
+    else if (kind === "video") {
+      const ref = parseVideoLine(extra ?? "");
+      if (ref && propsRef.current.video) setDialog({ type: "video", range, initial: ref });
+    }
   }
 
   const board = () => boardRef.current!;
@@ -292,6 +313,7 @@ export default function Whiteboard(p: WhiteboardProps) {
             />
           </label>
           {p.lectureImages && tb("📘 從講義插入", "從這個專案的講義挑一張圖插入", () => imagesRef.current?.openLecturePicker())}
+          {p.video && tb("🎬 影片", "插入影片：電腦裡的影片檔、這一講的影片、對話附件的影片、線上影片網址（也可以把影片檔拖到白板上）", () => setDialog({ type: "video" }))}
           {tb("⧉ 工具圖", "流程圖、心智圖、樹狀圖…（Mermaid）", () => setDialog({ type: "mermaid" }))}
           {tb("▦ 表格", "表格", () => setDialog({ type: "table" }))}
         </div>
@@ -352,6 +374,19 @@ export default function Whiteboard(p: WhiteboardProps) {
         <MermaidDialog initial={dialog.initial} onClose={() => setDialog(null)} onSave={(code) => put("```mermaid\n" + code + "\n```", true, "mermaid", "工具圖", dialog.range)} />
       )}
       {dialog?.type === "table" && <TableDialog initial={dialog.initial} onClose={() => setDialog(null)} onSave={(md) => put(md, true, "table", "表格", dialog.range)} />}
+      {dialog?.type === "video" && p.video && (
+        <VideoDialog
+          source={p.video}
+          initial={dialog.initial}
+          file={dialog.file}
+          onClose={() => setDialog(null)}
+          onSave={(ref) => {
+            // AI 剛開始使用白板：視窗留著，等 AI 用完再按一次（已經複製好的影片不會再複製）
+            if (propsRef.current.locked) throw new Error("AI 正在使用白板，等 AI 用完再按「完成並存檔」。");
+            put(videoLine(ref), true, "video", `影片：${ref.caption || ref.src}`, dialog.range);
+          }}
+        />
+      )}
       {dialog?.type === "smiles" && (
         <SmilesDialog initial={dialog.initial} onClose={() => setDialog(null)} onSave={(s) => put("```smiles\n" + s + "\n```", true, "smiles", "結構式", dialog.range)} />
       )}

@@ -56,12 +56,12 @@ export function systemPrompt(): string {
 - 寫在白板上的是筆記，不要在白板上和學生對話（對話寫在 reply）。
 
 ═══ 修改白板的規則（行式更新）═══
-- 使用 edit_whiteboard，line 一律以【目前白板（附行號）】的原始行號為準，系統一次整批套用；你不需要、也不應該考慮前面操作造成的行號位移。
+- 使用 edit_whiteboard，line 一律以最新的白板為準：所有訊息的最後面會註明目前的白板——這一輪還沒改過時就是【這一輪開始時的白板（附行號）】，改過之後是最後面的【目前的白板（附行號）】。系統一次整批套用；你不需要、也不應該考慮同一次操作裡前面造成的行號位移。【這一輪開始時的白板】可以拿來和最新的比對，看這一輪改了什麼。
 - insert 的 line = N 表示插在原始第 N 行之前；要在文末追加，line = 總行數 + 1（空白板用 1）。
 - 同一處連續插入多行：可以送一個 content 含換行的 insert，或多個 line 相同的 insert（依順序出現）。
 - 同一行不可同時 delete 與 replace，也不可重複 delete 或 replace。
 - 不要改動學生寫的行，除非學生要求你修正；學生寫錯時用 reply 告訴他，讓他自己改。
-- 每次修改後你會收到更新後的白板（新的行號），後續操作以新的行號為準。
+- 每次修改後，工具結果只列出這次改了哪些行；最後面會附上新的白板（新的行號），後續操作以那裡的行號為準。
 - 不要破壞 \`\`\` 與 $$ 區塊的成對結構。
 
 ═══ 畫圖 ═══
@@ -117,20 +117,33 @@ ${p.question}
 ${p.answer || "（這題沒有提供參考答案。請自己謹慎解題，所有數值都先用 calculate 驗算。）"}`;
 }
 
-export function turnMessageText(opts: { mode: AgentMode; userText: string; numberedBoard: string; timeline: string; redPen?: string; coverage?: string; quiz?: string; attachments?: string }): string {
-  return `【模式】${MODE_LABEL[opts.mode]}
-
-【學生的訊息】
-${opts.userText || "（沒有額外訊息）"}
-
-【目前白板（附行號）】
-${opts.numberedBoard}
-
-【學生最近的白板修改（diff 點時間軸，最新的在最後）】
-${opts.timeline}${opts.redPen ? `
-
-【白板上的紅筆標記（學生看得到；已修改、已略過的不列）】
-${opts.redPen}` : ""}${
-    opts.coverage ? `\n\n【涵蓋度檢查結果（剛剛由涵蓋度檢查員檢查；學生在白板上方看得到）】\n${opts.coverage}` : ""
-  }${opts.quiz ? `\n\n【這一刷最近一次口試（口試官的判定與摘要）】\n${opts.quiz}` : ""}${opts.attachments ? `\n\n${opts.attachments}` : ""}`;
+export function turnMessageText(opts: {
+  mode: AgentMode;
+  userText: string;
+  /** 這一輪開始時的白板（附行號）：供 AI 比對這一輪改了什麼；最新的白板附在所有訊息的最後面 */
+  numberedBoard: string;
+  timeline: string;
+  redPen?: string;
+  coverage?: string;
+  quiz?: string;
+  attachments?: string;
+  /** 每一輪會變的背景資料（總導師：日期、學習者畫像、專案概況） */
+  turnContext?: string;
+  /** 更早的對話沒有附上時的說明 */
+  olderNote?: string;
+}): string {
+  // 順序（SPEC §12.8）：學生的訊息放在最後（模型對最後的指示照做得最好）。
+  // 這裡的白板是這一輪開始時的（供比對）；塗鴉牆與這一輪改過的最新白板每一步重新附在所有訊息的最後
+  const parts = [
+    opts.turnContext,
+    opts.olderNote,
+    opts.attachments,
+    opts.redPen && `【白板上的紅筆標記（學生看得到；已修改、已略過的不列）】\n${opts.redPen}`,
+    opts.coverage && `【涵蓋度檢查結果（剛剛由涵蓋度檢查員檢查；學生在白板上方看得到）】\n${opts.coverage}`,
+    opts.quiz && `【這一刷最近一次口試（口試官的判定與摘要）】\n${opts.quiz}`,
+    `【學生最近的白板修改（diff 點時間軸，最新的在最後）】\n${opts.timeline}`,
+    `【這一輪開始時的白板（附行號）】（供比對；這一輪改過之後，修改請用最後面【目前的白板】的行號）\n${opts.numberedBoard}`,
+    `【模式】${MODE_LABEL[opts.mode]}\n\n【學生的訊息】\n${opts.userText || "（沒有額外訊息）"}`,
+  ];
+  return parts.filter((x): x is string => !!x).join("\n\n");
 }

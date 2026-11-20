@@ -16,7 +16,9 @@ import type { WhiteboardHost } from "../src/agent/tools";
 import { DEFAULT_SETTINGS } from "../src/lib/settings";
 import { loadAllProjects, projectsOverview } from "../src/mentor/data";
 import { guideToc, parseGuide } from "../src/mentor/guide";
-import { MENTOR_PROMPTS, MENTOR_STEPS, mentorContext, mentorSystemPrompt, reportPrompt } from "../src/mentor/prompt";
+import { MENTOR_PROMPTS, MENTOR_STEPS, mentorContext, mentorSystemPrompt, mentorTurnContext, reportPrompt } from "../src/mentor/prompt";
+import { Vfs } from "../src/agent/vfs";
+import { projectsMount } from "../src/session/vfsMounts";
 import { readProfile } from "../src/mentor/store";
 import { fixture } from "../src/mentor/testFixture";
 import { mentorTools } from "../src/mentor/tools";
@@ -43,7 +45,8 @@ const check = (ok: boolean, label: string) => {
 
 async function turn(store: MemoryStore, board: { text: string }, userText: string, history: HistoryTurn[] = []) {
   const profile = await readProfile(store);
-  const ctx = mentorContext({ now, profile, overview: projectsOverview(await loadAllProjects(store), now), guideToc: guideToc(guide) });
+  const ctx = mentorContext({ guideToc: guideToc(guide) });
+  const turnContext = mentorTurnContext({ now, profile, overview: projectsOverview(await loadAllProjects(store), now) });
   const host: WhiteboardHost = {
     getMarkdown: () => board.text,
     applyAgentEdit: (md) => {
@@ -59,6 +62,14 @@ async function turn(store: MemoryStore, board: { text: string }, userText: strin
   const tools: string[] = [];
   const mt = mentorTools({ store, guide, limit: DEFAULT_SETTINGS.readLimit, now });
   host.extraTools = { defs: mt.defs, run: (name, args) => (tools.push(name), mt.run(name, args)) };
+  // 讀各專案的講義與各刷：虛擬檔案系統（SPEC §12.8）
+  const vfs = new Vfs([projectsMount({ store, projects: () => loadAllProjects(store) })], DEFAULT_SETTINGS.readLimit);
+  host.vfs = new Proxy(vfs, {
+    get: (target, prop, recv) => {
+      const v = Reflect.get(target, prop, recv);
+      return typeof v === "function" && ["list", "read", "search", "view"].includes(String(prop)) ? (...a: unknown[]) => (tools.push(String(prop)), v.apply(target, a)) : v;
+    },
+  });
   const t0 = Date.now();
   const res = await runAgentTurn({
     llm,
@@ -70,6 +81,7 @@ async function turn(store: MemoryStore, board: { text: string }, userText: strin
     mode: "chat",
     userText,
     timeline: "（沒有修改）",
+    turnContext,
     imageGen: false,
     host,
   });
@@ -85,7 +97,7 @@ async function main() {
   {
     const { store } = await fixture();
     const { res, tools } = await turn(store, { text: "" }, MENTOR_PROMPTS.analyze);
-    check(tools.some((t) => ["get_scores", "get_progress", "read_attempt"].includes(t)), "用工具查了評分或進度");
+    check(tools.some((t) => ["get_scores", "get_progress", "read"].includes(t)), "用工具查了評分或進度");
     check(/5\s*分?\s*(→|->|升到|提升到|進步到|到|變成)\s*8|\+3|進步 ?3/.test(res.reply), "引用程式算好的進步（5 → 8）");
     check(/\(#go\/p\/(notes|problem|lecture):/.test(res.reply), "回覆附上跳到節點的連結");
   }

@@ -135,7 +135,7 @@ export function loadAttempt(store: FileStore, projectId: string, s: SessionRef, 
 export { waitForSaves };
 
 /** 內容雜湊（FNV-1a，8 個十六進位字）：同樣的壞檔備份成同一個檔名 */
-function contentHash(bytes: Uint8Array): string {
+export function contentHash(bytes: Uint8Array): string {
   let h = 0x811c9dc5;
   for (const b of bytes) h = Math.imul(h ^ b, 0x01000193) >>> 0;
   return h.toString(16).padStart(8, "0");

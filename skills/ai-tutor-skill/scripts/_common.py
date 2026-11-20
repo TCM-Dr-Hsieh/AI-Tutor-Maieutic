@@ -391,6 +391,7 @@ def find_images(text: str) -> list[tuple[str, str]]:
 # 線上影片的起點與結束：哪些網址能在打開時直接跳到 start、停在 end（和 App 的 src/pack/onlineVideo.ts 同一套規則）
 #   起點：youtube（?t=90s）、vimeo（#t=1m30s）、bilibili（?t=90）、直接的影音檔網址（媒體片段 #t=90；網址原本有 # 就不能加）
 #   結束：只有 vimeo（&end=3m10s）與直接的影音檔網址（#t=90,120）
+#   路徑結尾是影音檔副檔名的直連，不管在哪個網站（例如 player.vimeo.com 上的 .mp4）都算直接的影音檔
 #   YouTube 內嵌網址（/embed/<ID>、/embed?listType=…，含 youtube-nocookie.com）不能直接打開（內嵌播放器要求 Referer，
 #   會出現錯誤 153）：App 改用一般網址打開，影片 → 觀看網址（規則和觀看網址相同；網址自己的 end 帶不進去），
 #   播放清單（videoseries、listType=playlist 或沒寫 listType）→ 播放清單頁（不能帶起點）；其他轉不了的照樣打開但要警告
@@ -563,6 +564,9 @@ def online_start_style(url: str) -> str | None:
     def under(domain: str) -> bool:
         return host == domain or host.endswith("." + domain)
 
+    # 直接的影音檔：不管在哪個網站（例如 player.vimeo.com 上的 .mp4）都用媒體片段；網址原本有 # 就不能加
+    if _MEDIA_EXT_RE.search(u.path):
+        return None if u.fragment else "media"
     if _is_youtube_host(host):
         kind = _embed_kind(url)
         if kind is not None:
@@ -576,8 +580,6 @@ def online_start_style(url: str) -> str | None:
         return "vimeo"
     if under("bilibili.com"):
         return "bilibili"
-    if _MEDIA_EXT_RE.search(u.path) and not u.fragment:
-        return "media"
     return None
 
 

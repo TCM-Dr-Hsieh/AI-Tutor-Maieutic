@@ -9,6 +9,7 @@
  *   6. 白板：寫作格式、行式更新規則、畫圖、工具使用
  */
 import { CHEM_PROMPT } from "../chem/guide";
+import { LONG_LECTURE_CHARS, lectureDocText, lectureOutline } from "../session/lectureDoc";
 import type { SessionKind } from "../session/types";
 
 export interface PromptPack {
@@ -23,6 +24,8 @@ export interface PromptLecture {
   objectives: string[];
   /** 講義全文（教學筆記用）；經典題目只需要學習目標，可省略 */
   body?: string;
+  /** 節點代碼（ch01/s01）：講義很長時，目錄指到 /course/<節點>/lecture.md */
+  node?: string;
 }
 
 export interface PromptProblem {
@@ -44,6 +47,8 @@ export interface SessionPromptInput {
   userGuidance?: string;
   /** 提供化學工具時加上化學模組 */
   chem?: boolean;
+  /** 這個學習包的各講（虛擬檔案系統的 /course/<節點>/，SPEC §12.8）；videos：幾支影片，problems：經典題目代碼 */
+  lectures?: Array<{ node: string; title: string; videos?: number; problems?: string[] }>;
 }
 
 const SUBJECT_MODULES: Record<string, string> = {
@@ -138,12 +143,12 @@ const BOARD_MODULE = `
 - 流程圖、心智圖、時間軸可以用 \`\`\`mermaid 區塊；有機分子的結構式可以用 \`\`\`smiles 區塊（例如 CCO 是乙醇）。
 
 ═══ 修改白板的規則（行式更新）═══
-- 使用 edit_whiteboard，line 一律以【目前白板（附行號）】的原始行號為準，系統一次整批套用；你不需要、也不應該考慮前面操作造成的行號位移。
+- 使用 edit_whiteboard，line 一律以最新的白板為準：所有訊息的最後面會註明目前的白板——這一輪還沒改過時就是【這一輪開始時的白板（附行號）】，改過之後是最後面的【目前的白板（附行號）】。系統一次整批套用；你不需要、也不應該考慮同一次操作裡前面造成的行號位移。【這一輪開始時的白板】可以拿來和最新的比對，看這一輪改了什麼。
 - insert 的 line = N 表示插在原始第 N 行之前；要在文末追加，line = 總行數 + 1（空白板用 1）。
 - 同一處連續插入多行：可以送一個 content 含換行的 insert，或多個 line 相同的 insert（依順序出現）。
 - 同一行不可同時 delete 與 replace，也不可重複 delete 或 replace。
 - 不要改動學生寫的行，除非學生要求你修正；學生寫錯時用 reply 告訴他，讓他自己改。
-- 每次修改後你會收到更新後的白板（新的行號），後續操作以新的行號為準。
+- 每次修改後，工具結果只列出這次改了哪些行；最後面會附上新的白板（新的行號），後續操作以那裡的行號為準。
 - 不要破壞 \`\`\` 與 $$ 區塊的成對結構。
 
 ═══ 畫圖 ═══
@@ -153,11 +158,31 @@ const BOARD_MODULE = `
 - 要修改 AI 產生的圖（例如學生說「背景改白色」「畫大一點」）用 edit_image：以原圖為參考重畫，標籤會保留，看過結果必要時再用 annotate_image 調整標籤位置。
 - 圖要放在說明它的那一段文字旁邊（用 insert_before_line，畫圖時直接插入）。圖說要短（15 字以內）。重畫最多 1～2 次，每一輪畫圖類工具最多 4 次。
 
+═══ 影片 ═══
+- 學生問到影片裡的內容、需要看某個示範或某段講解時，可以用 insert_video 把那一段放上白板：先用 search 在 /course 找字幕或旁白（每行開頭是時間），start 用找到的時間，end 抓到那段話講完（通常 30～90 秒）。
+- 學生問影片裡的畫面、動作、示範，或附上影片請你看時，用 view_video 看那一段：會附上截圖與字幕（沒有字幕時是語音辨識的文字）。一次看一小段（例如 30～60 秒），需要時再看下一段。線上影片看不到畫面。
+- 學生附上的影片用 /this/attachments/<檔名>，白板上的影片用白板裡寫的路徑（例如 media/xxx.mp4）；線上影片可以直接給網址。
+- 旁白投影片不是影片檔，不能插入；請學生到影片頁看第幾頁。
+- 影片放在說明它的那一段文字旁邊，caption 寫這一段在講什麼。學生只是問問題時，不用每次都插入影片，在 reply 說明哪一講第幾支、幾分幾秒就好。
+
 ═══ 學生附上的圖片與文件 ═══
-- 學生附上的圖片會跟著訊息給你；附上的文件，短的整份給你，長的只給目錄，用 read_attachment 讀需要的頁或段。
-- PDF 某一頁讀起來怪怪的（掃描頁、表格或公式亂掉），或學生說某一頁讀錯時，用 view_attachment 把那一頁轉成圖片直接看。
+- 學生附上的圖片會跟著訊息給你；附上的文件，短的整份給你，長的只給目錄（附 start_line），用 read 讀 /this/attachments/<檔名> 需要的部分。
+- PDF 某一頁讀起來怪怪的（掃描頁、表格或公式亂掉），或學生說某一頁讀錯時，用 view（path 加上 page）把那一頁轉成圖片直接看。
 - 學生的手寫草稿：依內容選做法完善它，再寫上白板：精確的圖（幾何、坐標、示意圖）用 draw_figure；流程圖、心智圖、時間軸用 Mermaid；化學結構用化學工具；文字、公式整理成 Markdown。保留學生的想法與標示，看不清楚的地方先問。草稿本身不要自動放上白板，學生要求時才用 insert_chat_image。
 - 這個模式不能修改白板時，只在 reply 裡說明你看到了什麼、可以怎麼改。
+
+═══ 查資料（唯讀的虛擬檔案系統）═══
+- /course/<節點>/lecture.md：學習目標與講義。/course/<節點>/problems/<題目>/question.md：經典題目的題目（沒有答案）。/course/<節點>/videos/<n>.txt：第 n 支影片的字幕或旁白（每行開頭是時間或頁碼）。講義、題目引用的圖也在 /course 底下，路徑和講義裡寫的一樣。
+- /this/chat.md：這個對話的全部訊息。/this/attachments/<檔名>：學生附上的檔案。
+- 工具：list 看目錄（pattern 用檔名篩選，例如 "**/problems/*/question.md"）；read 讀檔（太長時照結尾的說明用 start_line 接著讀）；search 找關鍵字（path 限定範圍；太多時用 page 看下一批或加關鍵字）；view 看圖（PDF 附件的頁用 page）。
+- 這一講以外的內容、附件裡的某段話、影片裡講到的地方、這個對話較早說過的話：先 search，再 read 那一段。不要憑印象回答；找不到時換個說法或同義詞再試。
+- 有 semantic_search 時（使用者在設定中開啟），可以用意思找：字面不同也找得到（例如問「為什麼血球會變少」找到寫「造血功能低下」的段落）。找特定的詞、名稱、數字用 search 比較準。
+- 參考答案不在這些檔案裡。
+
+═══ 塗鴉牆（只有你看得到）═══
+- 你的塗鴉牆附在所有訊息的最後，永遠是最新的內容（這一輪改過也會更新）；那是你自己的計畫，不是學生的新訊息。用 update_scratchpad 記下之後要用的東西：教學計畫（接下來要問什麼、哪些學習目標還沒確認）、學生的誤解、還待驗證的點。較早的對話可能會被省略，重要的事記在塗鴉牆上就不會忘。
+- 只記重點，不要抄講義或對話；整理（rewrite）時刪掉已經處理完的項目。不需要每一輪都寫。
+- 學生看不到塗鴉牆，不要在回覆裡提到它。
 
 ═══ 工具使用 ═══
 - 工具參數是 JSON：字串裡的 LaTeX 反斜線一定要寫成兩個（例如 "$\\\\frac{1}{2}$"），換行用 \\n。
@@ -173,9 +198,38 @@ function objectivesText(objectives: string[]): string {
   return objectives.length ? objectives.map((o, i) => `${i + 1}. ${o}`).join("\n") : "（沒有列出學習目標）";
 }
 
+/** 這個學習包的各講（最多 200 個） */
+const MAX_LISTED_LECTURES = 200;
+function lectureList(input: SessionPromptInput): string {
+  const all = input.lectures ?? [];
+  if (!all.length) return "";
+  const rows = all.slice(0, MAX_LISTED_LECTURES).map((l) => {
+    const extra = [l.videos ? `影片 ${l.videos} 支` : "", l.problems?.length ? `經典題目 ${l.problems.join("、")}` : ""].filter(Boolean);
+    return `- /course/${l.node}/：${l.title}${extra.length ? `（${extra.join("；")}）` : ""}`;
+  });
+  if (all.length > MAX_LISTED_LECTURES) rows.push(`…（還有 ${all.length - MAX_LISTED_LECTURES} 講，用 search 找）`);
+  return `\n\n【這個學習包的各講（資料夾 /course/<節點>/）】\n${rows.join("\n")}`;
+}
+
 /** 第一則上下文訊息（講義或題目），以及 agent 的確認回覆。 */
 export function buildContext(input: SessionPromptInput): { text: string; ack: string } {
   if (input.kind === "notes") {
+    const body = input.lecture.body?.trim() ?? "";
+    const node = input.lecture.node;
+    // 講義很長：只附目錄，需要時用 read 讀那一段（SPEC §12.8）；講義是教學的依據，不做摘要
+    if (node && body.length > LONG_LECTURE_CHARS) {
+      const doc = lectureDocText({ title: input.lecture.title, nodePath: node }, input.lecture.objectives, body);
+      return {
+        text: `【這一講】${input.lecture.title}
+
+【學習目標】
+${objectivesText(input.lecture.objectives)}
+
+【講義目錄】講義很長（${body.length} 字），這裡只附目錄；學生看得到完整的講義。講義是教學的依據：教每一段、回答講義內容之前，先用 read（path="/course/${node}/lecture.md"，start_line 照下面的目錄）讀那一段原文。
+${lectureOutline(doc)}${lectureList(input)}`,
+        ack: "我已經讀完學習目標與講義目錄。教每一段之前，我會先用 read 讀那一段講義原文，再依照費曼學習法，一次只處理一個概念。",
+      };
+    }
     return {
       text: `【這一講】${input.lecture.title}
 
@@ -183,7 +237,7 @@ export function buildContext(input: SessionPromptInput): { text: string; ack: st
 ${objectivesText(input.lecture.objectives)}
 
 【講義全文（教學的依據；學生也看得到）】
-${input.lecture.body?.trim() || "（沒有講義內容）"}`,
+${body || "（沒有講義內容）"}${lectureList(input)}`,
       ack: "我已經讀完講義與學習目標，會依照費曼學習法，一次只處理一個概念，陪學生學會這一講。",
     };
   }
@@ -199,7 +253,7 @@ ${objectivesText(input.lecture.objectives)}
 ${p.question.trim()}
 
 【參考答案與詳解（學生看不到，不可直接洩漏）】
-${p.answer.trim() || "（這題沒有提供參考答案。請自己謹慎解題，所有數值都先用 calculate 驗算。）"}`,
+${p.answer.trim() || "（這題沒有提供參考答案。請自己謹慎解題，所有數值都先用 calculate 驗算。）"}${lectureList(input)}`,
     ack: "我已經讀完題目與參考答案，會依照教學原則，一步一步引導學生，不會直接說出答案。",
   };
 }

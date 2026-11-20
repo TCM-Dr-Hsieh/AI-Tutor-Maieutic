@@ -71,6 +71,21 @@ export function codeFenceMask(lines: string[]): { mask: boolean[]; unclosed: boo
   return { mask, unclosed };
 }
 
+/**
+ * 每個程式碼區塊涵蓋的行（0 起算，結束不含）：匯出時這些行原樣保留（Q62）。
+ * lang 是 ``` 後面的第一個字（和白板顯示時判斷 mermaid、smiles、reaction 的方式相同；縮排程式碼是 ""），
+ * content 是去掉引文、縮排之後的內容；runsToEnd：沒有結束符號、一路延伸到檔案結尾。
+ */
+export function codeBlocks(lines: string[]): Array<{ start: number; end: number; lang: string; content: string; runsToEnd: boolean }> {
+  return codeRegions(lines).map((r) => ({
+    start: r.start,
+    end: r.end,
+    lang: r.token.type === "fence" ? r.token.info.trim().split(/\s+/)[0].toLowerCase() : "",
+    content: r.token.content.replace(/\n$/, ""),
+    runsToEnd: runsToEnd(r, lines),
+  }));
+}
+
 /** ``` 程式碼區塊：語言、內容第一行的行號（1 起算）、內容。沒有結束符號、一路延伸到檔案結尾的不列。 */
 export function fencedBlocks(lines: string[]): Array<{ lang: string; firstLine: number; content: string[] }> {
   const out: Array<{ lang: string; firstLine: number; content: string[] }> = [];

@@ -4,7 +4,7 @@ import { executeTool, toolsForMode, type WhiteboardHost } from "../agent/tools";
 import { MemoryStore } from "../storage/memory";
 import { attemptText, capText, habits, loadProjectData, parseGoLink, progressText, projectsOverview, scoresText } from "./data";
 import { guideSection, parseGuide } from "./guide";
-import { mentorContext } from "./prompt";
+import { mentorContext, mentorTurnContext } from "./prompt";
 import { createConversation, deleteConversation, listConversations, nextConversationName, PROFILE_LIMIT, readProfile, writeProfile } from "./store";
 import { fixture } from "./testFixture";
 import { MENTOR_TOOL_DEFS, mentorTools, type ProfileUpdate } from "./tools";
@@ -75,9 +75,11 @@ describe("學習總導師讀取的資料（程式算好的統計）", () => {
     expect(notes).toContain("2: 溫度可以是負的");
     expect(notes).toContain("3: 〔AI〕負負得正");
     expect(notes).toContain("【評分】11/16：8/10");
-    expect(notes).toContain("還有 2 則 AI 對話");
+    expect(notes).toContain("AI 對話共 2 則，在 /chat.md");
     const full = await attemptText(store, d, "notes:ch01/s01", "第 1 刷", true);
-    expect(full).toContain("學生〔🎓 教我〕：教我負負得正");
+    // 附上對話時和 chat.md 同一個格式：每則開頭「#n 學生〔模式〕（時間）」，下一行是完整的內容
+    expect(full).toMatch(/#1 學生〔🎓 教我〕（[^）]+）\n教我負負得正/);
+    expect(full).toMatch(/#2 家教（[^）]+）\n好的/);
     const prob = await attemptText(store, d, "problem:ch01/s01/p01", undefined, false);
     expect(prob).toContain("氣溫從 -3 度上升 5 度");
     expect(prob).not.toContain("SECRET");
@@ -126,7 +128,8 @@ describe("學習總導師的工具", () => {
     expect(prog.ok).toBe(true);
     expect(prog.content.length).toBeLessThanOrEqual(2000 + 100);
     expect((await tools.run("read_guide", { section: "紅筆" })).content).toContain("說明紅筆");
-    expect((await tools.run("read_lecture", { project_id: "p", node: "lecture:ch01/s01" })).content).toContain("說明負負得正");
+    // 讀講義與各刷改用虛擬檔案系統（SPEC §12.8）；總導師自己的工具只剩統計、使用教學、畫像
+    expect(MENTOR_TOOL_DEFS.map((t) => t.function.name)).toEqual(["list_projects", "get_progress", "get_scores", "read_guide", "update_profile"]);
   });
 
   it("agent 迴圈：總導師只有白板的基本工具加上資料工具", async () => {
@@ -159,11 +162,14 @@ describe("使用教學", () => {
     expect(guideSection(guide, "1")).toContain("## 這個 App 是什麼");
     expect(guideSection(guide, "不存在的章")).toContain("目錄");
   });
-  it("第一則上下文：日期、畫像字數、目錄", () => {
-    const ctx = mentorContext({ now: new Date(2026, 10, 18), profile: "- 暱稱：小明", overview: "（概況）", guideToc: "1. 這個 App 是什麼" });
-    expect(ctx.text).toContain("2026-11-18（星期三）");
-    expect(ctx.text).toContain(`（7／${PROFILE_LIMIT} 字）`);
+  it("第一則上下文只放固定的目錄；日期、畫像字數放在每一輪的訊息", () => {
+    const ctx = mentorContext({ guideToc: "1. 這個 App 是什麼" });
     expect(ctx.text).toContain("1. 這個 App 是什麼");
+    expect(ctx.text).not.toContain("今天");
+    const turn = mentorTurnContext({ now: new Date(2026, 10, 18), profile: "- 暱稱：小明", overview: "（概況）" });
+    expect(turn).toContain("2026-11-18（星期三）");
+    expect(turn).toContain(`（7／${PROFILE_LIMIT} 字）`);
+    expect(turn).toContain("（概況）");
   });
 });
 
@@ -181,7 +187,7 @@ describe("匯出總導師的對話", () => {
     a.chat.push({ id: "m", role: "user", text: "請產生報告", time: "2026-11-18T10:00:00Z" });
     await saveConversation(store, a, new Set());
     const items = await collectConversation(store, c);
-    const files = new Map<string, string | Uint8Array>();
+    const files = new Map<string, string | Uint8Array | Blob>();
     await exportMarkdown({
       pack: { title: "學習總導師" },
       items,

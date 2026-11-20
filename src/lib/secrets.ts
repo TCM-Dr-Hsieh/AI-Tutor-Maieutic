@@ -6,6 +6,8 @@
 import { loadSettings, saveSettings, SETTINGS_KEY, type Settings } from "./settings";
 
 const NAME = "api-key";
+/** 語意搜尋的向量服務金鑰（選填） */
+const EMBEDDING_NAME = "embedding-key";
 
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -17,10 +19,15 @@ async function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T>
 }
 
 /** 存金鑰（空字串＝刪除）。 */
-export async function storeApiKey(key: string): Promise<void> {
+export async function storeApiKey(key: string, name = NAME): Promise<void> {
   if (!isTauri()) return; // 瀏覽器：由 saveSettings 一起存
-  if (key) await invoke("secret_set", { name: NAME, value: key });
-  else await invoke("secret_delete", { name: NAME });
+  if (key) await invoke("secret_set", { name, value: key });
+  else await invoke("secret_delete", { name });
+}
+
+/** 存向量服務的金鑰（空字串＝刪除）。 */
+export function storeEmbeddingKey(key: string): Promise<void> {
+  return storeApiKey(key, EMBEDDING_NAME);
 }
 
 /**
@@ -30,12 +37,14 @@ export async function storeApiKey(key: string): Promise<void> {
 export async function loadSettingsWithKey(): Promise<Settings> {
   const s = loadSettings();
   if (!isTauri()) return s;
-  if (s.apiKey) {
-    await storeApiKey(s.apiKey);
+  if (s.apiKey || s.semanticKey) {
+    if (s.apiKey) await storeApiKey(s.apiKey);
+    if (s.semanticKey) await storeEmbeddingKey(s.semanticKey);
     saveSettings(s); // 桌面版的 saveSettings 不會寫入金鑰
   }
   const key = (await invoke<string | null>("secret_get", { name: NAME })) ?? "";
-  return { ...s, apiKey: key };
+  const embeddingKey = (await invoke<string | null>("secret_get", { name: EMBEDDING_NAME }).catch(() => null)) ?? "";
+  return { ...s, apiKey: key, semanticKey: embeddingKey };
 }
 
 /** 設定裡有沒有殘留的金鑰（測試用）。 */

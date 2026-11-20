@@ -1,6 +1,7 @@
 import { useState } from "react";
+import SemanticSettings from "./SemanticSettings";
 import Modal from "./Modal";
-import { aiAccessChanged, DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, isFreeSetup, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
+import { aiAccessChanged, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, isFreeSetup, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
 import ConfirmDialog from "../app/ConfirmDialog";
 import { t } from "../i18n";
 import { isTauri } from "../lib/secrets";
@@ -88,7 +89,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
   const setBaseUrl = (url: string) => setS((x) => ({ ...x, baseUrl: url, aiConsent: url === props.settings.baseUrl ? hasAiConsent(props.settings) : false }));
   // 免費模式：家教 agent 用的是免費模型（對話視窗顯示「🆓 免費模式」）
   const save = () => {
-    const next = { ...s, freeMode: isFreeSetup(s), readLimit: readLimit(s), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined };
+    const next = { ...s, freeMode: isFreeSetup(s), readLimit: readLimit(s), contextLimit: contextLimit(s), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined };
     // AI 工作中改了金鑰、網址或同意：先問，確認後停止 AI 再儲存
     if (props.aiBusy && aiAccessChanged(props.settings, next)) setConfirmStop(next);
     else props.onSave(next);
@@ -255,6 +256,18 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
               onBlur={() => up("readLimit", readLimit(s))}
             />
           </label>
+          <label title="同一輪裡 AI 讀進來的資料越積越多時，超過這個門檻的 70% 就把最舊的工具結果換成一行說明。實際門檻取這個值與模型上下文長度 × 80% 的較小者。設大一點 AI 記得更多，但每一步都會整包重送，費用跟著變大。">
+            上下文壓縮門檻（token）
+            <input
+              type="number"
+              min={CONTEXT_LIMIT_RANGE.min}
+              max={CONTEXT_LIMIT_RANGE.max}
+              step={16000}
+              value={s.contextLimit}
+              onChange={(e) => up("contextLimit", Number(e.target.value) || DEFAULT_SETTINGS.contextLimit)}
+              onBlur={() => up("contextLimit", contextLimit(s))}
+            />
+          </label>
         </div>
         <label className="inline-check">
           <input type="checkbox" checked={s.aiConsent} onChange={(e) => up("aiConsent", e.target.checked)} /> 我同意把題目、白板內容與對話送到上面的 AI 服務處理
@@ -278,6 +291,25 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
           )}
           {s.speechMode === "asr" && isFreeModel(s.agentModel) && <p className="muted small">免費模式沒有免費的語音辨識模型，會改用瀏覽器內建。</p>}
         </fieldset>
+        <fieldset className="speech-group">
+          <legend>🎬 AI 看影片（學習包的影片、對話附件的影片、白板上的影片）</legend>
+          <label className="inline-check">
+            <input type="radio" checked={s.videoInput !== "native"} onChange={() => up("videoInput", "frames")} /> 截圖＋字幕：在這台電腦上截圖（一段最多 12 張）並附上字幕，能讀圖的模型都能用（預設）
+          </label>
+          <label className="inline-check">
+            <input type="radio" checked={s.videoInput === "native"} onChange={() => up("videoInput", "native")} /> 直接看影片：模型支援影片輸入時，把整支影片送給模型（20 MB 以內；比較貴，其他情況仍用截圖）
+          </label>
+          <label className="inline-check">
+            <input type="checkbox" checked={s.videoAsr !== false} onChange={(e) => up("videoAsr", e.target.checked)} /> 沒有字幕時，用語音辨識模型把那一段的聲音轉成文字（聲音會送到上面的 AI 服務；費用很低）
+          </label>
+          {s.videoAsr !== false && s.speechMode !== "asr" && (
+            <label>
+              語音辨識模型
+              <input value={s.asrModel} placeholder={DEFAULT_SETTINGS.asrModel} onChange={(e) => up("asrModel", e.target.value.trim())} />
+            </label>
+          )}
+        </fieldset>
+        <SemanticSettings s={s} up={up} />
         <label className="inline-check">
           <input type="checkbox" checked={s.strictMode} onChange={(e) => up("strictMode", e.target.checked)} /> 🛡 嚴格模式：家教寫上白板的內容（文字與圖）先由內容審查員對照講義或詳解檢查，沒通過就重寫或不寫入（每次寫白板多 5～15 秒，費用約多一倍）
         </label>

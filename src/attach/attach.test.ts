@@ -7,7 +7,7 @@ import { chatMarkdown } from "../export/markdown";
 import { encodeWav } from "../lib/speech";
 import { clampWidth } from "../app/PaneDivider";
 import { MemoryStore } from "../storage/memory";
-import { attachmentAccess, outline, parseRange, turnAttachments, withAttachmentNames } from "./agent";
+import { attachmentAccess, attachmentFiles, outline, parseRange, turnAttachments, withAttachmentNames } from "./agent";
 import { decodeText, extractDocx, extractPdf, extractSheet, fixCjkLookalikes, htmlToMarkdown, markdownTable, splitSections } from "./extract";
 import { checkFile, readDocText, saveAttachment } from "./store";
 import { attachmentLabel, classifyFile, type Attachment } from "./types";
@@ -130,15 +130,15 @@ describe("附件的存取", () => {
     expect(await store.exists(`s/${a.path}`)).toBe(true);
     expect((await readDocText(store, "s", a))?.parts[1].title).toBe("第 2 節");
     expect(attachmentLabel(a)).toContain("4 段");
-    const acc = attachmentAccess(store, "s", [a], { limit: 3000 });
-    const r = await acc.read("筆記.md", "2");
-    expect(r.ok).toBe(true);
-    expect(r.text).toContain("### 第 2 節");
-    expect(r.text).not.toContain("第 3 節");
-    // 長文件：送出的那一輪只附目錄
+    // 虛擬檔案系統的檔案：全文每一段以「### 標題」開頭；目錄的 start_line 指到那一段
+    const [file] = attachmentFiles(store, "s", [a], "/this/attachments");
+    expect(file.path).toBe("/this/attachments/筆記.md");
+    const text = await file.text!();
     const turn = await turnAttachments(store, "s", [a], [a], 8000);
     expect(turn.text).toContain("太長只附目錄");
-    expect(turn.text).toContain("2. 第 2 節（");
+    const start = Number(/2\. 第 2 節（\d+ 字，start_line=(\d+)）/.exec(turn.text)![1]);
+    expect(text.split("\n")[start - 1]).toBe("### 第 2 節");
+    expect(turn.text).toContain('用 read path="/this/attachments/筆記.md" 加上 start_line 讀');
     expect(parseRange("1-3, 5", 6)).toEqual([1, 2, 3, 5]);
     expect(parseRange("", 2)).toEqual([1, 2]);
     expect(parseRange("9", 2)).toEqual([]);
@@ -159,10 +159,10 @@ describe("附件的存取", () => {
     const first = await turnAttachments(store, "s", [doc], [doc], 8000);
     expect(first.text).toContain("第 1～3 章");
     expect(withAttachmentNames({ text: "幫我看", attachments: [img] })).toBe("幫我看\n（附上：草稿.png）");
-    const acc = attachmentAccess(store, "s", [doc, img], { limit: 8000 });
+    const acc = attachmentAccess(store, "s", [doc, img]);
     expect((await acc.view("草稿.png")).image?.dataUrl).toContain("base64");
     expect((await acc.view("考試範圍.txt", 1)).ok).toBe(false);
-    expect((await acc.read("不存在.pdf")).text).toContain("沒有叫");
+    expect((await acc.view("不存在.pdf")).text).toContain("沒有叫");
   });
 
   it("PDF 的目錄標示沒有文字的頁", async () => {
@@ -170,7 +170,7 @@ describe("附件的存取", () => {
     const a = await saveAttachment(store, "s", { name: "講義.pdf", type: "application/pdf", bytes: makePdf() });
     expect(a).toMatchObject({ kind: "pdf", parts: 2, blankPages: [2] });
     const doc = await readDocText(store, "s", a);
-    expect(outline(a, doc!)).toContain("2. 第 2 頁：（沒有文字");
+    expect(outline(a, doc!)).toMatch(/2\. 第 2 頁（start_line=\d+）：沒有文字，可能是掃描頁/);
   });
 
   it("讀不出內容時不留下檔案", async () => {
@@ -182,13 +182,12 @@ describe("附件的存取", () => {
 
 describe("agent 的附件工具", () => {
   it("唯讀模式只能讀、看，不能放上白板", async () => {
-    const write = toolsForMode("chat", { attachments: true }).map((t) => t.function.name);
-    expect(write).toEqual(expect.arrayContaining(["read_attachment", "view_attachment", "insert_chat_image"]));
+    const write = toolsForMode("chat", { attachments: true, vfs: true }).map((t) => t.function.name);
+    expect(write).toEqual(expect.arrayContaining(["read", "view", "insert_chat_image"]));
     expect(write[write.length - 1]).toBe("reply");
-    const hint = toolsForMode("hint", { attachments: true }).map((t) => t.function.name);
-    expect(hint).toContain("view_attachment");
+    const hint = toolsForMode("hint", { attachments: true, vfs: true }).map((t) => t.function.name);
+    expect(hint).toContain("view");
     expect(hint).not.toContain("insert_chat_image");
-    expect(toolsForMode("chat", {}).map((t) => t.function.name)).not.toContain("read_attachment");
     const r = await executeTool("insert_chat_image", { name: "a.png", insert_before_line: 1 }, {} as WhiteboardHost, { mode: "hint", boardEdits: 0, attachments: true });
     expect(r.ok).toBe(false);
     expect(r.content).toContain("不能修改白板");
@@ -204,7 +203,7 @@ describe("agent 的附件工具", () => {
       applyAgentEdit: (m: string) => void (md = m),
       saveFigure: (p: string, svg: string) => void (figs[p] = svg),
       getFigure: (p: string) => figs[p],
-      attachments: attachmentAccess(store, "s", [img], { limit: 8000 }),
+      attachments: attachmentAccess(store, "s", [img]),
     } as unknown as WhiteboardHost;
     const r = await executeTool("insert_chat_image", { name: "草稿.png", insert_before_line: 2 }, host, { mode: "chat", boardEdits: 0, attachments: true });
     expect(r.ok).toBe(true);

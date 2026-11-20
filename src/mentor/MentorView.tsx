@@ -11,13 +11,17 @@ import Whiteboard from "../components/Whiteboard";
 import Modal from "../components/Modal";
 import type { BoardChange, BoardController } from "../editor/board";
 import { formatTimelineForAI } from "../lib/history";
-import { runAgentTurn, type HistoryTurn } from "../agent/loop";
+import { runAgentTurn, type HistoryTurn, type MemoryOptions } from "../agent/loop";
+import { makeSummarizer } from "../agent/summarize";
+import { readSummary, writeSummary, type ConversationSummary } from "../session/summary";
 import { ensureActive, type LlmConfig } from "../agent/openrouter";
 import type { WhiteboardHost } from "../agent/tools";
-import { svgToPngDataUrl } from "../figure/browser";
+import { prepareRaster, svgToPngDataUrl } from "../figure/browser";
 import { stripFigureMeta } from "../figure/svgFile";
 import { t } from "../i18n";
-import { readLimit, roleModel } from "../lib/settings";
+import { readLimit, roleModel, semanticConfig } from "../lib/settings";
+import { guardedEmbed } from "../session/indexJobs";
+import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
 import { peekUnsaved, SaveConflictError, uid } from "../session/attempts";
 import type { AgentTraceItem, Attempt, ChatMessage } from "../session/types";
 import type { FileStore } from "../storage/fs";
@@ -29,12 +33,18 @@ import { stoppedMessage, STOPPED_HISTORY_REPLY } from "../session/stopped";
 import { loadAllProjects, projectsOverview } from "./data";
 import { guideToc } from "./guide";
 import { GUIDE } from "./guideText";
-import { MENTOR_PROMPTS, MENTOR_STEPS, mentorContext, mentorSystemPrompt, type MentorAction } from "./prompt";
+import { MENTOR_PROMPTS, MENTOR_STEPS, mentorContext, mentorSystemPrompt, mentorTurnContext, type MentorAction } from "./prompt";
 import { conversationDir, loadConversation, readProfile, saveConversation, type ConversationMeta } from "./store";
-import { attachmentUi, renderPdfPageForAi, savePending, voiceAccess } from "../attach/browser";
-import { attachmentAccess, turnAttachments, withAttachmentNames } from "../attach/agent";
+import { attachmentUi, renderPdfPageForAi, savePending, videoAsr, voiceAccess } from "../attach/browser";
+import { videoViewer } from "../session/videoView";
+import { attachmentAccess, attachmentFileNames, turnAttachments, withAttachmentNames } from "../attach/agent";
+import { readScratchpad, scratchpadAccess } from "../session/scratchpad";
+import { Vfs } from "../agent/vfs";
+import { projectDir, projectsMount, thisMount } from "../session/vfsMounts";
+import { packImageDataUrl } from "../session/lectureImages";
 import { allAttachments, removeAttachments, retryPendingRemovals } from "../attach/store";
 import type { PendingFile } from "../app/ChatAttachments";
+import { boardVideo } from "../session/boardVideo";
 import { mentorTools, type ProfileUpdate } from "./tools";
 
 
@@ -59,12 +69,13 @@ export interface MentorViewProps {
 
 function historyOf(chat: ChatMessage[]): HistoryTurn[] {
   const out: HistoryTurn[] = [];
+  const names = attachmentFileNames(allAttachments(chat));
   for (let i = 0; i < chat.length; i++) {
     const m = chat[i];
     const next = chat[i + 1];
     if (m.role !== "user") continue;
     if (next?.role === "assistant" && !next.error) {
-      out.push({ user: withAttachmentNames(m), mode: "chat", reply: next.stopped ? STOPPED_HISTORY_REPLY : next.text, actions: next.actions ?? [] });
+      out.push({ user: withAttachmentNames(m, names), mode: "chat", reply: next.stopped ? STOPPED_HISTORY_REPLY : next.text, actions: next.actions ?? [], id: next.id });
       i++;
     }
   }
@@ -101,7 +112,23 @@ export default function MentorView(props: MentorViewProps) {
   propsRef.current = props;
   /** 這個對話的資料夾（附件存在 attachments/） */
   const dir = conversationDir(conversation.id);
+
+  // 較早的對話摘要（SPEC §12.8 第 2 階段）：對話中顯示「已摘要」的位置與內容
+  const [summary, setSummary] = useState<ConversationSummary | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setSummary(null);
+    readSummary(store, dir).then(
+      (s) => alive && setSummary(s),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [store, dir]);
   const attachUi = useMemo(() => attachmentUi(store, dir), [store, dir]);
+  /** 白板裡的影片（SPEC §9.2）：總導師沒有「這一講」，只有電腦的影片檔、對話附件的影片、線上影片 */
+  const boardVideoAccess = useMemo(() => boardVideo({ store, dir, chat: () => attRef.current?.chat ?? [] }), [store, dir]);
   useEffect(() => () => attachUi.dispose(), [attachUi]);
   const voice = useMemo(() => voiceAccess(props.ai), [props.ai]);
 
@@ -266,6 +293,22 @@ export default function MentorView(props: MentorViewProps) {
       svgToPng: (svg) => svgToPngDataUrl(stripFigureMeta(svg)),
       generateImage: () => Promise.reject(new Error("學習總導師不產圖")),
       getLineSources: () => guard().currentBlame().map((b) => b.source),
+      // 插入影片（SPEC §9.2）：學習包、別刷附件的影片複製進這個對話的 media/
+      videoFile: async (storePath) => {
+        guard();
+        const rel = await boardVideoAccess.localVideo(storePath);
+        ensureActive(llm);
+        return rel;
+      },
+      // 看影片的某一段（SPEC §9.2）：本機截圖＋語音辨識，設定選了而且模型支援時直接送整支影片
+      viewVideo: async (req) => {
+        guard();
+        const a = propsRef.current.ai;
+        const r = await videoViewer({ store, native: a.settings.videoInput === "native", transcribe: videoAsr(a), signal: llm.signal })(req);
+        ensureActive(llm);
+        return r;
+      },
+      boardVideoPath: (rel) => boardVideoAccess.boardVideoPath(rel),
     };
   };
 
@@ -300,7 +343,9 @@ export default function MentorView(props: MentorViewProps) {
       setLiveTrace([]);
       const now = new Date();
       const [profile, projects] = await Promise.all([readProfile(store), loadAllProjects(store)]);
-      const ctx = mentorContext({ now, profile, overview: projectsOverview(projects, now), guideToc: guideToc(GUIDE) });
+      // 固定的放開頭（快取），會變的日期、畫像、專案概況放在這一輪的訊息（SPEC §12.8）
+      const ctx = mentorContext({ guideToc: guideToc(GUIDE) });
+      const turnContext = mentorTurnContext({ now, profile, overview: projectsOverview(projects, now) });
       const host = makeHost(conn.llm);
       host.extraTools = mentorTools({
         store,
@@ -316,7 +361,60 @@ export default function MentorView(props: MentorViewProps) {
       });
       const all = allAttachments(attRef.current!.chat);
       const att = all.length ? await turnAttachments(store, dir, all, saved, readLimit(conn.settings)) : null;
-      if (all.length) host.attachments = attachmentAccess(store, dir, all, { limit: readLimit(conn.settings), renderPdfPage: renderPdfPageForAi });
+      if (all.length) host.attachments = attachmentAccess(store, dir, all, { renderPdfPage: renderPdfPageForAi });
+      // 唯讀的虛擬檔案系統（SPEC §12.8）：各專案的學習包與各刷（/projects）、這個對話與附件（/this）
+      const packImage = (projectId: string) => async (rel: string) => {
+        const src = await packImageDataUrl(store, projectId, rel);
+        ensureActive(conn.llm);
+        return src.startsWith("data:image/svg+xml") ? src : (await prepareRaster(src)).dataUrl;
+      };
+      const vfs = new Vfs(
+        [
+          projectsMount({ store, projects: async () => projects, loadImage: packImage, svgToPng: (svg) => svgToPngDataUrl(stripFigureMeta(svg)), renderPdfPage: renderPdfPageForAi }),
+          thisMount({ store, dir, chat: () => attRef.current?.chat ?? [], assistant: "總導師", attachments: () => all, renderPdfPage: renderPdfPageForAi }),
+        ],
+        readLimit(conn.settings),
+      );
+      host.vfs = vfs;
+      // 語意搜尋（SPEC §12.8）：至少一個專案的索引建立過才提供；沒建立的專案不搜（結果裡註明）
+      const sem = semanticConfig(conn.settings);
+      if (sem) {
+        if (saved.length) void warmVectors(store, vfs, "/this/attachments", sem, guardedEmbed(sem));
+        const ready = new Set<string>();
+        for (const p of projects) if (await packIndexReady(store, p.id, sem)) ready.add(projectDir(p.id));
+        if (ready.size) host.semanticSearch = (args) => semanticSearch(store, vfs, args, sem, guardedEmbed(sem), conn.llm.signal, ready);
+      }
+      // AI 塗鴉牆（這個對話專用，SPEC §12.8）：讀不到時這一輪不提供，免得整理時蓋掉原本的內容
+      let scratchpad: string | undefined;
+      try {
+        scratchpad = await readScratchpad(store, dir);
+        host.scratchpad = scratchpadAccess(store, dir, () => {
+          ensureActive(conn.llm);
+          if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+        });
+      } catch {
+        scratchpad = undefined;
+      }
+      // 長上下文壓縮（SPEC §12.8 第 2 階段）：讀不到摘要檔時這一輪不摘要（免得從頭重新摘要、蓋掉原本的）
+      let memory: MemoryOptions | undefined;
+      try {
+        const saved = await readSummary(store, dir);
+        const summaryModel = roleModel(conn.settings, "mentor");
+        memory = {
+          summary: saved,
+          summarize: makeSummarizer(conn.llm, summaryModel),
+          save: async (s) => {
+            const next: ConversationSummary = { ...s, updatedAt: new Date().toISOString(), model: summaryModel };
+            await writeSummary(store, dir, next, () => {
+              ensureActive(conn.llm);
+              if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+            });
+            setSummary(next);
+          },
+        };
+      } catch {
+        memory = undefined;
+      }
       const res = await runAgentTurn({
         llm: conn.llm,
         model: roleModel(conn.settings, "mentor"),
@@ -329,6 +427,10 @@ export default function MentorView(props: MentorViewProps) {
         timeline: formatTimelineForAI(board.checkpoints),
         attachments: att?.text || undefined,
         userImages: att?.images,
+        scratchpad,
+        turnContext,
+        contextLimit: conn.settings.contextLimit,
+        memory,
         imageGen: false,
         host,
         onTrace: (item) => {
@@ -420,6 +522,7 @@ export default function MentorView(props: MentorViewProps) {
           addFigure={addFigure}
           figureAi={null}
           subjectHint={t("mentor.name")}
+          video={boardVideoAccess}
           voice={voice}
           onChange={onBoardChange}
           onReady={onBoardReady}
@@ -430,6 +533,7 @@ export default function MentorView(props: MentorViewProps) {
         subtitle={t("mentor.chatSub")}
         intro={<MentorIntro />}
         messages={chat}
+        summary={summary}
         busy={busy}
         liveTrace={liveTrace}
         hasKey={props.ai.hasKey}

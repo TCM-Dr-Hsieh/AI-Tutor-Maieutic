@@ -1055,6 +1055,52 @@ code,
     opacity: 0.92;
   }
 }
+/* 白板裡的影片（SPEC §9.2）：編輯時的預覽、閱讀模式共用 */
+.wb-video {
+  max-width: min(100%, 640px);
+}
+.wb-video video {
+  display: block;
+  width: 100%;
+  max-height: 400px;
+  background: #000;
+  border-radius: 8px;
+}
+.wb-video-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin-top: 4px;
+  font-size: 13px;
+}
+.wb-video-caption {
+  font-weight: 600;
+}
+.wb-video-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.wb-online-video {
+  padding: 12px 14px;
+}
+.wb-online-video .online-title {
+  font-size: 15px;
+}
+.wb-video-slot {
+  display: inline-block;
+  padding: 4px 8px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+}
+.read-view .wb-video,
+.read-view .wb-online-video {
+  display: block;
+  margin: 8px 0;
+}
 /* 插入圖片視窗 */
 .image-dialog {
   display: flex;

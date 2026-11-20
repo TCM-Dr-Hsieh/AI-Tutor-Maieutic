@@ -19,8 +19,10 @@ const focusField = StateField.define<boolean>({
 });
 const focusTracker = EditorView.focusChangeEffect.of((_state, focusing) => focusEffect.of(focusing));
 import { FIGURE_LINE_RE } from "../figure/svgFile";
+import { parseVideoLine, videoLine } from "../figure/video";
+import { buildVideoBlock } from "./videoBlock";
 
-export type BlockKind = "figure" | "mermaid" | "smiles" | "reaction" | "math" | "table" | "inline-math";
+export type BlockKind = "figure" | "video" | "mermaid" | "smiles" | "reaction" | "math" | "table" | "inline-math";
 
 /** 圖片上的額外按鈕（SPEC §11）：✂ 裁切、🪄 AI 微調、🏷 請 AI 重新標註 */
 export type FigureAction = "crop" | "refine" | "relabel";
@@ -38,6 +40,8 @@ export interface PreviewHandlers {
   /** 這張圖可以用哪些額外按鈕（依圖檔來源） */
   figureActions?(path: string): FigureAction[];
   figureAction?(action: FigureAction, from: number, to: number, path: string, caption: string): void;
+  /** 白板裡的影片（SPEC §9.2）：本機影片的播放網址 */
+  media?(path: string): Promise<{ url: string; release(): void } | null>;
 }
 
 export const previewHandlers = Facet.define<PreviewHandlers, PreviewHandlers | null>({
@@ -56,6 +60,7 @@ interface Block {
 
 const EDIT_LABEL: Record<BlockKind, string> = {
   figure: "✎ 編輯圖",
+  video: "✎ 編輯影片",
   mermaid: "✎ 編輯工具圖",
   smiles: "✎ 編輯結構式",
   reaction: "",
@@ -74,6 +79,7 @@ class BlockWidget extends WidgetType {
   toDOM(view: EditorView): HTMLElement {
     const b = this.block;
     const handlers = view.state.facet(previewHandlers);
+    if (b.kind === "video") return videoDOM(view, b, handlers);
     const wrap = document.createElement("div");
     wrap.className = `cm-preview-block cm-preview-${b.kind}`;
     const body = document.createElement("div");
@@ -150,9 +156,51 @@ class BlockWidget extends WidgetType {
   ignoreEvent(): boolean {
     return true;
   }
-  get estimatedHeight(): number {
-    return this.block.kind === "figure" ? 320 : this.block.kind === "math" ? 60 : 160;
+  destroy(dom: HTMLElement): void {
+    (dom as HTMLElement & { _destroy?: () => void })._destroy?.();
   }
+  get estimatedHeight(): number {
+    return this.block.kind === "figure" ? 320 : this.block.kind === "video" ? 300 : this.block.kind === "math" ? 60 : 160;
+  }
+}
+
+/**
+ * 影片區塊（SPEC §9.2）：本機影片的播放器（設為開始／結束直接改這一行）、線上影片的卡片。
+ * 點播放器不會把游標移進原始碼（才能操作播放器）；要改說明或範圍用「✎ 編輯影片」。
+ */
+function videoDOM(view: EditorView, b: Block, handlers: PreviewHandlers | null): HTMLElement {
+  const wrap = document.createElement("div");
+  wrap.className = "cm-preview-block cm-preview-video";
+  const ref = parseVideoLine(b.extra ?? "");
+  if (!ref) return wrap;
+  const block = buildVideoBlock(ref, {
+    media: handlers?.media,
+    setRange: ref.online
+      ? undefined
+      : (start, end) => {
+          // AI 正在使用白板（唯讀）時不改；這一行已經變了（例如別處剛改過）也不改
+          if (view.state.readOnly) return;
+          const line = view.state.doc.lineAt(Math.min(b.from, view.state.doc.length));
+          if (line.text !== b.extra) return;
+          view.dispatch({ changes: { from: line.from, to: line.to, insert: videoLine({ ...ref, start, end }) } });
+        },
+  });
+  wrap.appendChild(block.el);
+  if (handlers) {
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "cm-preview-edit";
+    edit.textContent = EDIT_LABEL.video;
+    edit.addEventListener("mousedown", (e) => e.preventDefault());
+    edit.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      handlers.edit("video", b.from, b.to, b.content, b.extra);
+    });
+    wrap.appendChild(edit);
+  }
+  (wrap as HTMLElement & { _destroy?: () => void })._destroy = block.destroy;
+  return wrap;
 }
 
 class InlineMathWidget extends WidgetType {
@@ -232,6 +280,13 @@ export function scanBlocks(state: EditorState): Block[] {
         i = j + 1;
         continue;
       }
+    }
+    // 影片（獨立一行，SPEC §9.2）：要在圖檔之前判斷（media/x.mp4#t=… 也符合圖檔的寫法）
+    const vid = parseVideoLine(text);
+    if (vid) {
+      blocks.push({ kind: "video", from: line.from, to: line.to, content: vid.caption, extra: text });
+      i++;
+      continue;
     }
     // 圖檔（獨立一行）
     const fig = FIGURE_LINE_RE.exec(text);

@@ -13,7 +13,9 @@ import Whiteboard from "../components/Whiteboard";
 import type { BoardChange, BoardController } from "../editor/board";
 import { formatTimelineForAI, type LineBlame } from "../lib/history";
 import { hydrate } from "../lib/markdown";
-import { runAgentTurn, type HistoryTurn } from "../agent/loop";
+import { runAgentTurn, type HistoryTurn, type MemoryOptions } from "../agent/loop";
+import { makeSummarizer } from "../agent/summarize";
+import { readSummary, writeSummary, type ConversationSummary } from "../session/summary";
 import { chatCompletion, ensureActive, generateImage, type LlmConfig } from "../agent/openrouter";
 import { QUICK_PROMPTS } from "../agent/prompt";
 import { buildContext, buildSystemPrompt, type SessionPromptInput } from "../agent/sessionPrompt";
@@ -22,7 +24,7 @@ import { compressImage, imageNaturalSize, prepareRaster, svgToPngDataUrl } from 
 import type { FigureAi } from "../figure/FigureEditor";
 import { stripFigureMeta } from "../figure/svgFile";
 import { t, tOr } from "../i18n";
-import type { PackJson } from "../pack/types";
+import { iterLectures, type PackJson } from "../pack/types";
 import { appendRecord, getDeviceId, type AssessmentRecord } from "../session/analytics";
 import { runAssessment } from "../session/assess";
 import {
@@ -70,10 +72,18 @@ import { FIGURE_LINE_RE, readFigureMeta, type FigureMeta } from "../figure/svgFi
 import { modelCapabilities } from "../agent/openrouter";
 import { refinePrompt } from "../figure/refine";
 import type { LectureImageSource } from "../components/ImageFlows";
-import { readLimit, roleModel } from "../lib/settings";
+import { readLimit, roleModel, semanticConfig } from "../lib/settings";
+import { guardedEmbed } from "../session/indexJobs";
+import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
 import { attemptDir, loadAttempt, peekUnsaved, saveAttempt, SaveConflictError, uid } from "../session/attempts";
-import { attachmentUi, renderPdfPageForAi, savePending, voiceAccess } from "../attach/browser";
-import { attachmentAccess, turnAttachments, withAttachmentNames } from "../attach/agent";
+import { boardVideo } from "../session/boardVideo";
+import { attachmentUi, renderPdfPageForAi, savePending, videoAsr, voiceAccess } from "../attach/browser";
+import { videoViewer } from "../session/videoView";
+import { attachmentAccess, attachmentFileNames, turnAttachments, withAttachmentNames } from "../attach/agent";
+import { Vfs } from "../agent/vfs";
+import { courseMount, thisMount } from "../session/vfsMounts";
+import { videoCounts } from "../session/videoText";
+import { readScratchpad, scratchpadAccess } from "../session/scratchpad";
 import { stoppedMessage, STOPPED_HISTORY_REPLY } from "../session/stopped";
 import { allAttachments, removeAttachments, retryPendingRemovals } from "../attach/store";
 import type { PendingFile } from "./ChatAttachments";
@@ -115,13 +125,14 @@ const MODE_ICON: Record<string, string> = { teach: "🎓", feynman: "🧑‍🏫
 /** 之前的對話（給 agent 當記憶）：一問一答成對，略過錯誤與評分。 */
 function historyFrom(chat: ChatMessage[]): HistoryTurn[] {
   const out: HistoryTurn[] = [];
+  const names = attachmentFileNames(allAttachments(chat));
   for (let i = 0; i < chat.length; i++) {
     const m = chat[i];
     const next = chat[i + 1];
     // 評分、紅筆批改、口試不是和家教的對話（紅筆與口試的結果每一輪另外附上）
     if (m.role !== "user" || m.mode === "assess" || m.mode === "review" || m.mode === "quiz" || m.quiz) continue;
     if (next?.role === "assistant" && !next.error && !next.assessment && !next.quiz) {
-      out.push({ user: withAttachmentNames(m), mode: (m.mode as AgentMode) ?? "chat", reply: next.stopped ? STOPPED_HISTORY_REPLY : next.text, actions: next.actions ?? [] });
+      out.push({ user: withAttachmentNames(m, names), mode: (m.mode as AgentMode) ?? "chat", reply: next.stopped ? STOPPED_HISTORY_REPLY : next.text, actions: next.actions ?? [], id: next.id });
       i++;
     }
   }
@@ -193,6 +204,20 @@ export default function SessionView(props: SessionViewProps) {
   /** 這一刷的資料夾（附件存在 attachments/） */
   const dir = attemptDir(projectId, session, attempt.id);
   const attachUi = useMemo(() => attachmentUi(store, dir), [store, dir]);
+  // 較早的對話摘要（SPEC §12.8 第 2 階段）：對話中顯示「已摘要」的位置與內容
+  const [summary, setSummary] = useState<ConversationSummary | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setSummary(null);
+    readSummary(store, dir).then(
+      (s) => alive && setSummary(s),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [store, dir]);
+
   useEffect(() => () => attachUi.dispose(), [attachUi]);
   const voice = useMemo(() => voiceAccess(ai), [ai]);
 
@@ -461,6 +486,20 @@ export default function SessionView(props: SessionViewProps) {
     [loadLectureGroups, store, projectId],
   );
 
+  /** 白板裡的影片（SPEC §9.2）：播放、插入（電腦的影片檔、學習包的影片、對話附件的影片） */
+  const boardVideoAccess = useMemo(
+    () => boardVideo({ store, dir, chat: () => attRef.current?.chat ?? [], pack: { projectId, json: pack, node: session.node } }),
+    [store, dir, projectId, pack, session.node],
+  );
+
+  /** 各講有幾支影片（家教的各講清單用；學習包換了就重新讀） */
+  const videoCountCache = useMemo(() => ({ value: null as Promise<Map<string, number>> | null }), [pack, projectId, store]);
+  const promptLectures = async () => {
+    const lectures = iterLectures(pack);
+    const counts = await (videoCountCache.value ??= videoCounts(store, projectId, lectures).catch(() => new Map<string, number>()));
+    return lectures.map((l) => ({ node: l.nodePath, title: l.title, videos: counts.get(l.nodePath), problems: l.problems }));
+  };
+
   // ---- AI ----
   const setBusyState = (on: boolean, label?: string) => {
     busyRef.current = on;
@@ -494,6 +533,22 @@ export default function SessionView(props: SessionViewProps) {
       getLineSources: () => guard().currentBlame().map((b) => b.source),
       // 名稱查詢只送出化合物名稱；設定中關閉時不提供這個工具
       lookupCompound: ai.settings.pubchem !== false ? (name) => lookupCompound(name, { signal: llm.signal }) : undefined,
+      // 插入影片（SPEC §9.2）：學習包的影片複製進 media/，對話附件的影片直接引用
+      videoFile: async (storePath) => {
+        guard();
+        const rel = await boardVideoAccess.localVideo(storePath);
+        ensureActive(llm);
+        return rel;
+      },
+      // 看影片的某一段（SPEC §9.2）：本機截圖＋語音辨識，設定選了而且模型支援時直接送整支影片
+      viewVideo: async (req) => {
+        guard();
+        const a = ai;
+        const r = await videoViewer({ store, native: a.settings.videoInput === "native", transcribe: videoAsr(a), signal: llm.signal })(req);
+        ensureActive(llm);
+        return r;
+      },
+      boardVideoPath: (rel) => boardVideoAccess.boardVideoPath(rel),
       // 從講義插入圖片：路徑相對於這一講（或學習包內的完整路徑）；點陣圖縮到長邊 1600
       lectureImage: async (ref) => {
         const hit = resolveLectureImage(await loadLectureGroups(), session.node, ref);
@@ -511,10 +566,11 @@ export default function SessionView(props: SessionViewProps) {
     kind: session.kind,
     pack: { title: pack.title, language: pack.language, subjectProfile: pack.subjectProfile, audience: pack.audience },
     guidance: m.guidance,
-    lecture: { title: m.lecture.title, objectives: m.lecture.objectives, body: session.kind === "notes" ? m.lecture.body : undefined },
+    lecture: { title: m.lecture.title, objectives: m.lecture.objectives, body: session.kind === "notes" ? m.lecture.body : undefined, node: session.node },
     problem: m.problem && { title: m.problem.title, type: m.problem.type, source: m.problem.source, question: m.problem.question, answer: m.problem.answer, guidance: m.problem.guidance },
     userGuidance,
     chem,
+    lectures: iterLectures(pack).map((l) => ({ node: l.nodePath, title: l.title })),
   });
 
   /** 開始一輪：確認金鑰與同意。回傳連線設定與這一輪的 AbortController；不能開始時回傳 null。 */
@@ -820,7 +876,7 @@ export default function SessionView(props: SessionViewProps) {
     /** 這一輪的步驟（停止時保留已經完成的部分） */
     const turnTrace: AgentTraceItem[] = [];
     try {
-      const input = promptInput(m);
+      const input = { ...promptInput(m), lectures: await promptLectures() };
       const ctx = buildContext(input);
       const images = m.problem ? await imagesAsDataUrls(store, projectId, m.problem.images) : [];
       // 學生在對話中要求批改時，家教 agent 透過工具呼叫同一個紅筆批改員
@@ -900,7 +956,58 @@ export default function SessionView(props: SessionViewProps) {
       const all = allAttachments(attRef.current!.chat);
       const limit = readLimit(conn.settings);
       const att = all.length ? await turnAttachments(store, dir, all, saved, limit) : null;
-      if (all.length) host.attachments = attachmentAccess(store, dir, all, { limit, renderPdfPage: renderPdfPageForAi });
+      if (all.length) host.attachments = attachmentAccess(store, dir, all, { renderPdfPage: renderPdfPageForAi });
+      // 唯讀的虛擬檔案系統（SPEC §12.8）：這個學習包（/course）與這一刷的對話、附件（/this）
+      const packImage = async (rel: string) => {
+        const src = await packImageDataUrl(store, projectId, rel);
+        ensureActive(conn.llm);
+        return src.startsWith("data:image/svg+xml") ? src : (await prepareRaster(src)).dataUrl;
+      };
+      const vfs = new Vfs(
+        [
+          courseMount(store, projectId, pack, "/course", packImage),
+          thisMount({ store, dir, chat: () => attRef.current?.chat ?? [], assistant: "家教", attachments: () => all, renderPdfPage: renderPdfPageForAi }),
+        ],
+        limit,
+      );
+      host.vfs = vfs;
+      // 語意搜尋（SPEC §12.8）：設定中開啟、而且這個學習包的索引建立過才提供；剛存的附件先在背景算向量
+      const sem = semanticConfig(conn.settings);
+      if (sem) {
+        if (saved.length) void warmVectors(store, vfs, "/this/attachments", sem, guardedEmbed(sem));
+        if (await packIndexReady(store, projectId, sem)) host.semanticSearch = (args) => semanticSearch(store, vfs, args, sem, guardedEmbed(sem), conn.llm.signal);
+      }
+      // AI 塗鴉牆：讀不到時這一輪不提供（免得 AI 以為是空的、整理時蓋掉原本的內容）
+      let scratchpad: string | undefined;
+      try {
+        scratchpad = await readScratchpad(store, dir);
+        host.scratchpad = scratchpadAccess(store, dir, () => {
+          ensureActive(conn.llm);
+          if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+        });
+      } catch {
+        scratchpad = undefined;
+      }
+      // 長上下文壓縮（SPEC §12.8 第 2 階段）：讀不到摘要檔時這一輪不摘要（免得從頭重新摘要、蓋掉原本的）
+      let memory: MemoryOptions | undefined;
+      try {
+        const saved = await readSummary(store, dir);
+        const summaryModel = conn.settings.agentModel;
+        memory = {
+          summary: saved,
+          summarize: makeSummarizer(conn.llm, summaryModel),
+          save: async (s) => {
+            const next: ConversationSummary = { ...s, updatedAt: new Date().toISOString(), model: summaryModel };
+            await writeSummary(store, dir, next, () => {
+              ensureActive(conn.llm);
+              if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+            });
+            setSummary(next);
+          },
+        };
+      } catch {
+        memory = undefined;
+      }
       const lastQuiz = latestDoneQuiz(attRef.current!.quizzes);
       const redPen = marksForPrompt(attRef.current!.annotations, board.getText());
       const res = await runAgentTurn({
@@ -919,6 +1026,9 @@ export default function SessionView(props: SessionViewProps) {
         quiz: lastQuiz ? quizForPrompt(lastQuiz) : undefined,
         attachments: att?.text || undefined,
         userImages: att?.images,
+        scratchpad,
+        contextLimit: conn.settings.contextLimit,
+        memory,
         host,
         chem,
         onTrace: (item) => {
@@ -1130,6 +1240,7 @@ export default function SessionView(props: SessionViewProps) {
           chemLookup={ai.settings.pubchem !== false ? (name) => lookupCompound(name) : undefined}
           redPen={redPenProps}
           lectureImages={lectureImages}
+          video={boardVideoAccess}
           voice={voice}
           onChange={onBoardChange}
           onReady={onBoardReady}
@@ -1140,6 +1251,7 @@ export default function SessionView(props: SessionViewProps) {
         subtitle={session.kind === "notes" ? t("notes.chatSub") : t("problem.chatSub")}
         intro={session.kind === "notes" ? <NotesIntro /> : <ProblemIntro />}
         messages={chat}
+        summary={summary}
         busy={busy}
         busyLabel={busyLabel}
         liveTrace={liveTrace}

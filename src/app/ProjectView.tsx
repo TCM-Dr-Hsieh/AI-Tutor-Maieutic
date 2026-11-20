@@ -1,4 +1,5 @@
 /** 專案的主畫面：麵包屑＋依目前位置顯示的頁面。 */
+import type { SemanticConfig } from "../agent/semantic";
 import { lazy, Suspense, type ReactNode } from "react";
 import { t } from "../i18n";
 import type { PackJson } from "../pack/types";
@@ -47,6 +48,8 @@ export default function ProjectView(props: {
   onNavigate(target: NavTarget): void;
   onStart(): void;
   onDelete(): void;
+  /** 語意搜尋的設定（開啟時封面頁顯示索引） */
+  semantic?: SemanticConfig | null;
 }) {
   const { store, project, pack, index, target } = props;
   if (target.kind === "project")
@@ -56,6 +59,7 @@ export default function ProjectView(props: {
         project={project}
         onDelete={props.onDelete}
         onStart={props.onStart}
+        semantic={props.semantic}
       />
     );
   if (!index) return <p className="loading">{t("app.loading")}</p>;

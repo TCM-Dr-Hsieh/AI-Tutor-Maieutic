@@ -4,14 +4,21 @@
 import { compile, format as mathFormat, evaluate, parse, simplify } from "mathjs";
 import katex from "katex";
 import "katex/contrib/mhchem";
-import { applyLineOps, numberLines, parseLineNumber, splitLines } from "../lib/lineOps";
+import { applyLineOps, parseLineNumber, splitLines } from "../lib/lineOps";
 import { FIGURE_DSL_GUIDE, renderFigure, type FigureSpec } from "../figure/dsl";
 import { FIGURE_LINE_RE, figureMarkdown, newFigurePath, readFigureMeta, stripFigureMeta, wrapFigure } from "../figure/svgFile";
 import type { ToolDef } from "./openrouter";
 import type { CompoundHit } from "../chem/pubchem";
 import type { AttachmentAccess } from "../attach/agent";
+import type { Vfs } from "./vfs";
+import type { VideoViewRequest, VideoViewResult } from "../session/videoView";
 import { CHEM_TOOL_DEFS, chemCheck, drawChem, lookupTool } from "./chemTools";
+import { startLineArg } from "./paging";
+import { structuredPatch } from "diff";
+import { SCRATCHPAD_SOFT_CHARS } from "../session/scratchpad";
 import { baseImageOf, cleanLabels, derivedMeta, imageFigureSvg, photoFigure, type Label } from "../figure/imageFigure";
+import { clock, isOnlineVideoUrl, parseClock, rangeText, videoLine, type VideoRef } from "../figure/video";
+import { explicitRange } from "../pack/onlineVideo";
 export { imageFigureSvg } from "../figure/imageFigure";
 
 /**
@@ -58,12 +65,27 @@ export interface WhiteboardHost {
   /** 本專案講義的圖片（SPEC §11）：講義裡寫的路徑或學習包內的路徑 → 圖片；找不到回傳 null */
   lectureImage?(ref: string): Promise<{ path: string; caption: string; dataUrl: string; width: number; height: number } | null>;
   /**
+   * 白板影片（SPEC §9.2）：App 裡的一支影片（App 的檔案路徑）→ 白板上的路徑。這個資料夾裡的直接引用，
+   * 別處的（學習包、別刷的附件）複製進 media/。沒有時不提供 insert_video。
+   */
+  videoFile?(storePath: string): Promise<string>;
+  /** 看影片的某一段（view_video）：截圖、語音辨識，或直接送整支影片 */
+  viewVideo?(req: VideoViewRequest): Promise<VideoViewResult>;
+  /** 白板上的本機影片路徑（相對於這一刷資料夾，例如 media/x.mp4）→ App 的檔案路徑；不合法時 null */
+  boardVideoPath?(rel: string): string | null;
+  /**
    * 額外的工具（學習總導師的唯讀資料工具，SPEC §12.5）。提供時，白板工具只留 edit_whiteboard、draw_figure、
    * view_figure、calculate，再加上這些工具。
    */
   extraTools?: { defs: ToolDef[]; run(name: string, args: Record<string, unknown>): Promise<ToolOutcome> };
-  /** 對話裡的附件（SPEC §12.6）：讀文件、看圖片或 PDF 某一頁、把對話裡的圖片放上白板 */
+  /** 對話裡的附件（SPEC §12.6）：把對話裡的圖片放上白板（讀、看附件用虛擬檔案系統） */
   attachments?: AttachmentAccess;
+  /** 唯讀的虛擬檔案系統（SPEC §12.8）：list、read、search、view */
+  vfs?: Vfs;
+  /** 語意搜尋（設定中開啟、學習包索引已建立時，SPEC §12.8） */
+  semanticSearch?(args: Record<string, unknown>): Promise<ToolOutcome>;
+  /** AI 塗鴉牆（SPEC §12.8）：只給 AI 看 */
+  scratchpad?: { update(mode: string, text: string): Promise<ToolOutcome> };
 }
 
 export interface ToolOutcome {
@@ -71,6 +93,8 @@ export interface ToolOutcome {
   content: string;
   /** 額外附給模型看的圖片 */
   images?: Array<{ label: string; dataUrl: string }>;
+  /** 額外附給模型看的影片（模型支援影片輸入時，view_video 直接送整支影片） */
+  videos?: Array<{ label: string; dataUrl: string }>;
   /** reply：結束本輪 */
   reply?: string;
   /** 給玩家看的簡短紀錄 */
@@ -78,6 +102,8 @@ export interface ToolOutcome {
   ok: boolean;
   /** 是否改了白板 */
   modified?: boolean;
+  /** 塗鴉牆的新內容（update_scratchpad；只給 agent 迴圈附在最後，不進步驟紀錄） */
+  scratchpad?: string;
 }
 
 /** 依學習包與設定提供的工具 */
@@ -94,8 +120,18 @@ export interface ToolOptions {
   imageGen?: boolean;
   /** 學習總導師的額外工具（見 WhiteboardHost.extraTools） */
   extra?: ToolDef[];
-  /** 這個對話有附件：提供 read_attachment、view_attachment（寫入模式另有 insert_chat_image） */
+  /** 這個對話有附件：寫入模式提供 insert_chat_image */
   attachments?: boolean;
+  /** 白板可以插入影片（insert_video，SPEC §9.2） */
+  video?: boolean;
+  /** 可以看影片（view_video） */
+  viewVideo?: boolean;
+  /** 虛擬檔案系統：list、read、search、view（SPEC §12.8） */
+  vfs?: boolean;
+  /** 語意搜尋（semantic_search） */
+  semantic?: boolean;
+  /** AI 塗鴉牆（update_scratchpad） */
+  scratchpad?: boolean;
 }
 
 export interface TurnState extends ToolOptions {
@@ -105,6 +141,8 @@ export interface TurnState extends ToolOptions {
   redPenCalls?: number;
   /** 嚴格模式：這一輪沒通過審查的次數 */
   reviewRejects?: number;
+  /** 這一輪的模型能直接看影片 */
+  modelVideo?: boolean;
 }
 
 /** 嚴格模式審查的模式與工具（從講義插入的圖是原始教材，不審查） */
@@ -137,7 +175,7 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
     function: {
       name: "edit_whiteboard",
       description:
-        "以行為單位修改白板（Markdown）。所有 line 一律用【目前白板】顯示的原始行號，系統一次整批套用，不需要自己計算位移。insert 插在原始第 N 行之前；文末追加用 總行數+1；同一行多個 insert 依順序出現；同一行不可重複 delete/replace。",
+        "以行為單位修改白板（Markdown）。所有 line 一律用最後面【目前的白板（附行號）】顯示的行號，系統一次整批套用，不需要自己計算同一次操作裡的位移。insert 插在原始第 N 行之前；文末追加用 總行數+1；同一行多個 insert 依順序出現；同一行不可重複 delete/replace。",
       parameters: {
         type: "object",
         properties: {
@@ -321,36 +359,40 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
       parameters: { type: "object", properties: {} },
     },
   },
-  read_attachment: {
+  insert_video: {
     type: "function",
     function: {
-      name: "read_attachment",
+      name: "insert_video",
       description:
-        "讀學生在對話裡附上的文件（PDF、Word、試算表、txt、md）轉好的文字。range 是要讀的段：PDF 是頁碼、試算表是第幾個工作表、Word 與文字檔是第幾段（見目錄），例如 \"3-5\" 或 \"1,4\"；不給就讀全部（太長會截斷）。",
+        "在白板插入一段影片（播放器只播這一段，到結束時間自動暫停；線上影片顯示成卡片，用瀏覽器打開）。學生需要看某個示範、某段講解時用；先用 search 找字幕或旁白，把找到的時間當成 start（結束抓到那段話講完）。source 是影片的位置：學習包的影片用 videos 資料夾裡的 <n>.txt（例如 /course/<節點>/videos/1.txt；list、search 看得到），對話附件的影片用 /this/attachments/<檔名>，線上影片直接給網址（YouTube、Vimeo、Bilibili 或 .mp4 網址）。旁白投影片不是影片檔，不能插入。",
       parameters: {
         type: "object",
         properties: {
-          name: { type: "string", description: "附件的檔名（見附件清單）" },
-          range: { type: "string", description: "要讀的頁或段，例如 \"3-5\"" },
+          source: { type: "string", description: "影片的位置（虛擬檔案系統的路徑）或線上影片網址" },
+          start: { type: "string", description: "開始時間：秒數（例如 90）或 分:秒（例如 1:30）；省略時從頭" },
+          end: { type: "string", description: "結束時間；省略時看到最後" },
+          caption: { type: "string", description: "這一段在講什麼（15 字以內）" },
+          insert_before_line: { type: "integer", description: "插在原始第幾行之前（文末用 總行數+1）" },
         },
-        required: ["name"],
+        required: ["source", "caption", "insert_before_line"],
       },
     },
   },
-  view_attachment: {
+  view_video: {
     type: "function",
     function: {
-      name: "view_attachment",
+      name: "view_video",
       description:
-        "看附件的圖片：學生附上的圖片或手寫草稿；PDF 的某一頁（page，轉成圖片，用在掃描頁、表格或公式讀起來怪怪的、或學生說某一頁讀錯時）；Word 的第幾張內嵌圖片（image）。",
+        "看影片的某一段：回傳這一段的畫面（截圖，最多 12 張，時間寫在每張圖的說明）與字幕；沒有字幕時附上語音辨識的文字。學生問影片裡的畫面、動作、示範，或附上影片請你看時用。source：學習包的影片用 videos 資料夾裡的 <n>.txt，對話附件的影片用 /this/attachments/<檔名>，白板上的影片用白板裡寫的路徑（例如 media/xxx.mp4）。一次看一小段（沒給 end 時看 60 秒）；要找某段內容先 search 字幕。線上影片看不到畫面，只有學習包裡的標題與字幕。",
       parameters: {
         type: "object",
         properties: {
-          name: { type: "string", description: "附件的檔名" },
-          page: { type: "integer", description: "PDF 的頁碼（1 起算）" },
-          image: { type: "integer", description: "Word 的第幾張內嵌圖片（1 起算，文字中標成 [圖 n]）" },
+          source: { type: "string", description: "影片的位置：虛擬檔案系統的路徑、白板上的影片路徑，或線上影片網址" },
+          start: { type: "string", description: "開始時間：秒數或 分:秒（預設 0）" },
+          end: { type: "string", description: "結束時間（預設開始後 60 秒）" },
+          frames: { type: "integer", description: "要幾張畫面（1～12，預設 8）" },
         },
-        required: ["name"],
+        required: ["source"],
       },
     },
   },
@@ -371,6 +413,102 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
       },
     },
   },
+  list: {
+    type: "function",
+    function: {
+      name: "list",
+      description:
+        "列出虛擬檔案系統的目錄（每個檔案附標題與行數）。recursive: true 列出整棵子樹；pattern 用檔名篩選（例如 \"*.pdf\"、\"**/problems/*/question.md\"），給了 pattern 就會往下找。",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "資料夾，例如 /course/ch01/s01（預設 /）" },
+          recursive: { type: "boolean" },
+          pattern: { type: "string", description: "選填：檔名篩選；* 不跨資料夾、** 跨資料夾" },
+        },
+      },
+    },
+  },
+  read: {
+    type: "function",
+    function: {
+      name: "read",
+      description: "讀一個文字檔。太長時分段回傳，照結尾的說明用 start_line 接著讀；search 的結果直接給了行號。",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "檔案路徑，例如 /course/ch01/s01/lecture.md" },
+          start_line: { type: "integer", description: "選填：從第幾行開始讀（1 起算）" },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  search: {
+    type: "function",
+    function: {
+      name: "search",
+      description:
+        "在虛擬檔案系統的文字檔裡找關鍵字（不分大小寫與全形半形；參考答案不在裡面）。符合越多關鍵字的排越前面，每批 30 處，用 page 看下一批；每處附檔案路徑、行號與前後一行，直接交給 read 的 start_line。找不到時換個說法或同義詞再試。",
+      parameters: {
+        type: "object",
+        properties: {
+          keywords: { type: "array", items: { type: "string" }, description: "關鍵字，一個或多個（同義詞可以一起給）" },
+          match: { type: "string", enum: ["any", "all"], description: "any：任一個出現（預設）；all：全部出現在同一行" },
+          regex: { type: "string", description: "選填：改用正規表示式（不分大小寫；給了就不看 keywords）" },
+          path: { type: "string", description: "選填：只搜這個資料夾或檔案（預設全部）" },
+          page: { type: "integer", description: "選填：第幾批結果（預設 1）" },
+        },
+      },
+    },
+  },
+  view: {
+    type: "function",
+    function: {
+      name: "view",
+      description: "看一張圖：講義或題目的圖、附件的圖片、PDF 附件的某一頁（page）、Word 附件的內嵌圖片（image）、白板上的圖。",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          page: { type: "integer", description: "PDF 的頁碼（1 起算）" },
+          image: { type: "integer", description: "Word 的第幾張內嵌圖片（1 起算，文字中標成 [圖 n]）" },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  semantic_search: {
+    type: "function",
+    function: {
+      name: "semantic_search",
+      description:
+        "用意思找（字面不同也找得到，例如問「為什麼血球會變少」找到寫「造血功能低下」的段落）。query 用一句完整的話描述要找的內容；回傳最相近的幾段，每段附檔案路徑、行號與相似度，要讀更多用 read 加上 start_line。找特定的詞、名稱、數字時用 search 比較準。",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "要找的內容（一句完整的話）" },
+          path: { type: "string", description: "選填：只找這個資料夾或檔案（預設全部）" },
+        },
+        required: ["query"],
+      },
+    },
+  },
+  update_scratchpad: {
+    type: "function",
+    function: {
+      name: "update_scratchpad",
+      description: `寫你自己的塗鴉牆：只有你看得到，學生看不到，每一輪都會附在訊息裡。用來記教學計畫（接下來要問什麼、哪些學習目標還沒確認）、學生的誤解、還待驗證的點，舊對話被省略時也不會忘。append：追加幾行；rewrite：整理成精簡的新版全文（取代舊版）。超過 ${SCRATCHPAD_SOFT_CHARS} 字時請 rewrite，刪掉已經處理完的項目。不要在回覆裡提到塗鴉牆的內容。`,
+      parameters: {
+        type: "object",
+        properties: {
+          mode: { type: "string", enum: ["append", "rewrite"] },
+          text: { type: "string", description: "append：要追加的幾行（Markdown 條列）；rewrite：整理後的全文" },
+        },
+        required: ["mode", "text"],
+      },
+    },
+  },
   reply: {
     type: "function",
     function: {
@@ -387,11 +525,20 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
 
 /** 學習總導師可以用的白板工具 */
 const MENTOR_BOARD_TOOLS = ["edit_whiteboard", "draw_figure", "view_figure", "calculate"];
+/** 虛擬檔案系統的工具 */
+const VFS_TOOLS = ["list", "read", "search", "view"];
 
 export function toolsForMode(mode: AgentMode, opts: ToolOptions = {}): ToolDef[] {
   const readOnly = READ_ONLY_MODES.includes(mode);
-  const attach = opts.attachments ? ["read_attachment", "view_attachment", ...(readOnly ? [] : ["insert_chat_image"])].map((n) => TOOL_DEFS[n]) : [];
-  if (opts.extra) return [...MENTOR_BOARD_TOOLS.map((n) => TOOL_DEFS[n]), ...opts.extra, ...attach, TOOL_DEFS.reply];
+  const attach = [...(opts.attachments && !readOnly ? [TOOL_DEFS.insert_chat_image] : []), ...(opts.video && !readOnly ? [TOOL_DEFS.insert_video] : [])];
+  // 讀資料的工具（虛擬檔案系統）與塗鴉牆：不改白板，所有模式都能用（SPEC §12.8）
+  const info = [
+    ...(opts.vfs ? VFS_TOOLS.map((n) => TOOL_DEFS[n]) : []),
+    ...(opts.semantic ? [TOOL_DEFS.semantic_search] : []),
+    ...(opts.viewVideo ? [TOOL_DEFS.view_video] : []),
+    ...(opts.scratchpad ? [TOOL_DEFS.update_scratchpad] : []),
+  ];
+  if (opts.extra) return [...MENTOR_BOARD_TOOLS.map((n) => TOOL_DEFS[n]), ...opts.extra, ...attach, ...info, TOOL_DEFS.reply];
   const { chem = false, redPen = false, quiz = false, lectureImages = false, imageGen = true } = opts;
   const chatOnly = mode === "chat" ? [...(redPen ? ["red_pen_review"] : []), ...(quiz ? ["start_quiz"] : [])] : [];
   const names = readOnly
@@ -410,7 +557,7 @@ export function toolsForMode(mode: AgentMode, opts: ToolOptions = {}): ToolDef[]
       ];
   const chemNames = !chem ? [] : readOnly ? ["chem_check", "lookup_compound"] : ["draw_chem", "chem_check", "lookup_compound"];
   // reply 放在最後
-  return [...names.slice(0, -1).map((n) => TOOL_DEFS[n]), ...chemNames.map((n) => CHEM_TOOL_DEFS[n]), ...attach, TOOL_DEFS.reply];
+  return [...names.slice(0, -1).map((n) => TOOL_DEFS[n]), ...chemNames.map((n) => CHEM_TOOL_DEFS[n]), ...attach, ...info, TOOL_DEFS.reply];
 }
 
 // ---------------------------------------------------------------------------
@@ -494,6 +641,8 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
               ? "只有教學筆記的自由對話中、學生要求時才能開始口試；學生可以自己按「🙋 考考我」。"
               : name === "insert_chat_image" && READ_ONLY_MODES.includes(turn.mode)
                 ? "這個模式不能修改白板，不能把圖片放上白板。"
+                : name === "insert_video" && READ_ONLY_MODES.includes(turn.mode)
+                ? "這個模式不能修改白板，不能插入影片；可以在 reply 裡告訴學生影片的哪一講、第幾支、幾分幾秒。"
                 : name === "generate_image" || name === "edit_image"
                 ? "目前沒有產圖模型（免費模式），不能產圖。請改用 draw_figure 畫精確的示意圖，或用文字說明。"
                 : `沒有這個工具：${name}`;
@@ -515,6 +664,7 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
     name === "edit_image" ||
     name === "insert_lecture_image" ||
     name === "insert_chat_image" ||
+    name === "insert_video" ||
     ((name === "draw_figure" || name === "draw_chem" || name === "generate_image") && (args.insert_before_line != null || args.replace_path != null));
   if (modifies && STEPWISE_MODES.includes(turn.mode) && turn.boardEdits >= MAX_STEP_EDITS) {
     return {
@@ -593,7 +743,7 @@ async function reviewedWrite(name: string, args: Record<string, unknown>, host: 
     ok: false,
     content:
       left > 0
-        ? `🛡 內容審查沒有通過，白板沒有改變。審查意見：\n${verdict.feedback}\n\n請依意見修正後再寫一次（還可以再試 ${left} 次）。和詳解不同但正確的做法是可以的，請針對「要改」的地方修正。\n\n${boardView(host)}`
+        ? `🛡 內容審查沒有通過，白板沒有改變。審查意見：\n${verdict.feedback}\n\n請依意見修正後再寫一次（還可以再試 ${left} 次）。和詳解不同但正確的做法是可以的，請針對「要改」的地方修正。\n\n${LATEST_BOARD_NOTE}`
         : `🛡 內容審查第 3 次沒有通過，這次不寫入白板。審查意見：\n${verdict.feedback}\n\n請用 reply 告訴學生這段內容沒有通過審查、所以沒有寫上白板，並簡單說明原因；這一輪不要再寫白板。`,
     summary: left > 0 ? "審查未通過" : "審查未通過，未寫入",
   };
@@ -618,17 +768,27 @@ async function runTool(name: string, args: Record<string, unknown>, host: Whiteb
         return countEdit(await insertLectureImage(args, host, turn.mode), turn);
       case "insert_chat_image":
         return countEdit(await insertChatImage(args, host, turn.mode), turn);
-      case "read_attachment": {
-        if (!host.attachments) return { ok: false, content: "錯誤：這個對話沒有附件", summary: "讀附件失敗" };
-        const r = await host.attachments.read(String(args.name ?? ""), args.range != null ? String(args.range) : undefined);
-        return { ok: r.ok, content: r.text, summary: r.ok ? `讀附件 ${String(args.name)}${args.range ? `（${String(args.range)}）` : ""}` : "讀附件失敗" };
+      case "insert_video":
+        return countEdit(await insertVideo(args, host), turn);
+      case "view_video":
+        return await viewVideo(args, host, turn);
+      case "list":
+      case "read":
+      case "search":
+      case "view": {
+        if (!host.vfs) return { ok: false, content: "錯誤：目前不能讀資料", summary: `${name} 失敗` };
+        if (name === "list") return await host.vfs.list(args);
+        if (name === "read") return await host.vfs.read(args, startLineArg(args.start_line));
+        if (name === "search") return await host.vfs.search(args);
+        return await host.vfs.view(args);
       }
-      case "view_attachment": {
-        if (!host.attachments) return { ok: false, content: "錯誤：這個對話沒有附件", summary: "看附件失敗" };
-        const page = args.page != null ? Number(args.page) : undefined;
-        const image = args.image != null ? Number(args.image) : undefined;
-        const r = await host.attachments.view(String(args.name ?? ""), page, image);
-        return { ok: r.ok, content: r.text, images: r.image ? [r.image] : undefined, summary: r.ok ? `看附件 ${String(args.name)}${page ? ` 第 ${page} 頁` : image ? ` 圖 ${image}` : ""}` : "看附件失敗" };
+      case "semantic_search": {
+        if (!host.semanticSearch) return { ok: false, content: "錯誤：語意搜尋沒有開啟，請改用 search。", summary: "語意搜尋無法使用" };
+        return await host.semanticSearch(args);
+      }
+      case "update_scratchpad": {
+        if (!host.scratchpad) return { ok: false, content: "錯誤：目前不能寫塗鴉牆", summary: "塗鴉牆無法使用" };
+        return await host.scratchpad.update(String(args.mode ?? ""), String(args.text ?? ""));
       }
       case "draw_chem":
         return countEdit(await drawChem(args, host, turn.mode), turn);
@@ -667,8 +827,25 @@ function countEdit(o: ToolOutcome, turn: TurnState): ToolOutcome {
   return o;
 }
 
-export function boardView(host: WhiteboardHost): string {
-  return `【更新後的白板（附行號）】\n${numberLines(host.getMarkdown())}`;
+/**
+ * 改白板的工具只回傳修改過程；最新的白板每一步都重新附在所有訊息的最後面（SPEC §12.8），
+ * 前面的工具結果不用再改，快取不會中斷。
+ */
+export const LATEST_BOARD_NOTE = "（最新的白板附在所有訊息的最後面：【目前的白板（附行號）】；之後的修改以那裡的行號為準。）";
+
+/** 這次改了哪些行（+ 新增或改寫後的行，行號是修改後的；- 刪除的行），最多列 60 行 */
+export function editDiff(before: string, after: string, max = 60): string {
+  const nl = (s: string) => (s === "" || s.endsWith("\n") ? s : `${s}\n`);
+  const out: string[] = [];
+  for (const h of structuredPatch("before", "after", nl(before), nl(after), undefined, undefined, { context: 0 }).hunks) {
+    let n = h.newStart;
+    for (const l of h.lines) {
+      if (l.startsWith("+")) out.push(`+ ${n++}: ${l.slice(1)}`);
+      else if (l.startsWith("-")) out.push(`- （刪除）${l.slice(1)}`);
+    }
+  }
+  if (!out.length) return "（沒有變化）";
+  return out.length > max ? `${out.slice(0, max).join("\n")}\n…（還有 ${out.length - max} 行修改，見下面的白板）` : out.join("\n");
 }
 
 /** 「一步」與「詳解」模式只能新增內容或改 AI 自己寫的行；學生寫的行要由學生自己改（自由對話時學生要求才可以改）。 */
@@ -705,16 +882,16 @@ function editWhiteboard(args: Record<string, unknown>, host: WhiteboardHost, tur
   if (violations.length) {
     return {
       ok: false,
-      content: `白板沒有被修改：這個模式不能刪除或改寫學生寫的行。\n- ${violations.join("\n- ")}\n請只用 insert 新增你的步驟；學生寫錯的地方用 reply 告訴他，讓他自己改。\n\n${boardView(host)}`,
+      content: `白板沒有被修改：這個模式不能刪除或改寫學生寫的行。\n- ${violations.join("\n- ")}\n請只用 insert 新增你的步驟；學生寫錯的地方用 reply 告訴他，讓他自己改。\n\n${LATEST_BOARD_NOTE}`,
       summary: "拒絕：不能改學生寫的行",
     };
   }
   const before = host.getMarkdown();
   const result = applyLineOps(before, ops);
   if (!result.ok) {
-    return { ok: false, content: `白板沒有被修改，原因：\n- ${result.errors.join("\n- ")}\n\n${boardView(host)}`, summary: "修改白板失敗" };
+    return { ok: false, content: `白板沒有被修改，原因：\n- ${result.errors.join("\n- ")}\n\n${LATEST_BOARD_NOTE}`, summary: "修改白板失敗" };
   }
-  if (result.text === before) return { ok: true, content: `內容沒有變化。\n\n${boardView(host)}`, summary: "白板無變化" };
+  if (result.text === before) return { ok: true, content: `內容沒有變化。\n\n${LATEST_BOARD_NOTE}`, summary: "白板無變化" };
   const note = String(args.summary ?? "AI 更新白板").slice(0, 120);
   host.applyAgentEdit(result.text, note);
   const warn = latexWarnings(before, result.text);
@@ -722,7 +899,7 @@ function editWhiteboard(args: Record<string, unknown>, host: WhiteboardHost, tur
   return {
     ok: true,
     modified: true,
-    content: `白板已更新（新增 ${result.addedLines} 行、移除/取代 ${result.removedLines} 行）。${warnText}\n\n${boardView(host)}`,
+    content: `白板已更新（新增 ${result.addedLines} 行、移除/取代 ${result.removedLines} 行）。${warnText}\n\n這次的修改（行號是修改後的）：\n${editDiff(before, result.text)}\n\n${LATEST_BOARD_NOTE}`,
     summary: `更新白板：${note}`,
   };
 }
@@ -756,16 +933,8 @@ export function placeFigure(
     return { placed: `已取代白板第 ${idx + 1} 行的圖。`, modified: true };
   }
   if (insertBefore != null) {
-    // 圖片前後留空行，Markdown 才會把它當成獨立段落
-    const lines = splitLines(board);
-    const at = Number(insertBefore);
-    const prev = lines[at - 2];
-    const next = lines[at - 1];
-    const content = `${prev && prev.trim() ? "\n" : ""}${mdLine}${next && next.trim() ? "\n" : ""}`;
-    const r = applyLineOps(board, [{ op: "insert", line: at, content }]);
-    if (!r.ok) return { placed: `圖檔已建立但插入失敗：${r.errors.join("；")}。可用 edit_whiteboard 插入這一行：${mdLine}`, modified: false };
-    host.applyAgentEdit(r.text, noteVerb);
-    return { placed: `已插入白板（原第 ${insertBefore} 行之前）。`, modified: true };
+    const r = insertBlockLine(host, mdLine, insertBefore, noteVerb);
+    return r.ok ? { placed: r.placed, modified: true } : { placed: `圖檔已建立但插入失敗：${r.error}。可用 edit_whiteboard 插入這一行：${mdLine}`, modified: false };
   }
   return { placed: `圖檔已建立，尚未插入白板。要插入時用 edit_whiteboard 加入這一行：${mdLine}`, modified: false };
 }
@@ -795,7 +964,7 @@ async function drawFigure(args: Record<string, unknown>, host: WhiteboardHost, m
   return {
     ok: true,
     modified,
-    content: `圖檔 ${path} 已建立。${placed}${warn}\n請檢查附上的渲染結果是否正確；若有錯，用 draw_figure 並填 replace_path: "${path}" 重畫。${modified ? `\n\n${boardView(host)}` : ""}`,
+    content: `圖檔 ${path} 已建立。${placed}${warn}\n請檢查附上的渲染結果是否正確；若有錯，用 draw_figure 並填 replace_path: "${path}" 重畫。${modified ? `\n\n${LATEST_BOARD_NOTE}` : ""}`,
     images: png ? [{ label: `draw_figure 渲染結果（${path}）`, dataUrl: png }] : undefined,
     summary: `畫圖：${caption}`,
   };
@@ -833,7 +1002,7 @@ async function genImage(args: Record<string, unknown>, host: WhiteboardHost, mod
   return {
     ok: true,
     modified,
-    content: `產圖完成，圖檔 ${path}。${placed}\n請檢查附上的圖片。需要標註構造名稱時，依圖中實際位置用 annotate_image（path: "${path}"）加上標籤；圖不理想可以改寫 prompt 重新產圖（replace_path: "${path}"）。${modified ? `\n\n${boardView(host)}` : ""}`,
+    content: `產圖完成，圖檔 ${path}。${placed}\n請檢查附上的圖片。需要標註構造名稱時，依圖中實際位置用 annotate_image（path: "${path}"）加上標籤；圖不理想可以改寫 prompt 重新產圖（replace_path: "${path}"）。${modified ? `\n\n${LATEST_BOARD_NOTE}` : ""}`,
     images: png ? [{ label: `generate_image 結果（${path}）`, dataUrl: png }] : undefined,
     summary: `AI 產圖：${caption}`,
   };
@@ -892,6 +1061,178 @@ async function editImage(args: Record<string, unknown>, host: WhiteboardHost, mo
   };
 }
 
+/** 插入獨立一行（圖、影片）：前後留空行，Markdown 才會把它當成獨立段落 */
+function insertBlockLine(host: WhiteboardHost, mdLine: string, insertBefore: unknown, noteVerb: string): { ok: true; placed: string } | { ok: false; error: string } {
+  const board = host.getMarkdown();
+  const lines = splitLines(board);
+  const at = Number(insertBefore);
+  const prev = lines[at - 2];
+  const next = lines[at - 1];
+  const content = `${prev && prev.trim() ? "\n" : ""}${mdLine}${next && next.trim() ? "\n" : ""}`;
+  const r = applyLineOps(board, [{ op: "insert", line: at, content }]);
+  if (!r.ok) return { ok: false, error: r.errors.join("；") };
+  host.applyAgentEdit(r.text, noteVerb);
+  return { ok: true, placed: `已插入白板（原第 ${String(insertBefore)} 行之前）。` };
+}
+
+/** 工具參數的時間：秒數或 分:秒；省略 → undefined；寫錯 → null */
+function timeArg(v: unknown): number | undefined | null {
+  if (v == null || v === "") return undefined;
+  if (typeof v === "number") return Number.isFinite(v) && v >= 0 ? v : null;
+  return parseClock(String(v));
+}
+
+/** 在白板插入一段影片（SPEC §9.2）：學習包的影片、對話附件的影片、線上影片 */
+async function insertVideo(args: Record<string, unknown>, host: WhiteboardHost): Promise<ToolOutcome> {
+  const fail = (content: string): ToolOutcome => ({ ok: false, content: `錯誤：${content}`, summary: "插入影片失敗" });
+  const source = String(args.source ?? "").trim();
+  const caption = String(args.caption ?? "").trim().slice(0, 80);
+  if (!source) return fail("source 不可為空：學習包的影片用 /course/<節點>/videos/<n>.txt，對話附件的影片用 /this/attachments/<檔名>，或線上影片網址。");
+  let start = timeArg(args.start);
+  let end = timeArg(args.end);
+  if (start === null || end === null) return fail("start、end 要寫秒數（例如 90）或 分:秒（例如 1:30、1:30.5）。");
+  if (start && end && end <= start) return fail("結束時間要在開始時間之後。");
+  // 線上影片：網址拿掉自己帶的時間，和給的起訖合併成明寫的範圍（白板顯示的就是打開時的範圍；Q63）
+  const onlineRef = (url: string, s?: number, e?: number): VideoRef => {
+    const r = explicitRange(url, s, e);
+    return { caption, src: r.url, online: true, start: r.start, end: r.end };
+  };
+  let ref: VideoRef;
+  let what: string;
+  if (/^https?:\/\//i.test(source)) {
+    if (!isOnlineVideoUrl(source)) return fail(`${source} 不是影片網址（支援 YouTube、Vimeo、Bilibili，或直接的 .mp4、.webm 網址）。`);
+    ref = onlineRef(source, start, end);
+    what = "線上影片";
+  } else {
+    const f = host.vfs ? await host.vfs.file(source) : undefined;
+    if (!f) return fail(`找不到 ${source}。用 list 看影片在哪裡（學習包的影片在 /course/<節點>/videos/，對話附件在 /this/attachments/）。`);
+    const v = f.video;
+    if (!v) return fail(`${f.path} 不是影片。`);
+    if (v.kind === "slides") return fail(`${f.path} 是旁白投影片（不是影片檔），不能插入白板。可以在 reply 告訴學生到影片頁看第幾頁，或用 insert_lecture_image 插入講義的圖。`);
+    if (v.kind === "online") {
+      // 學習包已經寫了起訖：沒給時沿用
+      if (start === undefined && end === undefined) {
+        start = v.start;
+        end = v.end;
+      }
+      ref = onlineRef(v.url, start, end);
+    } else {
+      if (!host.videoFile) return fail("這裡不能插入本機影片。");
+      if (v.duration && start && start >= v.duration) return fail(`開始時間超過影片長度（${clock(v.duration)}）。`);
+      ref = { caption, src: await host.videoFile(v.store), online: false, start, end };
+    }
+    what = f.path;
+  }
+  if (ref.start && ref.end && ref.end <= ref.start) return fail("結束時間要在開始時間之後。");
+  const line = videoLine(ref);
+  const r = insertBlockLine(host, line, args.insert_before_line, `插入影片：${caption || what}`);
+  if (!r.ok) return fail(`插入失敗：${r.error}`);
+  const range = rangeText(ref.start, ref.end);
+  return {
+    ok: true,
+    modified: true,
+    content: `已插入影片（${what}${range ? `，${range}` : ""}）：${line}。${r.placed}${ref.online ? "線上影片在白板上是卡片，學生按 ↗ 用瀏覽器打開。" : ""}\n\n${LATEST_BOARD_NOTE}`,
+    summary: `插入影片：${caption || what}${range ? `（${range}）` : ""}`,
+  };
+}
+
+/** 字幕、旁白裡這一段的行（每行開頭是 [m:ss] 或 [第 n 頁 m:ss]）；沒有時間標記時回傳 null */
+export function timedLines(text: string, start: number, end: number, maxChars = 3000): string[] | null {
+  const rows: string[] = [];
+  let timed = false;
+  let size = 0;
+  for (const line of text.split("\n")) {
+    const m = /^\[(?:第 \d+ 頁 )?(\d+:\d{2}(?::\d{2})?)\]/.exec(line);
+    if (!m) continue;
+    timed = true;
+    const t = parseClock(m[1]);
+    // 開始前幾秒的那一句也帶上（字幕的時間是句子開頭）
+    if (t == null || t < start - 5 || t > end) continue;
+    if (size + line.length > maxChars) {
+      rows.push("…（後面省略；用 read 讀完整的字幕）");
+      break;
+    }
+    rows.push(line);
+    size += line.length;
+  }
+  return timed ? rows : null;
+}
+
+/** 線上影片：App 拿不到畫面，只給學習包裡的標題與字幕 */
+function onlineVideoInfo(url: string, text: string | null): ToolOutcome {
+  return {
+    ok: true,
+    content: `${url} 是線上影片：App 拿不到畫面，也不下載。${text ? `學習包裡的資料：\n${text}` : "學習包裡沒有這支影片的字幕。"}\n需要學生自己看的話，可以用 insert_video 放上白板（學生按 ↗ 用瀏覽器打開）。`,
+    summary: `看影片：線上影片（只有文字）`,
+  };
+}
+
+/** 看影片的某一段（SPEC §9.2）：截圖＋字幕（或語音辨識），模型支援時直接送整支影片 */
+async function viewVideo(args: Record<string, unknown>, host: WhiteboardHost, turn: TurnState): Promise<ToolOutcome> {
+  const fail = (content: string): ToolOutcome => ({ ok: false, content: `錯誤：${content}`, summary: "看影片失敗" });
+  if (!host.viewVideo) return fail("這裡不能看影片。");
+  const source = String(args.source ?? "").trim();
+  if (!source) return fail("source 不可為空。");
+  const startArg = timeArg(args.start);
+  const end = timeArg(args.end);
+  // 寫錯的時間照實說，不要當成 0 秒
+  if (startArg === null || end === null) return fail("start、end 要寫秒數（例如 90）或 分:秒（例如 1:30、1:30.5）。");
+  const start = startArg ?? 0;
+  if (end !== undefined && end <= start) return fail("結束時間要在開始時間之後。");
+  const frames = Math.max(1, Math.min(12, Math.round(Number(args.frames) || 8)));
+  let store: string | null = null;
+  let label = source;
+  let text: string | null = null;
+  let duration: number | undefined;
+  if (/^https?:\/\//i.test(source)) {
+    if (!isOnlineVideoUrl(source)) return fail(`${source} 不是影片網址。`);
+    const same = host.vfs ? (await host.vfs.files()).find((f) => f.video?.kind === "online" && f.video.url === source) : undefined;
+    return onlineVideoInfo(source, same && host.vfs ? await host.vfs.text(same) : null);
+  }
+  if (source.startsWith("/")) {
+    const f = host.vfs ? await host.vfs.file(source) : undefined;
+    if (!f) return fail(`找不到 ${source}。用 list 看影片在哪裡。`);
+    const v = f.video;
+    if (!v) return fail(`${f.path} 不是影片。`);
+    if (v.kind === "slides") return fail(`${f.path} 是旁白投影片（不是影片檔）：用 read 讀它的旁白（每行有頁碼與時間）；投影片的圖在講義資料夾裡，可以用 view 看。`);
+    if (v.kind === "online") return onlineVideoInfo(v.url, f.text && host.vfs ? await host.vfs.text(f) : null);
+    store = v.store;
+    duration = v.duration;
+    label = f.path;
+    if (f.text && host.vfs) text = await host.vfs.text(f);
+  } else {
+    store = host.boardVideoPath?.(source) ?? null;
+    if (!store) return fail(`${source} 不是白板上的影片路徑（例如 media/xxx.mp4、attachments/xxx.mp4），也不是虛擬檔案系統的路徑（要以 / 開頭）。`);
+  }
+  if (duration && start >= duration) return fail(`開始時間超過影片長度（${clock(duration)}）。`);
+  // 這一段（讀到影片長度後的實際範圍）有沒有字幕：影片只有部分有字幕時，沒有字幕的那一段照樣轉語音
+  const subtitles = text;
+  const hasText = subtitles ? (s: number, e: number) => (timedLines(subtitles, s, e)?.length ?? 0) > 0 : undefined;
+  let r: VideoViewResult;
+  try {
+    r = await host.viewVideo({ store, start, end, frames, hasText, modelVideo: !!turn.modelVideo });
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    return fail(`沒辦法讀這支影片：${(e as Error).message || String(e)}`);
+  }
+  const range = `${clock(r.start)}–${clock(r.end)}`;
+  const parts = [`影片 ${label}：看 ${range}${r.duration ? `（全長 ${clock(r.duration)}）` : ""}。`];
+  if (r.video) parts.push("整支影片附在後面（直接看影片）；請看這一段。");
+  else parts.push(`附上 ${r.frames.length} 張畫面（${r.frames.map((f) => clock(f.time)).join("、")}），見後面的圖片。`);
+  const subs = text ? timedLines(text, r.start, r.end) : null;
+  if (subs?.length) parts.push(`【這一段的字幕】\n${subs.join("\n")}`);
+  else if (subs) parts.push("（這一段沒有字幕）");
+  if (r.transcript) parts.push(`【這一段的語音辨識（AI 轉的，可能有錯字）】\n${r.transcript}`);
+  if (r.notes.length) parts.push(`（${r.notes.join("；")}）`);
+  return {
+    ok: true,
+    content: parts.join("\n"),
+    images: r.frames.length ? r.frames.map((f) => ({ label: `${label} ${clock(f.time)}`, dataUrl: f.dataUrl })) : undefined,
+    videos: r.video ? [{ label: `${label}（請看 ${range}）`, dataUrl: r.video }] : undefined,
+    summary: `看影片 ${label}（${range}，${r.video ? "整支影片" : `${r.frames.length} 張畫面`}）`,
+  };
+}
+
 /** 從講義插入圖片（SPEC §11） */
 async function insertLectureImage(args: Record<string, unknown>, host: WhiteboardHost, mode: AgentMode): Promise<ToolOutcome> {
   if (!host.lectureImage) return { ok: false, content: "錯誤：目前不能從講義插入圖片", summary: "插入講義圖片失敗" };
@@ -906,7 +1247,7 @@ async function insertLectureImage(args: Record<string, unknown>, host: Whiteboar
   return {
     ok: true,
     modified,
-    content: `已插入講義圖片 ${img.path}（圖檔 ${path}）。${placed}${modified ? `\n\n${boardView(host)}` : ""}`,
+    content: `已插入講義圖片 ${img.path}（圖檔 ${path}）。${placed}${modified ? `\n\n${LATEST_BOARD_NOTE}` : ""}`,
     summary: `插入講義圖片：${caption}`,
   };
 }
@@ -922,7 +1263,7 @@ async function insertChatImage(args: Record<string, unknown>, host: WhiteboardHo
   const path = newFigurePath("img");
   host.saveFigure(path, svg);
   const { placed, modified } = placeFigure(host, path, caption, args.insert_before_line, undefined, `插入對話裡的圖片：${caption}`, mode);
-  return { ok: true, modified, content: `已把 ${img.name} 放上白板（圖檔 ${path}）。${placed}${modified ? `\n\n${boardView(host)}` : ""}`, summary: `插入對話裡的圖片：${caption}` };
+  return { ok: true, modified, content: `已把 ${img.file} 放上白板（圖檔 ${path}）。${placed}${modified ? `\n\n${LATEST_BOARD_NOTE}` : ""}`, summary: `插入對話裡的圖片：${caption}` };
 }
 
 async function viewFigure(args: Record<string, unknown>, host: WhiteboardHost): Promise<ToolOutcome> {

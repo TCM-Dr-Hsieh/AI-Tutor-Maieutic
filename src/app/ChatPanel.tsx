@@ -1,7 +1,7 @@
 /**
  * 右側：AI 家教對話。快捷按鈕依 session 類型而不同（教學筆記、經典題目），由呼叫端提供。
  */
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../i18n";
 import { checkFile } from "../attach/store";
 import { MAX_ATTACHMENTS } from "../attach/types";
@@ -31,6 +31,8 @@ export interface ChatPanelProps {
   /** 還沒有對話時顯示的說明 */
   intro: ReactNode;
   messages: ChatMessage[];
+  /** 較早的對話摘要（SPEC §12.8 第 2 階段）：在摘要到的那一則之後顯示，可以展開看內容 */
+  summary?: { upToId: string; turns: number; text: string } | null;
   busy: boolean;
   /** 進行中的工作（例如評分）沒有 trace 時顯示的文字 */
   busyLabel?: string;
@@ -64,7 +66,7 @@ export interface ChatPanelProps {
 }
 
 /** 📎 可以選的檔案 */
-const ACCEPT = "image/*,.pdf,.docx,.xlsx,.xls,.xlsm,.ods,.csv,.txt,.md,.markdown";
+const ACCEPT = "image/*,.pdf,.docx,.xlsx,.xls,.xlsm,.ods,.csv,.txt,.md,.markdown,video/mp4,video/webm,.mp4,.webm,.m4v";
 
 /** 學習總導師寫入學習者畫像：顯示寫了什麼 */
 function ProfileChip({ updates }: { updates: NonNullable<ChatMessage["profile"]> }) {
@@ -275,35 +277,43 @@ export default function ChatPanel(p: ChatPanelProps) {
           </div>
         )}
         {p.messages.map((m) => (
-          <div key={m.id} className={`msg msg-${m.role} ${m.error ? "msg-error" : ""} ${m.quiz ? "msg-quiz" : ""}`}>
-            {m.role === "user" ? (
-              <div className="bubble">
-                {m.mode && p.modeIcon[m.mode] && <span className="mode-tag">{p.modeIcon[m.mode]}</span>}
-                {m.quiz && <span className="mode-tag">🙋</span>}
-                {m.text}
-                {!!m.attachments?.length && <MessageAttachments items={m.attachments} access={p.attachments?.access} />}
-              </div>
-            ) : m.quiz ? (
-              // 口試官的題目、回饋與摘要
-              <div className={`bubble examiner ${m.quiz.result ? `quiz-${m.quiz.result}` : ""}`}>
-                <div className="examiner-name">{t("quiz.examiner")}</div>
-                <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
-              </div>
-            ) : m.assessment ? (
-              <AssessmentCard record={m.assessment} />
-            ) : m.redPen && m.redPen.trigger !== "agent" ? (
-              // 🖍 按鈕、評分前的批改：只顯示卡片（文字版留給匯出）
-              <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />
-            ) : (
-              <div className={`bubble ${m.stopped ? "stopped" : ""}`}>
-                {m.review && <ReviewChip review={m.review} />}
-                <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
-                {m.redPen && <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />}
-                {m.profile && <ProfileChip updates={m.profile} />}
-                {m.trace && <Trace items={m.trace} />}
-              </div>
+          <Fragment key={m.id}>
+            <div className={`msg msg-${m.role} ${m.error ? "msg-error" : ""} ${m.quiz ? "msg-quiz" : ""}`}>
+              {m.role === "user" ? (
+                <div className="bubble">
+                  {m.mode && p.modeIcon[m.mode] && <span className="mode-tag">{p.modeIcon[m.mode]}</span>}
+                  {m.quiz && <span className="mode-tag">🙋</span>}
+                  {m.text}
+                  {!!m.attachments?.length && <MessageAttachments items={m.attachments} access={p.attachments?.access} />}
+                </div>
+              ) : m.quiz ? (
+                // 口試官的題目、回饋與摘要
+                <div className={`bubble examiner ${m.quiz.result ? `quiz-${m.quiz.result}` : ""}`}>
+                  <div className="examiner-name">{t("quiz.examiner")}</div>
+                  <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
+                </div>
+              ) : m.assessment ? (
+                <AssessmentCard record={m.assessment} />
+              ) : m.redPen && m.redPen.trigger !== "agent" ? (
+                // 🖍 按鈕、評分前的批改：只顯示卡片（文字版留給匯出）
+                <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />
+              ) : (
+                <div className={`bubble ${m.stopped ? "stopped" : ""}`}>
+                  {m.review && <ReviewChip review={m.review} />}
+                  <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
+                  {m.redPen && <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />}
+                  {m.profile && <ProfileChip updates={m.profile} />}
+                  {m.trace && <Trace items={m.trace} />}
+                </div>
+              )}
+            </div>
+            {p.summary?.upToId === m.id && (
+              <details className="chat-summary">
+                <summary>較早的 {p.summary.turns} 輪對話已摘要（AI 之後看的是摘要；原本的訊息照常留在這裡）</summary>
+                <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(p.summary.text) }} />
+              </details>
             )}
-          </div>
+          </Fragment>
         ))}
         {p.busy && (
           <div className="msg msg-assistant">

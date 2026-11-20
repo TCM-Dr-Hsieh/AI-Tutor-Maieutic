@@ -21,6 +21,7 @@ export type EditSource =
   | "figure" // 圖案視窗（含手繪、AI 產圖/美化）
   | "mermaid" // 常用工具圖視窗
   | "table" // 表格視窗
+  | "video" // 影片視窗
   | "agent" // 白板 AI agent
   | "undo" // 復原 / 重做
   | "restore" // 從版本歷史還原
@@ -36,6 +37,7 @@ export const SOURCE_LABEL: Record<EditSource, string> = {
   figure: "圖案",
   mermaid: "工具圖",
   table: "表格",
+  video: "影片",
   agent: "AI agent",
   undo: "復原/重做",
   restore: "還原版本",

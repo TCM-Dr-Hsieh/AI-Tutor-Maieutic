@@ -7,10 +7,11 @@ import { sessionKey, type Attempt, type AttemptMeta } from "../session/types";
 import type { AssessmentRecord } from "../session/analytics";
 import { attemptDir, listAttempts, loadAttempt } from "../session/attempts";
 import { joinPath, type FileStore } from "../storage/fs";
+import { attemptMedia, type AttemptMedia } from "./media";
 import type { Attachment } from "../attach/types";
 import { findOrphanSessions, type OrphanSession } from "../session/orphans";
 import type { SessionRef } from "../session/types";
-import { analysisMarkdown, chatMarkdown, transformNote, type ExportRenderer } from "./markdown";
+import { analysisMarkdown, chatMarkdown, escapeLinkText, escapePipes, transformNote, type ExportRenderer, type VideoUse } from "./markdown";
 import { exportUnits, safeName, type ExportUnit } from "./paths";
 import { applyRedPen } from "./redPen";
 import type { ExportSink } from "./sinks";
@@ -23,6 +24,43 @@ export interface CollectedAttempt {
   records: AssessmentRecord[];
   /** 讀這一刷資料夾裡的檔案（對話附件，SPEC §12.6）；路徑相對於這一刷的資料夾 */
   readFile?(rel: string): Promise<Uint8Array>;
+  /** 這一刷資料夾裡的影片（白板影片、影片附件）：截圖、複製 */
+  media?: AttemptMedia;
+}
+
+/** 複製一支影片到匯出的位置：桌面版直接複製檔案，其他用 Blob */
+/**
+ * 複製失敗的影片：把 note.md 裡用到它的地方換成文字說明（只換記下的那個位置；Q74）。
+ * - 影片本身：「🎬 說明（影片沒有匯出：原因）」
+ * - 連到它的連結：「連結文字（影片沒有匯出：原因）」（Q84）；連結文字跨行時只拿掉網址、後面加上原因
+ * - 寫在連結文字裡的影片（Q88）：外層連結連到同一支時不動（由外層寫原因，只寫一次），不然加上原因
+ * 同一行從右往左換；外層連結裡面已經換過的（不同影片），連結文字用換過之後的。表格裡把「|」寫成 \|。
+ */
+export function replaceFailedUses(lines: string[], failed: Array<{ use: VideoUse; note: string }>): void {
+  const order = [...failed].sort((x, y) => x.use.line - y.use.line || y.use.col - x.use.col);
+  const edits = new Map<number, Array<{ col: number; oldLen: number; newLen: number }>>();
+  for (const { use: u, note } of order) {
+    if (u.kind === "inner" && u.outerSame) continue;
+    const l = lines[u.line];
+    if (l === undefined) continue;
+    // 這一處裡面已經換過的（例如外層連結裡、不同影片的那一支）：長度跟著變
+    const inside = (edits.get(u.line) ?? []).filter((e) => e.col >= u.col && e.col < u.col + u.text.length);
+    const len = u.text.length + inside.reduce((d, e) => d + e.newLen - e.oldLen, 0);
+    const cur = l.slice(u.col, u.col + len);
+    // 確認那裡還是當初換上去的文字（裡面換過的話，至少開頭與網址那一段要一樣）
+    const tailLen = u.kind === "link" ? u.text.length - 1 - u.label.length : 0;
+    const same = inside.length ? cur.startsWith(u.text.slice(0, 1)) && cur.endsWith(u.text.slice(u.text.length - tailLen)) : cur === u.text;
+    if (!same) continue;
+    let to = u.kind === "link" ? `${cur.slice(1, cur.length - tailLen)}${note}` : u.kind === "linkTail" ? `]${note}` : `🎬 ${u.label}${note}`;
+    if (u.pipes) to = escapePipes(to);
+    lines[u.line] = l.slice(0, u.col) + to + l.slice(u.col + len);
+    edits.set(u.line, [...(edits.get(u.line) ?? []), { col: u.col, oldLen: len, newLen: to.length }]);
+  }
+}
+
+async function copyVideo(sink: ExportSink, media: AttemptMedia, from: string, to: string): Promise<void> {
+  if (sink.copyIn && media.diskPath) return sink.copyIn(to, await media.diskPath(from));
+  await sink.write(to, await media.blob(from));
 }
 
 /** 這一刷對話裡的附件，以及匯出到 appendix/ 的檔名（同名時加編號；副檔名用實際存的格式） */
@@ -62,7 +100,7 @@ export async function collectAttempts(
         (r) => r.attemptId === meta.id && sessionKey({ kind: r.sessionKind, node: r.nodePath, pid: r.problemId }) === key,
       );
       const dir = attemptDir(projectId, unit.session, meta.id);
-      out.push({ unit, meta, attempt, records: recs, readFile: (rel) => store.readBytes(joinPath(dir, rel)) });
+      out.push({ unit, meta, attempt, records: recs, readFile: (rel) => store.readBytes(joinPath(dir, rel)), media: attemptMedia(store, dir) });
     }
   }
   // 匯出整個專案時，已移除的節點的紀錄也一起匯出
@@ -82,7 +120,7 @@ export async function collectOrphan(store: FileStore, projectId: string, packTit
     const dir = attemptDir(projectId, o.ref, meta.id);
     // 原有的評分紀錄照樣帶上（節點不在了，紀錄還在）
     const recs = records.filter((r) => r.attemptId === meta.id && sessionKey({ kind: r.sessionKind, node: r.nodePath, pid: r.problemId }) === key);
-    out.push({ unit, meta, attempt, records: recs, readFile: (rel) => store.readBytes(joinPath(dir, rel)) });
+    out.push({ unit, meta, attempt, records: recs, readFile: (rel) => store.readBytes(joinPath(dir, rel)), media: attemptMedia(store, dir) });
   }
   return out;
 }
@@ -92,7 +130,12 @@ export interface ExportResult {
   rootName: string;
   location: string;
   reveal?: () => Promise<void>;
+  /** 沒有匯出成功的影片（白板上的影片、影片附件），完成時列給使用者看 */
+  warnings: string[];
 }
+
+/** 錯誤的簡短說明 */
+const reasonOf = (e: unknown) => ((e as Error)?.message || String(e)).replace(/\s+/g, " ").slice(0, 80);
 
 export async function exportMarkdown(opts: {
   pack: Pick<PackJson, "title">;
@@ -105,6 +148,7 @@ export async function exportMarkdown(opts: {
   const { pack, items, full, sink, renderer } = opts;
   const rootName = await sink.begin(safeName(pack.title));
   const used = new Set<string>();
+  const warnings: string[] = [];
   for (let i = 0; i < items.length; i++) {
     opts.onProgress?.(i, items.length);
     const { unit, meta, attempt, records } = items[i];
@@ -115,15 +159,52 @@ export async function exportMarkdown(opts: {
     used.add(dir.toLowerCase());
     // 紅筆：紅色 HTML 標記與註腳（精簡版、完整版都有）
     const marked = applyRedPen(attempt.markdown, attempt.annotations, "md").markdown;
-    const { text, files } = await transformNote(marked, attempt.figures, renderer);
-    await sink.write(`${dir}/note.md`, text);
-    for (const f of files) await sink.write(`${dir}/${f.path}`, f.data);
+    const media = items[i].media;
+    const { text, files, videos, missing, unconverted } = await transformNote(marked, attempt.figures, renderer, media);
+    for (const m of missing) warnings.push(`${dir}：影片 ${m.split("/").pop()} 找不到（匯出前就不見了）`);
+    for (const u of unconverted) warnings.push(`${dir}：${u}`);
+    // 白板上的影片（精簡版、完整版都有）：先複製，再寫 note.md。複製不了的那幾行改成文字說明、不放截圖，完成時列出來
+    const lines = text.split("\n");
+    const dropped = new Set<string>();
+    const copied = new Map<string, string>();
+    const failed: Array<{ use: VideoUse; note: string }> = [];
+    for (const v of videos) {
+      try {
+        await copyVideo(sink, media!, v.from, `${dir}/${v.to}`);
+        copied.set(v.from, v.to);
+      } catch (e) {
+        const why = reasonOf(e);
+        // 只有這種情況筆記裡會改成文字說明（Q81：完成畫面的標題不再寫「影片沒有匯出」，每一條自己說清楚）
+        warnings.push(`${dir}：影片 ${v.from.split("/").pop()} 沒有匯出（${why}；筆記裡改成文字說明）`);
+        for (const u of v.uses) {
+          failed.push({ use: u, note: `（影片沒有匯出：${escapeLinkText(why)}）` });
+          if (u.shot) dropped.add(u.shot);
+        }
+      }
+    }
+    replaceFailedUses(lines, failed);
+    await sink.write(`${dir}/note.md`, lines.join("\n"));
+    for (const f of files) if (!dropped.has(f.path)) await sink.write(`${dir}/${f.path}`, f.data);
     if (full) {
       const title = [...unit.crumbs, meta.name].join(" › ");
       // 對話附件（含手寫圖）放在 appendix/，chat.md 用連結指過去（SPEC §14.2）
       const links = new Map<string, string>();
       for (const { a, file } of appendixNames(attempt.chat)) {
         try {
+          if (a.kind === "video") {
+            // 影片：白板上也用到的，連到 media/ 那一份（不複製兩次）
+            const same = copied.get(a.path);
+            if (same) links.set(a.id, same);
+            else if (media) {
+              try {
+                await copyVideo(sink, media, a.path, `${dir}/appendix/${file}`);
+                links.set(a.id, `appendix/${file}`);
+              } catch (e) {
+                warnings.push(`${dir}：對話附件的影片 ${a.name} 沒有匯出（${reasonOf(e)}）`);
+              }
+            }
+            continue;
+          }
           if (!items[i].readFile) break;
           await sink.write(`${dir}/appendix/${file}`, await items[i].readFile!(a.path));
           links.set(a.id, `appendix/${file}`);
@@ -141,5 +222,5 @@ export async function exportMarkdown(opts: {
   }
   opts.onProgress?.(items.length, items.length);
   const done = await sink.finish();
-  return { attempts: items.length, rootName, ...done };
+  return { attempts: items.length, rootName, ...done, warnings };
 }

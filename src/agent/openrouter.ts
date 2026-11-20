@@ -4,7 +4,11 @@
  */
 import { DATA_POLICY_MESSAGE, FREE_QUOTA_MESSAGE, isFreeModel } from "../lib/freeModels";
 
-export type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+/** cache_control：要另外標記才快取的模型（例如 Claude）用，標在固定內容的結尾（SPEC §12.8） */
+export type ContentPart =
+  | { type: "text"; text: string; cache_control?: { type: "ephemeral" } }
+  | { type: "image_url"; image_url: { url: string } }
+  | { type: "video_url"; video_url: { url: string } };
 
 export interface ToolCall {
   id: string;
@@ -45,7 +49,7 @@ export function ensureActive(cfg: LlmConfig): void {
 export interface CompletionResult {
   message: { content: string | null; tool_calls?: ToolCall[]; reasoning?: string | null };
   finishReason: string | null;
-  usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+  usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number; prompt_tokens_details?: { cached_tokens?: number } };
 }
 
 export class LlmError extends Error {
@@ -152,21 +156,32 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(s);
 }
 
-const capsCache = new Map<string, { tools: boolean; images: boolean }>();
+export interface ModelCaps {
+  tools: boolean;
+  images: boolean;
+  /** 能直接看影片（模型清單的 input_modalities 有 video） */
+  video?: boolean;
+  /** 模型的上下文長度（token）；模型清單沒寫時是 undefined */
+  contextLength?: number;
+}
 
-/** 查詢模型能力（是否支援 tools、是否能讀圖）。查不到時回傳 undefined。 */
-export async function modelCapabilities(cfg: LlmConfig, model: string): Promise<{ tools: boolean; images: boolean } | undefined> {
+const capsCache = new Map<string, ModelCaps>();
+
+/** 查詢模型能力（是否支援 tools、是否能讀圖、上下文長度）。查不到時回傳 undefined。 */
+export async function modelCapabilities(cfg: LlmConfig, model: string): Promise<ModelCaps | undefined> {
   const key = `${cfg.baseUrl}|${model}`;
   if (capsCache.has(key)) return capsCache.get(key);
   cfg.guard?.();
   try {
     const res = await fetch(`${cfg.baseUrl.replace(/\/$/, "")}/models`, { signal: cfg.signal });
-    const json = (await res.json()) as { data?: Array<{ id: string; supported_parameters?: string[]; architecture?: { input_modalities?: string[] } }> };
+    const json = (await res.json()) as { data?: Array<{ id: string; context_length?: number; supported_parameters?: string[]; architecture?: { input_modalities?: string[] } }> };
     const m = json.data?.find((d) => d.id === model);
     if (!m) return undefined;
-    const caps = {
+    const caps: ModelCaps = {
       tools: (m.supported_parameters ?? []).includes("tools"),
       images: (m.architecture?.input_modalities ?? []).includes("image"),
+      video: (m.architecture?.input_modalities ?? []).includes("video"),
+      contextLength: typeof m.context_length === "number" && m.context_length > 0 ? m.context_length : undefined,
     };
     capsCache.set(key, caps);
     return caps;

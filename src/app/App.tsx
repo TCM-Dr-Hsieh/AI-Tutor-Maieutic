@@ -10,8 +10,9 @@ import ConsentDialog from "../components/ConsentDialog";
 import SettingsDialog from "../components/SettingsDialog";
 import { LlmError } from "../agent/openrouter";
 import { t } from "../i18n";
-import { aiAccessChanged, DEFAULT_SETTINGS, effectiveApiKey, hasAiConsent, isDefaultEndpoint, loadDevKey, loadSettings, saveSettings, type Settings } from "../lib/settings";
-import { loadSettingsWithKey, storeApiKey } from "../lib/secrets";
+import { aiAccessChanged, DEFAULT_SETTINGS, effectiveApiKey, hasAiConsent, isDefaultEndpoint, loadDevKey, loadSettings, saveSettings, semanticConfig, type Settings } from "../lib/settings";
+import { cancelPackIndex, restartPackIndex, setCurrentSemantic } from "../session/indexJobs";
+import { loadSettingsWithKey, storeApiKey, storeEmbeddingKey } from "../lib/secrets";
 import { filesFromZip } from "../pack/sources";
 import type { PackFiles } from "../pack/validate";
 import { loadProjectIndex } from "../projects/projectIndex";
@@ -80,6 +81,10 @@ export default function App() {
   const [index, setIndex] = useState<ProjectIndex | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
+  /** 語意搜尋的設定（沒有開啟時是 null）；同一份設定只算一次，封面頁的索引狀態不會一直重讀 */
+  const semantic = useMemo(() => semanticConfig(settings), [settings]);
+  // 目前的向量服務設定：撤回同意、關閉或換了服務時，用舊設定的索引工作立刻停止（SPEC §12.8）
+  useEffect(() => setCurrentSemantic(semantic), [semantic]);
   const [devKey, setDevKey] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -693,6 +698,7 @@ export default function App() {
             onNavigate={navigate}
             onStart={start}
             onDelete={() => setDialog({ kind: "delete", project: current })}
+            semantic={semantic}
           />
         ) : current ? (
           // 學習包讀不到（匯入未完成、檔案損壞）：封面頁會顯示原因與刪除按鈕
@@ -716,6 +722,9 @@ export default function App() {
           onDone={(p) => {
             setDialog(null);
             void refresh().then(() => selectProject(p.id));
+            // 開啟語意搜尋時，匯入或更新學習包後在背景建立索引（SPEC §12.8）
+            // 更新學習包時：舊版的工作停下來，再用新版重建
+            if (semantic && p.pack) void restartPackIndex(store, p.id, p.pack, semantic);
           }}
         />
       )}
@@ -730,11 +739,15 @@ export default function App() {
             if (aiBusyRef.current && aiAccessChanged(settingsRef.current, s)) sessionHandle.current?.stop();
             // 換了 API 網址、金鑰或撤回同意：進行中的 AI 請求在送出下一個請求前會停止（見 connect 的 guard）
             const keyChanged = s.apiKey !== settingsRef.current.apiKey;
+            const embeddingKeyChanged = s.semanticKey !== settingsRef.current.semanticKey;
             updateSettingsRef(s);
+            // 撤回向量服務的同意、關閉或換了服務：進行中的索引工作立刻停止，不等畫面更新
+            setCurrentSemantic(semanticConfig(s));
             saveSettings(s);
             setSettings(s);
             setDialog(null);
             if (keyChanged) void storeApiKey(s.apiKey).catch((e: unknown) => setError(`儲存金鑰失敗：${(e as Error).message}`));
+            if (embeddingKeyChanged) void storeEmbeddingKey(s.semanticKey).catch((e: unknown) => setError(`儲存向量服務的金鑰失敗：${(e as Error).message}`));
           }}
           onClose={() => setDialog(null)}
         />
@@ -762,6 +775,7 @@ export default function App() {
           onConfirm={async () => {
             setBusy(true);
             try {
+              cancelPackIndex(dialog.project.id);
               await deleteProject(store, dialog.project.id);
               setCurrentId(null);
               setTarget(HOME);

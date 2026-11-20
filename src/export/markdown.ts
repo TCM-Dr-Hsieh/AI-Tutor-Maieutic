@@ -6,8 +6,16 @@
  *   並在圖片後面用 HTML 註解註明（原始碼常含「-->」，不能直接放進 HTML 註解）
  * - 數學式、化學方程式保留 $...$ 原文
  * - PNG 畫不出來時（例如圖裡有網頁元素），改用 SVG
+ * - 影片（SPEC §9.2）：本機影片複製到 media/，白板上換成截圖（images/video-N.png）連到影片檔（帶 #t=開始,結束）；
+ *   截不到圖時用文字連結。線上影片換成連結（網址帶開始時間）
+ * - 圖檔與影片和白板顯示時一樣：不在程式碼裡的都算，不限整行（引文、清單、表格、句子中間、參照式；Q67、Q71、Q72），
+ *   位置由 markdown-it 記下（Q79、Q80）；連到這一刷圖檔、影片的連結改成匯出後的檔案（Q78）
  */
-import { FIGURE_LINE_RE, stripFigureMeta } from "../figure/svgFile";
+import { stripFigureMeta } from "../figure/svgFile";
+import { hasTimeRange, linkSafeUrl, onlineOpen, rangeText, videoRefOf, type VideoRef } from "../figure/video";
+import { linkTextOf, markdownSpans, normalizeNewlines, type MarkdownSpan } from "../lib/markdown";
+import { codeBlocks } from "../pack/markdown";
+import { hasOwnTime } from "../pack/onlineVideo";
 import type { AssessmentRecord } from "../session/analytics";
 import type { ChatMessage } from "../session/types";
 
@@ -16,6 +24,84 @@ export interface ExportRenderer {
   svgToPng(svg: string): Promise<Uint8Array | null>;
   /** 程式碼區塊 → SVG；畫不出來回傳 null */
   blockSvg(lang: "mermaid" | "smiles" | "reaction", code: string): Promise<string | null>;
+  /** 影片截圖（PNG）；截不到回傳 null。沒有時影片只用文字連結 */
+  videoFrame?(url: string, start?: number): Promise<Uint8Array | null>;
+}
+
+/** 這一刷資料夾裡的影片（白板影片、影片附件）：路徑相對於這一刷的資料夾 */
+export interface ExportMedia {
+  exists(rel: string): Promise<boolean>;
+  /** 播放網址（截圖用）；用完 release */
+  url(rel: string): Promise<{ url: string; release(): void }>;
+}
+
+/**
+ * 白板上用到一支影片的一處：note.md 的第幾行、第幾個字（0 起算）、換成的文字、說明（已跳脫）、截圖。
+ * kind：沒有是影片本身（失敗時換成「🎬 說明（影片沒有匯出：原因）」）；link 是連到影片的連結，text 是整個連結、
+ * label 是連結文字（失敗時換成「連結文字（影片沒有匯出：原因）」，Q84）；linkTail 是連結文字跨行、只記得網址那一段的連結；
+ * inner 是寫在連結文字裡的影片（匯出成純文字「🎬 說明」，不另外加連結，Q88）：outerSame 表示外層連結連到同一支影片，
+ * 失敗時由外層連結寫原因（只寫一次）。
+ * pipes：在表格的儲存格裡（換上去的說明要把「|」寫成 \|）。
+ */
+export interface VideoUse {
+  line: number;
+  col: number;
+  text: string;
+  label: string;
+  shot?: string;
+  kind?: "link" | "linkTail" | "inner";
+  outerSame?: boolean;
+  pipes?: boolean;
+}
+
+/** 表格的儲存格裡：還沒跳脫的「|」寫成 \|（不然會把表格切開；Q83） */
+export function escapePipes(text: string): string {
+  return text.replace(/(?<!\\)\|/g, "\\|");
+}
+
+/**
+ * 寫進 Markdown 連結的網址：會讓連結提早結束或斷掉的字元編碼回去（括號、空白、< >；Q90）。
+ * 匯出時網址先解碼過（%29 → )），瀏覽器的網址格式也不會把括號編碼回去。
+ */
+export function linkUrl(url: string): string {
+  return linkSafeUrl(url);
+}
+
+/**
+ * 本機影片的網址有沒有寫時間（#t=開始,結束）：和白板讀時間（videoRefOf → parseTimeRange）同一個規則（Q103）。
+ * 0 也算（#t=0 是指定從頭播；Q96）；空白的 #t=（Q102），或只要一端無效（#t=10,invalid）整段都不算。
+ */
+function hasLocalTime(target: string): boolean {
+  const at = target.indexOf("#");
+  return at >= 0 && hasTimeRange(target.slice(at + 1));
+}
+
+/** 兩個網址是不是同一個：先整理成瀏覽器的標準寫法（空白 → %20 等）再比；不是網址的照字串比（Q99） */
+function sameUrl(a: string, b: string): boolean {
+  const canon = (u: string) => {
+    try {
+      return new URL(u).href;
+    } catch {
+      return u;
+    }
+  };
+  return canon(a) === canon(b);
+}
+
+/** 相對路徑的標準寫法：去掉開頭與中間的 ./（Q85） */
+function tidyPath(p: string): string {
+  return p.replace(/^(?:\.\/)+/, "").replace(/\/(?:\.\/)+/g, "/");
+}
+
+/** 匯出時要複製的影片：from 相對於這一刷的資料夾，to 相對於匯出的這一刷資料夾 */
+export interface ExportVideo {
+  from: string;
+  to: string;
+  /**
+   * 白板上用到這支影片的地方。複製失敗時只把記下的那個位置換成說明
+   * （同一行的其他內容，例如引文的「> 」、清單符號、內容相同的範例，照留；Q74）。
+   */
+  uses: VideoUse[];
 }
 
 export interface ExportFile {
@@ -24,15 +110,50 @@ export interface ExportFile {
 }
 
 const BLOCK_LABEL: Record<string, string> = { mermaid: "工具圖", smiles: "結構式", reaction: "反應式" };
-const FENCE_RE = /^(\s*)(`{3,}|~{3,})\s*([\w-]*)\s*$/;
 
-/** 白板的 Markdown → 匯出的 note.md 與圖檔。 */
-export async function transformNote(markdown: string, figures: Record<string, string>, r: ExportRenderer): Promise<{ text: string; files: ExportFile[] }> {
+/** 影片在匯出檔裡的說明文字：說明（0:30–0:45） */
+function videoLabel(ref: VideoRef): string {
+  const range = rangeText(ref.start, ref.end);
+  const name = ref.caption.trim() || (ref.online ? "線上影片" : ref.src.split("/").pop() ?? "影片");
+  return `${name}${range ? `（${range}）` : ""}`;
+}
+
+/** 匯出的影片檔名：原本的檔名（去掉不能用的字元），同名時加編號 */
+function exportVideoName(src: string, used: Set<string>): string {
+  const file = src.split("/").pop() ?? "video.mp4";
+  const ext = /\.([a-z0-9]+)$/i.exec(file)?.[1] ?? "mp4";
+  const base = file.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|\u0000-\u001f#%]/g, " ").trim() || "video";
+  let name = `${base}.${ext}`;
+  for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base}（${n}）.${ext}`;
+  used.add(name.toLowerCase());
+  return `media/${name}`;
+}
+
+/**
+ * 白板的 Markdown → 匯出的 note.md 與圖檔；videos 是要另外複製的影片檔（大檔，不放進 files），
+ * missing 是白板上用到、但匯出前就找不到的本機影片；unconverted 是對不回原文、沒有轉換的影片、圖檔與連結（都在完成時列出來）。
+ * 程式碼區塊（工具圖、結構式、反應式以外）的內容原樣保留：裡面的圖片、影片語法只是範例，不轉換。
+ * 哪裡是圖片、連結，由 markdown-it 記下的確切位置決定（markdownSpans；Q79、Q80），只換那幾個位置。
+ */
+export async function transformNote(
+  markdown: string,
+  figures: Record<string, string>,
+  r: ExportRenderer,
+  media?: ExportMedia,
+): Promise<{ text: string; files: ExportFile[]; videos: ExportVideo[]; missing: string[]; unconverted: string[] }> {
+  // 換行統一成 LF（和 markdown-it 一樣；CRLF 的原文位置才對得上，Q87）
+  markdown = normalizeNewlines(markdown);
   const files: ExportFile[] = [];
+  const videos: ExportVideo[] = [];
+  const missing: string[] = [];
+  const unconverted: string[] = [];
   const out: string[] = [];
   const lines = markdown.split("\n");
   let block = 0;
+  let videoNo = 0;
   const done = new Map<string, string>();
+  const videoTarget = new Map<string, string | null>();
+  const videoNames = new Set<string>();
 
   const addImage = async (base: string, svg: string): Promise<string> => {
     const png = await r.svgToPng(svg);
@@ -44,54 +165,201 @@ export async function transformNote(markdown: string, figures: Record<string, st
     return `images/${base}.svg`;
   };
 
+  /** 這一刷的圖檔（路徑原樣或解碼後的寫法）；不是的回傳 null */
+  const figurePath = (raw: string, decoded: string): string | null =>
+    [raw, decoded, tidyPath(raw), tidyPath(decoded)].find((p) => figures[p] !== undefined) ?? null;
+  /** 匯出一張圖檔（只匯出一次）：回傳顯示用的 images/x.png 與原始 SVG images/_source/x.svg */
+  const exportFigure = async (path: string): Promise<{ shown: string; source: string }> => {
+    const svg = figures[path];
+    const base = path.replace(/^figures\//, "").replace(/\.svg$/i, "");
+    let shown = done.get(path);
+    if (!shown) {
+      shown = await addImage(base, stripFigureMeta(svg));
+      files.push({ path: `images/_source/${base}.svg`, data: svg });
+      done.set(path, shown);
+    }
+    return { shown, source: `images/_source/${base}.svg` };
+  };
+  /** 這一刷的一支本機影片匯出後的位置（第一次用到時決定、排進要複製的清單）；找不到回傳 null */
+  const videoTargetOf = async (src: string): Promise<string | null> => {
+    let target = videoTarget.get(src);
+    if (target === undefined) {
+      target = media && (await media.exists(src).catch(() => false)) ? exportVideoName(src, videoNames) : null;
+      videoTarget.set(src, target);
+      if (target) videos.push({ from: src, to: target, uses: [] });
+    }
+    if (!target && !missing.includes(src)) missing.push(src);
+    return target;
+  };
+
+  /** 白板上的一段影片 → 匯出檔裡的文字（截圖連到影片檔、文字連結，或「影片檔不見了」）；本機影片另外記下用到的地方 */
+  const videoOut = async (video: VideoRef, inner?: { outerSame: boolean }): Promise<{ text: string; use?: VideoUse }> => {
+    const label = escapeLinkText(videoLabel(video));
+    // 寫在連結文字裡的影片：連結裡不能再放連結（外層連結會壞掉），所以只寫「🎬 說明」，外層連結照常有效（Q88）
+    if (video.online) return { text: inner ? `🎬 ${label}` : `[🎬 ${label}](${linkUrl(onlineOpen(video).url)})` };
+    const target = await videoTargetOf(video.src);
+    if (!target) return { text: `🎬 ${label}（影片檔不見了：${escapeLinkText(video.src)}）` };
+    if (inner) {
+      const use: VideoUse = { line: 0, col: 0, text: `🎬 ${label}`, label, kind: "inner", outerSame: inner.outerSame };
+      videos.find((v) => v.from === video.src)!.uses.push(use);
+      return { text: use.text, use };
+    }
+    const href = `${linkPath(target)}${video.start || video.end ? `#t=${video.start ?? 0}${video.end ? `,${video.end}` : ""}` : ""}`;
+    let png: Uint8Array | null = null;
+    if (r.videoFrame && media) {
+      const m = await media.url(video.src).catch(() => null);
+      try {
+        png = m ? await r.videoFrame(m.url, video.start).catch(() => null) : null;
+      } finally {
+        m?.release();
+      }
+    }
+    const use: VideoUse = { line: 0, col: 0, text: "", label };
+    videos.find((v) => v.from === video.src)!.uses.push(use);
+    if (png) {
+      use.shot = `images/video-${++videoNo}.png`;
+      files.push({ path: use.shot, data: png });
+      use.text = `[![🎬 ${label}](${use.shot})](${href})`;
+    } else use.text = `[🎬 ${label}](${href})`;
+    return { text: use.text, use };
+  };
+
+  /** 一個圖片或連結要換成什麼（不用換回傳 null；對不回原文時記進 unconverted） */
+  const replacementOf = async (sp: MarkdownSpan): Promise<{ text: string; use?: VideoUse } | null> => {
+    if (sp.kind === "autolink") return null;
+    const rawSrc = String(sp.token.attrGet(sp.kind === "image" ? "src" : "href") ?? "");
+    const target = linkTextOf(rawSrc);
+    const title = String(sp.token.attrGet("title") ?? "");
+    if (sp.kind === "image") {
+      const video = videoRefOf(target, title || null, sp.token.content);
+      const fig = video ? null : figurePath(rawSrc, target);
+      if (!video && !fig) return null;
+      if (sp.line < 0) {
+        const name = video ? (video.online ? video.src : video.src.split("/").pop()) : fig!.split("/").pop();
+        unconverted.push(`第 ${sp.blockLine + 1} 行附近的${video ? "影片" : "圖檔"} ${name} 沒有轉換（白板上的寫法匯出認不出來）`);
+        return null;
+      }
+      if (video) {
+        if (!sp.parentLink) return videoOut(video);
+        // 外層連結連到同一支本機影片：失敗時由外層寫原因
+        const outer = spanOf.get(sp.parentLink);
+        const outerVideo = videoRefOf(linkTextOf(String(sp.parentLink.attrGet("href") ?? "")), null, "");
+        return videoOut(video, { outerSame: !!outer && outer.line >= 0 && !!outerVideo && !outerVideo.online && outerVideo.src === video.src });
+      }
+      return { text: `![${sp.token.content}](${(await exportFigure(fig!)).shown})` }; // 說明照原文（token.content 是原本的寫法）
+    }
+    // 連結：連到這一刷的圖檔、本機影片時，改成匯出後的檔案（Q78）；只換網址那一段（標籤照留）
+    const fig = figurePath(rawSrc, target);
+    let local = fig ? null : videoRefOf(target, null, "");
+    const tail = (href: string) => `](${linkUrl(href)}${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})`;
+    /**
+     * 外層連到同一支影片、自己沒寫時間：用連結文字裡那支影片的起訖（顯示的範圍和連結一致；Q92）。
+     * 寫了時間就照它的，就算是 0（#t=0、?t=0 是指定從頭播；Q96）。
+     */
+    const innerRange = (own: VideoRef): VideoRef | undefined =>
+      (innerOf.get(sp.token) ?? [])
+        .map((im) => videoRefOf(linkTextOf(String(im.token.attrGet("src") ?? "")), String(im.token.attrGet("title") ?? "") || null, im.token.content))
+        .find((v): v is VideoRef => !!v && v.online === own.online && sameUrl(v.src, own.src) && !!(v.start || v.end));
+    if (local && !local.online && !hasLocalTime(target)) {
+      const inner = innerRange(local);
+      if (inner) local = { ...local, start: inner.start, end: inner.end };
+    }
+    if (local?.online) {
+      // 線上影片（Q96）：網址自己沒有時間（拿掉時間後和原本一樣）才帶上裡面那支的起訖；其他情況連結照原樣
+      // 外層有沒有自己的時間：直接看網址裡的時間參數（和拿掉時間的 splitOwnRange 同一套規則；只有 #intro 不算；Q101）
+      const inner = !hasOwnTime(target) && sp.line >= 0 ? innerRange(local) : undefined;
+      return inner ? { text: tail(onlineOpen(inner).url) } : null;
+    }
+    if (!fig && !local) return null;
+    if (sp.line < 0) {
+      unconverted.push(`第 ${sp.blockLine + 1} 行附近連到${fig ? "圖檔" : "影片"} ${(fig ?? local!.src).split("/").pop()} 的連結沒有改（白板上的寫法匯出認不出來）`);
+      return null;
+    }
+    if (fig) return { text: tail(linkPath((await exportFigure(fig)).source)) };
+    const to = await videoTargetOf(local!.src);
+    if (!to) return null; // 影片檔不見了：連結照留，完成時列出來
+    // 連到影片的連結也記下用到的地方：複製失敗時換成文字說明（Q84）
+    const use: VideoUse = { line: 0, col: 0, text: "", label: "", kind: sp.linkStart >= 0 ? "link" : "linkTail" };
+    videos.find((v) => v.from === local!.src)!.uses.push(use);
+    return { text: tail(`${linkPath(to)}${local!.start || local!.end ? `#t=${local!.start ?? 0}${local!.end ? `,${local!.end}` : ""}` : ""}`), use };
+  };
+
+  // 哪幾行是程式碼：和白板顯示時同一個 markdown-it 判斷（``` 後面帶屬性、~~~、縮排程式碼、引文與列表裡的程式碼；Q62）
+  const codeAt = new Map(codeBlocks(lines).map((b) => [b.start, b]));
+  // 每一行要換的地方（markdown-it 記下的確切位置）
+  const spansAt = new Map<number, MarkdownSpan[]>();
+  const allSpans = markdownSpans(markdown);
+  const spanOf = new Map(allSpans.map((sp) => [sp.token, sp]));
+  /** 連結文字裡的圖片（外層 link_open → 裡面的圖片） */
+  const innerOf = new Map<MarkdownSpan["token"], MarkdownSpan[]>();
+  for (const sp of allSpans) if (sp.kind === "image" && sp.parentLink) innerOf.set(sp.parentLink, [...(innerOf.get(sp.parentLink) ?? []), sp]);
+  for (const sp of allSpans) {
+    if (sp.line < 0) {
+      await replacementOf(sp); // 只記進 unconverted
+      continue;
+    }
+    spansAt.set(sp.line, [...(spansAt.get(sp.line) ?? []), sp]);
+  }
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const fig = FIGURE_LINE_RE.exec(line);
-    if (fig) {
-      const [, caption, path] = fig;
-      const svg = figures[path];
-      if (!svg) {
-        out.push(line);
-        continue;
-      }
-      const base = path.replace(/^figures\//, "").replace(/\.svg$/i, "");
-      let target = done.get(path);
-      if (!target) {
-        target = await addImage(base, stripFigureMeta(svg));
-        files.push({ path: `images/_source/${base}.svg`, data: svg });
-        done.set(path, target);
-      }
-      out.push(`![${caption}](${target})`);
+    // 程式碼區塊：先判斷（區塊裡的 ![…](…) 是範例，不是白板上的圖或影片）
+    const code = codeAt.get(i);
+    if (code) {
+      const lang = code.lang;
+      // 工具圖、結構式、反應式畫成圖片；其他程式碼（以及沒有結尾、一路到檔案結尾的）原樣保留
+      if ((lang === "mermaid" || lang === "smiles" || lang === "reaction") && !code.runsToEnd) {
+        block++;
+        const base = `block-${block}`;
+        const svg = await r.blockSvg(lang, code.content);
+        files.push({ path: `images/_source/${base}.${lang}`, data: code.content });
+        if (svg) {
+          const target = await addImage(base, svg);
+          // 在引文、列表裡的區塊：圖片留在原本的位置（第二行的列表符號換成空白，不會多出一個項目）
+          const prefix = /^(.*?)(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
+          const cont = prefix.replace(/[^>\s]/g, " ");
+          out.push(`${prefix}![${BLOCK_LABEL[lang]}](${target})`, `${cont}<!-- ${BLOCK_LABEL[lang]}的原始碼：images/_source/${base}.${lang} -->`);
+        } else out.push(...lines.slice(code.start, code.end)); // 畫不出來：保留原始碼區塊
+      } else out.push(...lines.slice(code.start, code.end));
+      i = code.end - 1;
       continue;
     }
-    const fence = FENCE_RE.exec(line);
-    const lang = fence?.[3].toLowerCase();
-    if (fence && (lang === "mermaid" || lang === "smiles" || lang === "reaction")) {
-      // 找結尾
-      let j = i + 1;
-      while (j < lines.length && !(lines[j].trim().startsWith(fence[2]) && !lines[j].trim().slice(fence[2].length).trim())) j++;
-      if (j >= lines.length) {
-        out.push(line);
-        continue;
+    // 白板上的影片、圖檔與連到它們的連結：不在程式碼裡的都算（引文、清單、表格、句子中間、參照式），原地換掉
+    let result = "";
+    let last = 0;
+    const applied: Array<{ from: number; to: number; len: number }> = [];
+    /** 原文這一行的第幾個字，在換過之後的 note.md 那一行是第幾個字 */
+    const outCol = (col: number) => applied.reduce((c, a) => (a.to <= col ? c + a.len - (a.to - a.from) : c), col);
+    for (const sp of (spansAt.get(i) ?? []).sort((x, y) => x.from - y.from)) {
+      if (sp.from < last) continue;
+      const piece = await replacementOf(sp);
+      if (!piece) continue;
+      // 表格的儲存格裡：換上去的文字把「|」寫成 \|（Q83）
+      const text = sp.inTable ? escapePipes(piece.text) : piece.text;
+      result += line.slice(last, sp.from);
+      const at = result.length;
+      result += text;
+      // 記下確切的位置（第幾行、第幾個字）：複製失敗時換的就是這一處（Q74）
+      if (piece.use) {
+        const use = piece.use;
+        use.line = out.length;
+        if (sp.inTable) use.pipes = true;
+        if (use.kind === "link") {
+          // 整個連結：從「[」到網址結尾（連結文字裡換過的圖片也算在內）
+          use.col = outCol(sp.linkStart);
+          use.text = result.slice(use.col);
+          use.label = result.slice(use.col + 1, at);
+        } else {
+          use.col = at;
+          use.text = text;
+        }
       }
-      const code = lines.slice(i + 1, j).join("\n");
-      block++;
-      const base = `block-${block}`;
-      const svg = await r.blockSvg(lang, code);
-      files.push({ path: `images/_source/${base}.${lang}`, data: code });
-      if (svg) {
-        const target = await addImage(base, svg);
-        out.push(`![${BLOCK_LABEL[lang]}](${target})`, `<!-- ${BLOCK_LABEL[lang]}的原始碼：images/_source/${base}.${lang} -->`);
-      } else {
-        // 畫不出來：保留原始碼區塊
-        out.push(...lines.slice(i, j + 1));
-      }
-      i = j;
-      continue;
+      applied.push({ from: sp.from, to: sp.to, len: text.length });
+      last = sp.to;
     }
-    out.push(line);
+    out.push(result + line.slice(last));
   }
-  return { text: out.join("\n"), files };
+  return { text: out.join("\n"), files, videos, missing, unconverted };
 }
 
 const MODE_NAME: Record<string, string> = {
@@ -122,11 +390,11 @@ export function linkPath(rel: string): string {
  * 檔名當成連結文字：會改變行內格式的字元都用反斜線跳脫（CommonMark 允許跳脫任何 ASCII 標點）。
  * 方括號不跳脫連結會斷；* _ ~ 會變成強調或刪除線；` 會變成程式碼；$ 會被當成數學式；< > & 會被當成 HTML。
  */
-function escapeLinkText(text: string): string {
+export function escapeLinkText(text: string): string {
   return text.replace(/[\\[\]`*_~$<>&]/g, (c) => `\\${c}`);
 }
 
-/** 完整版：這一刷的 AI 對話。links：附件 id → appendix/ 裡的相對路徑 */
+/** 完整版：這一刷的 AI 對話。links：附件 id → appendix/（或 media/）裡的相對路徑 */
 export function chatMarkdown(title: string, chat: ChatMessage[], links: Map<string, string> = new Map()): string {
   const parts = [`# ${title}：AI 對話`, ""];
   if (!chat.length) parts.push("（沒有對話）");

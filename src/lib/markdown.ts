@@ -11,6 +11,8 @@ import type { MarkdownIt as MarkdownItT, StateBlock, StateInline, Token } from "
 import katex from "katex";
 import "katex/contrib/mhchem";
 
+import { rangeText, videoRefOf } from "../figure/video";
+
 export type AssetResolver = (path: string) => string | undefined;
 
 export function renderTex(tex: string, display: boolean): string {
@@ -142,6 +144,14 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   // markdown-it 會把路徑編碼（空格 → %20），對照表裡存的是原本的路徑，所以兩種都查
   const src = String(token.attrGet("src") ?? "");
   const raw = safeDecodeUri(src);
+  // 白板裡的影片（SPEC §9.2）：先放佔位，閱讀模式再換成播放器（hydrateVideos）；其他地方顯示文字說明
+  const title = token.attrGet("title");
+  const video = videoRefOf(raw, title == null ? null : String(title), token.content);
+  if (video) {
+    const range = rangeText(video.start, video.end);
+    const label = `🎬 影片：${video.caption || (video.online ? video.src : video.src.split("/").pop())}${range ? `（${range}）` : ""}`;
+    return `<span class="wb-video-slot" data-video="${escapeHtml(JSON.stringify(video))}">${escapeHtml(label)}</span>`;
+  }
   const resolver = (env as { resolveAsset?: AssetResolver }).resolveAsset;
   const url = resolver?.(src) ?? (raw !== src ? resolver?.(raw) : undefined);
   if (url) token.attrSet("src", url);
@@ -156,6 +166,250 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
  */
 export function parseMarkdown(text: string, references?: MarkdownReferences): Token[] {
   return scanMd.parse(text, references ? { references: { ...references } } : {});
+}
+
+/**
+ * 匯出與紅筆用的解析器：規則和顯示時一樣，另外記下圖片、連結在原文的確切位置（Q79、Q80）。
+ * token.meta.span 是相對於所在 inline 的 content 的 [開始, 結束)；連結另記標籤結尾「]」的位置（labelEnd）。
+ * 位置由 markdown-it 自己的規則決定：連結標題、行內程式碼、表格儲存格、參照式、說明裡的中括號都和顯示時一致。
+ * 另外記下參照式定義涵蓋的行（Q82），與表格每一列在原文從哪裡開始（Q83）。
+ */
+interface SpanEnv {
+  definitions?: Array<[number, number]>;
+  tableRows?: Map<number, number>;
+  tables?: Array<[number, number]>;
+}
+const spanMd = createMarkdownIt();
+spanMd.core.ruler.disable("text_join");
+type RuleList<F> = { __rules__: Array<{ name: string; fn: F; alt: string[] }> };
+for (const name of ["image", "link", "autolink"] as const) {
+  const rule = (spanMd.inline.ruler as unknown as RuleList<(state: StateInline, silent: boolean) => boolean>).__rules__.find((r) => r.name === name);
+  if (!rule) continue;
+  const fn = rule.fn;
+  spanMd.inline.ruler.at(name, (state: StateInline, silent: boolean) => {
+    const start = state.pos;
+    const at = state.tokens.length;
+    const labelEnd = name === "link" && !silent ? state.md.helpers.parseLinkLabel(state, start, true) : -1;
+    const ok = fn(state, silent);
+    if (ok && !silent) {
+      // 前面累積的文字會先寫成一個 text token，所以從 at 之後找圖片（或 link_open）
+      const tok = state.tokens.slice(at).find((t) => t.type === (name === "image" ? "image" : "link_open"));
+      if (tok) tok.meta = { ...(tok.meta ?? {}), kind: name, span: [start, state.pos], labelEnd };
+    }
+    return ok;
+  });
+}
+for (const name of ["reference", "table"] as const) {
+  const rule = (spanMd.block.ruler as unknown as RuleList<(state: StateBlock, startLine: number, endLine: number, silent: boolean) => boolean>).__rules__.find(
+    (r) => r.name === name,
+  );
+  if (!rule) continue;
+  const fn = rule.fn;
+  spanMd.block.ruler.at(
+    name,
+    (state: StateBlock, startLine: number, endLine: number, silent: boolean) => {
+      const ok = fn(state, startLine, endLine, silent);
+      if (ok && !silent) {
+        const env = state.env as SpanEnv;
+        if (name === "reference") (env.definitions ??= []).push([startLine, state.line]);
+        else {
+          (env.tables ??= []).push([startLine, state.line]);
+          for (let l = startLine; l < state.line; l++) (env.tableRows ??= new Map()).set(l, state.bMarks[l] + state.tShift[l]);
+        }
+      }
+      return ok;
+    },
+    { alt: rule.alt },
+  );
+}
+
+/** 白板上的一個圖片或連結在原文的位置 */
+export interface MarkdownSpan {
+  kind: "image" | "link" | "autolink";
+  /** image 是圖片的 token；link、autolink 是 link_open */
+  token: Token;
+  /**
+   * 原文的第幾行、從第幾個字到第幾個字（0 起算，結束不含；同一行）：圖片與 autolink 是整段，
+   * 連結是網址那一段（標籤結尾的「]」到最後，例如 `](figures/a.svg)`、`][名稱]`）。對不回原文（例如跨行）時 line = -1。
+   */
+  line: number;
+  from: number;
+  to: number;
+  /** 連結：開頭「[」在同一行的第幾個字（連結文字跨行時 -1） */
+  linkStart: number;
+  /** 在表格的儲存格裡（換上去的文字要把「|」寫成 \|，不然會把表格切開；Q83） */
+  inTable: boolean;
+  /** 圖片在連結的文字裡（[![說明](media/a.mp4)](下載網址)）：外層連結的 link_open（Q88）；不在連結裡是 null */
+  parentLink: Token | null;
+  /** 所在那一段的第一行（訊息用） */
+  blockLine: number;
+}
+
+/** 白板 Markdown 的版面：圖片與連結的位置、參照式定義涵蓋的行（[開始, 結束)） */
+export interface MarkdownLayout {
+  spans: MarkdownSpan[];
+  definitions: Array<[number, number]>;
+  /** 表格涵蓋的行（[開始, 結束)；開始是表頭、下一行是分隔列；Q89） */
+  tables: Array<[number, number]>;
+  /**
+   * 表格的表頭與資料列：最後一個「會顯示的」儲存格內容結尾在原文的第幾個字（Q93：資料列多寫的欄 markdown-it 不顯示，
+   * 表頭有幾欄就算到第幾欄；欄數比表頭少的，是最後一個有寫的格子）
+   */
+  tableInsert: Map<number, number>;
+  /** 資料列多寫的欄（不顯示）從原文的第幾個字開始（那一格前面的「|」；Q97）；沒有多寫的列不在裡面 */
+  tableHidden: Map<number, number>;
+}
+
+/** 換行統一成 LF（markdown-it 解析前也這樣做；不然 CRLF 的原文從第二行起位置都差一個字，Q87） */
+export function normalizeNewlines(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+/** inline 的一行內容在原文那一行的哪裡開始（引文符號、清單符號、縮排在前面） */
+function baseCol(raw: string, contentLine: string): number {
+  if (raw.endsWith(contentLine)) return raw.length - contentLine.length;
+  const trimmed = raw.trimEnd();
+  if (trimmed.endsWith(contentLine)) return trimmed.length - contentLine.length;
+  return raw.indexOf(contentLine);
+}
+
+/**
+ * 表格的一列照 markdown-it 的方法切成儲存格（escapedSplit：\| 不切、反斜線拿掉；頭尾的空欄去掉），
+ * 每一格的內容（trim 之後）與每個字在這一列原文的位置。
+ */
+function tableCells(row: string): Array<{ content: string; pos: number[]; seg: number }> {
+  const cells: Array<{ text: string; pos: number[]; seg: number }> = [];
+  let text = "";
+  let pos: number[] = [];
+  let seg = 0;
+  let escaped = false;
+  for (let i = 0; i < row.length; i++) {
+    const ch = row[i];
+    if (ch === "|" && !escaped) {
+      cells.push({ text, pos, seg });
+      text = "";
+      pos = [];
+      seg = i + 1;
+      escaped = false;
+      continue;
+    }
+    if (ch === "|") {
+      // \| ：拿掉前面的反斜線，留下 |
+      text = text.slice(0, -1);
+      pos.pop();
+    }
+    text += ch;
+    pos.push(i);
+    escaped = ch === "\\";
+  }
+  cells.push({ text, pos, seg });
+  if (cells.length && cells[0].text === "") cells.shift();
+  if (cells.length && cells[cells.length - 1].text === "") cells.pop();
+  return cells.map(({ text: t, pos: p, seg: g }) => {
+    const lead = t.length - t.trimStart().length;
+    const content = t.trim();
+    return { content, pos: p.slice(lead, lead + content.length), seg: g };
+  });
+}
+
+/**
+ * 白板 Markdown 裡每個圖片、連結在原文的確切位置（程式碼裡的不算），與參照式定義涵蓋的行。
+ * 表格的儲存格：照 markdown-it 切欄的方法算出每一格每個字在原文的位置（包括 \|；Q83）。
+ */
+export function markdownLayout(source: string): MarkdownLayout {
+  const text = normalizeNewlines(source);
+  const lines = text.split("\n");
+  const lineStart: number[] = [];
+  let at = 0;
+  for (const l of lines) {
+    lineStart.push(at);
+    at += l.length + 1;
+  }
+  const env: SpanEnv = {};
+  const tokens = spanMd.parse(text, env as Record<PropertyKey, unknown>);
+  const out: MarkdownSpan[] = [];
+  const none = { line: -1, from: -1, to: -1 };
+  let row = -1;
+  let cells: Array<{ content: string; pos: number[]; seg: number }> = [];
+  let rowStart = 0;
+  let cell = 0;
+  let headCount = -1;
+  const tableInsert = new Map<number, number>();
+  const tableHidden = new Map<number, number>();
+  for (const t of tokens) {
+    if (t.type === "table_open") headCount = -1;
+    if (t.type === "tr_open" && t.map) {
+      row = t.map[0];
+      const abs = env.tableRows?.get(row);
+      const raw = lines[row] ?? "";
+      const begin = abs === undefined ? -1 : abs - lineStart[row];
+      // markdown-it 用的是 getLine(...).trim()：從這一列內容的開頭（引文符號、縮排之後）到結尾
+      const body = begin >= 0 ? raw.slice(begin) : "";
+      rowStart = begin + (body.length - body.trimStart().length);
+      cells = begin >= 0 ? tableCells(body.trim()) : [];
+      cell = 0;
+      // 第一列是表頭：它的欄數就是表格的欄數（資料列多寫的欄不顯示）
+      if (headCount < 0) headCount = cells.length;
+      const last = cells[Math.min(headCount, cells.length) - 1];
+      if (last && begin >= 0) tableInsert.set(row, rowStart + (last.pos.length ? last.pos[last.pos.length - 1] + 1 : last.seg));
+      if (begin >= 0 && cells.length > headCount && headCount > 0) tableHidden.set(row, rowStart + cells[headCount].seg - 1);
+    }
+    if (t.type !== "inline" || !t.children) continue;
+    const content = t.content;
+    let first: number;
+    /** content 的第 j 個字在原文的哪一行、第幾個字；對不回時 null */
+    let where: (j: number) => { line: number; col: number } | null;
+    let inTable = false;
+    if (t.map) {
+      first = t.map[0];
+      const starts = [0];
+      for (let i = 0; i < content.length; i++) if (content[i] === "\n") starts.push(i + 1);
+      const bases = content.split("\n").map((cl, k) => baseCol(lines[first + k] ?? "", cl));
+      where = (j) => {
+        let k = 0;
+        while (k + 1 < starts.length && starts[k + 1] <= j) k++;
+        return bases[k] < 0 ? null : { line: first + k, col: bases[k] + j - starts[k] };
+      };
+    } else {
+      // 表格的儲存格（markdown-it 不記行號）：照順序對到這一列切出來的那一格
+      first = row;
+      inTable = true;
+      const c = cells[cell++];
+      const ok = !!c && c.content === content && row >= 0;
+      where = (j) => (ok && j < c.pos.length ? { line: row, col: rowStart + c.pos[j] } : ok && j === c.pos.length && j > 0 ? { line: row, col: rowStart + c.pos[j - 1] + 1 } : null);
+    }
+    const locate = (s: number, e: number): { line: number; from: number; to: number } => {
+      const piece = content.slice(s, e);
+      const a = where(s);
+      const z = e > s ? where(e - 1) : a;
+      if (!a || !z || a.line !== z.line || piece.includes("\n")) return none;
+      const from = a.col;
+      const to = e > s ? z.col + 1 : a.col;
+      const rawPiece = lines[a.line]?.slice(from, to) ?? "";
+      // 確認原文那裡真的是這一段（表格裡的 \| 照 markdown-it 的方法還原後比對；對不上就當作找不到，不會換錯地方）
+      return (inTable ? rawPiece.replace(/\\\|/g, "|") : rawPiece) === piece ? { line: a.line, from, to } : none;
+    };
+    const openLinks: Token[] = [];
+    for (const c of t.children) {
+      if (c.type === "link_close") openLinks.pop();
+      const meta = c.meta as { kind?: MarkdownSpan["kind"]; span?: [number, number]; labelEnd?: number } | null;
+      const parentLink = openLinks[openLinks.length - 1] ?? null;
+      if (c.type === "link_open") openLinks.push(c);
+      if (!meta?.kind || !meta.span) continue;
+      const [s, e] = meta.span;
+      if (meta.kind === "link") {
+        const tail = (meta.labelEnd ?? -1) >= 0 ? locate(meta.labelEnd!, e) : none;
+        const head = tail.line >= 0 ? where(s) : null;
+        out.push({ kind: "link", token: c, ...tail, linkStart: head && head.line === tail.line ? head.col : -1, inTable, parentLink, blockLine: first });
+      } else out.push({ kind: meta.kind, token: c, ...locate(s, e), linkStart: -1, inTable, parentLink, blockLine: first });
+    }
+  }
+  return { spans: out, definitions: env.definitions ?? [], tables: env.tables ?? [], tableInsert, tableHidden };
+}
+
+/** 白板 Markdown 裡每個圖片、連結在原文的確切位置（見 markdownLayout） */
+export function markdownSpans(text: string): MarkdownSpan[] {
+  return markdownLayout(text).spans;
 }
 
 /** 參照式連結的定義（[名稱]: 路徑），markdown-it 存放的格式 */

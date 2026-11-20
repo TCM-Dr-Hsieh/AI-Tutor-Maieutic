@@ -19,6 +19,9 @@ import { quizForPrompt } from "../session/quiz";
 import { sessionKey, type AttemptMeta, type SessionRef } from "../session/types";
 import { blameCheckpoints, NON_STUDENT_SOURCES } from "../lib/history";
 import { joinPath, readText, type FileStore } from "../storage/fs";
+import { chatTranscript, MODE_NAME } from "../session/chatText";
+import { allAttachments } from "../attach/store";
+import { attachmentList } from "../attach/agent";
 
 export interface SessionInfo {
   ref: SessionRef;
@@ -201,7 +204,6 @@ export function habits(records: AssessmentRecord[]): Habits {
   };
 }
 
-const MODE_NAME: Record<string, string> = { hint: "💡 提示", step: "✍️ 寫一步", reveal: "📖 看詳解", teach: "🎓 教我", feynman: "🧑‍🏫 挑毛病", chat: "自由對話", review: "🖍 批改", quiz: "🙋 口試", assess: "📝 評分" };
 
 // ---------------------------------------------------------------------------
 // 給總導師看的文字
@@ -233,7 +235,11 @@ export function projectsOverview(projects: ProjectData[], today = new Date()): s
 }
 
 export function progressText(data: ProjectData): string {
-  const lines: string[] = [`專案：${data.pack.title}（id：${data.id}）`, "格式：節點代碼｜名稱｜狀態（最近分數、刷數）"];
+  const lines: string[] = [
+    `專案：${data.pack.title}（id：${data.id}）`,
+    "格式：節點代碼｜名稱｜狀態（最近分數、刷數）",
+    `虛擬檔案系統：講義 /projects/${data.id}/course/<節點>/lecture.md；各刷 /projects/${data.id}/attempts/<節點>/notes/<刷名>/ 或 …/<節點>/problems/<題目>/<刷名>/（attempt.md、chat.md、attachments/、figures/）`,
+  ];
   let chapter: string | undefined = "\u0000";
   for (const lec of data.lectures) {
     if (lec.chapterId !== chapter) {
@@ -333,7 +339,12 @@ export function pickAttempt(s: SessionInfo, which?: string): (AttemptMeta & { st
   return started[started.length - 1] ?? s.attempts[s.attempts.length - 1];
 }
 
-export async function attemptText(store: FileStore, data: ProjectData, code: string, which: string | undefined, full: boolean): Promise<string> {
+/**
+ * 某一刷給總導師讀的文字（虛擬檔案系統的 attempt.md，SPEC §12.8）。
+ * full：列出所有口試與評分（否則只列最近 2 次）；withChat：附上 AI 對話（虛擬檔案系統放在另一個檔案 chat.md）；
+ * base：這一刷在虛擬檔案系統裡的資料夾（附件、對話的路徑）。
+ */
+export async function attemptText(store: FileStore, data: ProjectData, code: string, which: string | undefined, full: boolean, withChat = full, base = ""): Promise<string> {
   const target = parseNavKey(code.trim());
   const ref = target ? sessionOfTarget(target) : null;
   const s = ref ? data.sessions.find((x) => sessionKey(x.ref) === sessionKey(ref)) : undefined;
@@ -367,31 +378,27 @@ export async function attemptText(store: FileStore, data: ProjectData, code: str
   const dismissed = a.annotations.marks.filter((m) => m.status === "dismissed").length;
   if (dismissed) out.push(`（學生略過了 ${dismissed} 個紅筆標記）`);
   if (a.coverage) out.push("", `【涵蓋度】（${md(a.coverage.time)}）`, coverageForPrompt(a.coverage));
+  // 完整版列出所有口試與評分；精簡版只列最近 2 次並註明還有幾次（SPEC §12.8）
   const quizzes = a.quizzes.filter((q) => q.status !== "active");
-  for (const q of quizzes.slice(-2)) out.push("", `【口試】（${md(q.startedAt)}）`, quizForPrompt(q));
+  const shownQuizzes = full ? quizzes : quizzes.slice(-2);
+  if (shownQuizzes.length < quizzes.length) out.push("", `（還有 ${quizzes.length - shownQuizzes.length} 次較早的口試沒有列出）`);
+  for (const q of shownQuizzes) out.push("", `【口試】（${md(q.startedAt)}）`, quizForPrompt(q));
   const recs = data.records.filter((r) => r.attemptId === att.id && keyOf(r) === sessionKey(s.ref));
-  for (const r of recs.slice(-2)) {
+  const shownRecs = full ? recs : recs.slice(-2);
+  if (shownRecs.length < recs.length) out.push("", `（還有 ${recs.length - shownRecs.length} 次較早的評分沒有列出）`);
+  for (const r of shownRecs) {
     out.push("", `【評分】${md(r.time)}：${r.score}/${maxScore(r)}`, ...r.breakdown.map((b) => `- ${b.label} ${b.score}/${b.max}${b.note ? `：${b.note}` : ""}`));
     if (r.strengths.length) out.push(`強項：${r.strengths.join("；")}`);
     if (r.weaknesses.length) out.push(`弱點：${r.weaknesses.join("；")}`);
     if (r.suggestions.length) out.push(`建議：${r.suggestions.join("；")}`);
   }
-  if (full) {
-    const chat = a.chat.filter((m) => !m.error);
-    out.push("", `【AI 對話】（${chat.length} 則）`);
-    for (const m of chat) out.push(`${m.role === "user" ? `學生${m.mode ? `〔${MODE_NAME[m.mode] ?? m.mode}〕` : ""}` : m.quiz ? "口試官" : "家教"}：${m.text.replace(/\s+/g, " ").slice(0, 500)}`);
-  } else if (a.chat.length) out.push("", `（還有 ${a.chat.length} 則 AI 對話；需要時用 full: true 讀完整版）`);
+  // 這一刷的對話附件（SPEC §12.8）：文件用 read、圖片與 PDF 的頁用 view
+  const files = allAttachments(a.chat);
+  if (files.length) out.push("", "【附件】（文件用 read、圖片與 PDF 的頁用 view）", attachmentList(files, files.length, `${base}/attachments`));
+  const chat = a.chat.filter((m) => !m.error);
+  if (withChat) out.push("", `【AI 對話】（${chat.length} 則）`, chatTranscript(a.chat, "家教"));
+  else if (chat.length) out.push("", `（AI 對話共 ${chat.length} 則，在 ${base}/chat.md）`);
   return out.join("\n");
-}
-
-export async function lectureText(store: FileStore, data: ProjectData, code: string): Promise<string> {
-  const target = parseNavKey(code.trim()) ?? parseNavKey(`lecture:${code.trim()}`);
-  const node = target && "node" in target ? target.node : null;
-  const lec = node ? data.lectures.find((l) => l.nodePath === node) : undefined;
-  if (!lec) return `錯誤：找不到講義「${code}」。用 lecture:<節點>（例如 lecture:ch01/s01），可以先用 get_progress 查。`;
-  const doc = splitFrontMatter(await readText(store, packPath(data.id, `${lec.dir}/lecture.md`)));
-  const objectives = Array.isArray(doc.front?.objectives) ? (doc.front!.objectives as unknown[]).filter((o): o is string => typeof o === "string") : [];
-  return [`${lec.title}（lecture:${lec.nodePath}）`, "", "【學習目標】", ...(objectives.length ? objectives.map((o, i) => `${i + 1}. ${o}`) : ["（沒有列出）"]), "", "【講義】", doc.body.trim()].join("\n");
 }
 
 // ---------------------------------------------------------------------------

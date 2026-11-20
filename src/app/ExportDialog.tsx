@@ -34,7 +34,7 @@ export default function ExportDialog(props: { source: ExportSource; onClose(): v
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
-  const [result, setResult] = useState<{ text: string; reveal?: () => Promise<void> } | null>(null);
+  const [result, setResult] = useState<{ text: string; reveal?: () => Promise<void>; warnings?: string[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const run = async () => {
@@ -64,7 +64,7 @@ export default function ExportDialog(props: { source: ExportSource; onClose(): v
           renderer: browserRenderer,
           onProgress: (d, n) => setProgress(t("export.progress", { done: d, total: n })),
         });
-        setResult({ text: t("export.doneMd", { n: r.attempts, location: r.location }), reveal: r.reveal });
+        setResult({ text: t("export.doneMd", { n: r.attempts, location: r.location }), reveal: r.reveal, warnings: r.warnings });
       } else {
         const { buildPrintRoot, printToPdf } = await import("../export/print");
         let path: string | null = null;
@@ -161,6 +161,16 @@ export default function ExportDialog(props: { source: ExportSource; onClose(): v
             </button>
           )}
         </p>
+      )}
+      {!!result?.warnings?.length && (
+        <div className="warn small">
+          <p>{t("export.warnings", { n: result.warnings.length })}</p>
+          <ul>
+            {result.warnings.map((w, i) => (
+              <li key={i}>{w}</li>
+            ))}
+          </ul>
+        </div>
       )}
     </Modal>
   );

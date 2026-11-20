@@ -6,8 +6,10 @@ import type { PackJson } from "../pack/types";
 import type { ProjectInfo } from "../projects/projects";
 import type { FileStore } from "../storage/fs";
 import { usePackMarkdown } from "./usePackMarkdown";
+import IndexPanel from "./IndexPanel";
+import type { SemanticConfig } from "../agent/semantic";
 
-export default function ProjectCover(props: { store: FileStore; project: ProjectInfo; onDelete(): void; onStart(): void }) {
+export default function ProjectCover(props: { store: FileStore; project: ProjectInfo; onDelete(): void; onStart(): void; semantic?: SemanticConfig | null }) {
   const { project } = props;
   if (!project.pack) {
     return (
@@ -20,10 +22,10 @@ export default function ProjectCover(props: { store: FileStore; project: Project
       </div>
     );
   }
-  return <CoverBody store={props.store} project={project} pack={project.pack} onDelete={props.onDelete} onStart={props.onStart} />;
+  return <CoverBody store={props.store} project={project} pack={project.pack} onDelete={props.onDelete} onStart={props.onStart} semantic={props.semantic} />;
 }
 
-function CoverBody(props: { store: FileStore; project: ProjectInfo; pack: PackJson; onDelete(): void; onStart(): void }) {
+function CoverBody(props: { store: FileStore; project: ProjectInfo; pack: PackJson; onDelete(): void; onStart(): void; semantic?: SemanticConfig | null }) {
   const { pack } = props;
   const cover = usePackMarkdown(props.store, props.project.id, "cover.md");
   const ref = useRef<HTMLDivElement>(null);
@@ -51,6 +53,8 @@ function CoverBody(props: { store: FileStore; project: ProjectInfo; pack: PackJs
           </button>
         </div>
       </header>
+
+      {props.semantic && <IndexPanel store={props.store} projectId={props.project.id} pack={pack} cfg={props.semantic} />}
 
       {cover.error && <p className="warn">{cover.error}</p>}
       {cover.data && <div ref={ref} className="md cover-body" dangerouslySetInnerHTML={{ __html: cover.data.html }} />}

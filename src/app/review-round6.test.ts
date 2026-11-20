@@ -166,7 +166,7 @@ describe("#7 匯出：只差大小寫的兩刷不能互相覆蓋（Windows 不�
       { unit, meta: { id: "a", name: "Review", createdAt: "" }, attempt: att("a", "一"), records: [] },
       { unit, meta: { id: "b", name: "review", createdAt: "" }, attempt: att("b", "二"), records: [] },
     ];
-    const files = new Map<string, string | Uint8Array>();
+    const files = new Map<string, string | Uint8Array | Blob>();
     await exportMarkdown({
       pack: { title: "t" },
       items,

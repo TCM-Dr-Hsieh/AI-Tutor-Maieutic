@@ -314,6 +314,7 @@ export const zhTW = {
   "export.pickFolder": "選擇匯出的位置",
   "export.pickPdf": "PDF 要存在哪裡",
   "export.doneMd": "已匯出 {n} 刷到 {location}",
+  "export.warnings": "匯出完成，有 {n} 項要注意：",
   "export.donePdf": "已把 {n} 刷存成 {location}",
   "export.printDialog": "已開啟列印視窗：印表機請選「Microsoft Print to PDF」（或「另存為 PDF」）。",
   "export.reveal": "打開所在資料夾",

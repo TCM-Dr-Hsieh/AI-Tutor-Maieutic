@@ -16,7 +16,7 @@ export interface PendingFile {
   sketch?: boolean;
 }
 
-const KIND_ICON: Record<string, string> = { image: "🖼", pdf: "📕", docx: "📘", sheet: "📗", text: "📄" };
+const KIND_ICON: Record<string, string> = { image: "🖼", pdf: "📕", docx: "📘", sheet: "📗", text: "📄", video: "🎬" };
 
 export function PendingList(p: { files: PendingFile[]; onRemove(id: string): void }) {
   if (!p.files.length) return null;
@@ -39,7 +39,7 @@ export function PendingList(p: { files: PendingFile[]; onRemove(id: string): voi
 }
 
 export interface AttachmentAccessUi {
-  /** 顯示用的網址（圖片） */
+  /** 顯示用的網址（圖片、影片） */
   url(a: Attachment): Promise<string>;
   /** 文件轉好的文字（給學生確認 AI 讀到什麼） */
   text(a: Attachment): Promise<string>;
@@ -57,7 +57,7 @@ export function MessageAttachments(p: { items: Attachment[]; access?: Attachment
             {a.sketch && <span className="msg-thumb-tag">✏️</span>}
           </button>
         ) : (
-          <button key={a.id} type="button" className="msg-doc" onClick={() => setOpen(a)} title="點一下看 AI 讀到的內容">
+          <button key={a.id} type="button" className="msg-doc" onClick={() => setOpen(a)} title={a.kind === "video" ? "點一下播放" : "點一下看 AI 讀到的內容"}>
             {KIND_ICON[a.kind]} {attachmentLabel(a)}
             {!!a.blankPages?.length && <span className="warn small">　第 {a.blankPages.join("、")} 頁沒有文字</span>}
           </button>
@@ -89,7 +89,7 @@ function AttachmentViewer({ a, access, onClose }: { a: Attachment; access?: Atta
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
-    const job = a.kind === "image" ? access?.url(a).then((u) => alive && setUrl(u)) : access?.text(a).then((t) => alive && setText(t));
+    const job = a.kind === "image" || a.kind === "video" ? access?.url(a).then((u) => alive && setUrl(u)) : access?.text(a).then((t) => alive && setText(t));
     job?.catch((e: unknown) => alive && setError((e as Error).message));
     return () => {
       alive = false;
@@ -100,6 +100,8 @@ function AttachmentViewer({ a, access, onClose }: { a: Attachment; access?: Atta
       {error && <p className="warn">{error}</p>}
       {a.kind === "image" ? (
         url ? <img className="attach-full" src={url} alt={a.name} /> : <p className="loading">載入中…</p>
+      ) : a.kind === "video" ? (
+        url ? <video className="attach-full" src={url} controls preload="metadata" playsInline /> : !error && <p className="loading">載入中…</p>
       ) : (
         <>
           <p className="muted small">這是 AI 讀到的內容（從原檔轉成文字）。哪一頁讀錯了，可以在對話裡告訴 AI，請它看那一頁的圖片。</p>

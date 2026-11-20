@@ -2,7 +2,7 @@
  * Tauri（桌面、Android）的 FileStore：app data 目錄下的實際檔案。
  * 寫入時先寫暫存檔再改名，當機時不會留下寫到一半的檔案。
  */
-import { BaseDirectory, exists, mkdir, readDir, readFile, remove, rename, writeFile } from "@tauri-apps/plugin-fs";
+import { BaseDirectory, copyFile, exists, mkdir, readDir, readFile, remove, rename, stat, writeFile } from "@tauri-apps/plugin-fs";
 import { NotFoundError, dirname, normalizePath, type DirEntry, type FileStore } from "./fs";
 
 const base = { baseDir: BaseDirectory.AppData };
@@ -33,20 +33,55 @@ export class TauriStore implements FileStore {
 
   /** asset 協定的網址：影片、音檔直接從磁碟串流（tauri.conf.json 只開放 app data 的 data/ 底下）。 */
   async fileUrl(path: string): Promise<string> {
-    const { appDataDir, join } = await import("@tauri-apps/api/path");
     const { convertFileSrc } = await import("@tauri-apps/api/core");
+    return convertFileSrc(await this.diskPath(path));
+  }
+
+  async size(path: string): Promise<number> {
     const full = this.full(path);
     if (!(await exists(full, base))) throw new NotFoundError(path);
-    return convertFileSrc(await join(await appDataDir(), ...full.split("/")));
+    return (await stat(full, base)).size;
+  }
+
+  /** 磁碟上的完整路徑（檔案不存在時丟出 NotFoundError） */
+  async diskPath(path: string): Promise<string> {
+    const { appDataDir, join } = await import("@tauri-apps/api/path");
+    const full = this.full(path);
+    if (!(await exists(full, base))) throw new NotFoundError(path);
+    return join(await appDataDir(), ...full.split("/"));
+  }
+
+  /**
+   * 先寫暫存檔再改名（當機時不會留下寫到一半的檔案）。寫入或改名失敗（例如磁碟滿了）時刪掉暫存檔，
+   * 不留下 .tmp-* 檔（一般的檔案清單看不到它們，會一直佔空間）。
+   */
+  private async viaTemp(path: string, write: (tmp: string) => Promise<void>): Promise<void> {
+    const full = this.full(path);
+    await mkdir(this.full(dirname(path)), { ...base, recursive: true });
+    const tmp = `${full}.tmp-${Date.now().toString(36)}`;
+    try {
+      await write(tmp);
+      await rename(tmp, full, { oldPathBaseDir: BaseDirectory.AppData, newPathBaseDir: BaseDirectory.AppData });
+    } catch (e) {
+      await remove(tmp, base).catch(() => undefined);
+      throw e;
+    }
   }
 
   async writeBytes(path: string, data: Uint8Array): Promise<void> {
-    const full = this.full(path);
-    const parent = this.full(dirname(path));
-    await mkdir(parent, { ...base, recursive: true });
-    const tmp = `${full}.tmp-${Date.now().toString(36)}`;
-    await writeFile(tmp, data, base);
-    await rename(tmp, full, { oldPathBaseDir: BaseDirectory.AppData, newPathBaseDir: BaseDirectory.AppData });
+    await this.viaTemp(path, (tmp) => writeFile(tmp, data, base));
+  }
+
+  /** 大檔：串流寫入暫存檔再改名（影片不整個讀進記憶體） */
+  async writeBlob(path: string, data: Blob): Promise<void> {
+    await this.viaTemp(path, (tmp) => writeFile(tmp, data.stream(), base));
+  }
+
+  /** App 資料夾裡的複製（學習包的影片 → 這一刷的 media/）：不經過記憶體 */
+  async copy(from: string, to: string): Promise<void> {
+    const src = this.full(from);
+    if (!(await exists(src, base))) throw new NotFoundError(from);
+    await this.viaTemp(to, (tmp) => copyFile(src, tmp, { fromPathBaseDir: BaseDirectory.AppData, toPathBaseDir: BaseDirectory.AppData }));
   }
 
   async exists(path: string): Promise<boolean> {

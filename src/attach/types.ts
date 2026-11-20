@@ -1,6 +1,7 @@
-/** 對話框的附件（SPEC §12.6）：圖片、文件（PDF、Word、Excel、txt、md）、手寫圖。 */
+/** 對話框的附件（SPEC §12.6）：圖片、文件（PDF、Word、Excel、txt、md）、手寫圖、影片。 */
+import { clock, MAX_VIDEO_BYTES } from "../figure/video";
 
-export type AttachKind = "image" | "pdf" | "docx" | "sheet" | "text";
+export type AttachKind = "image" | "pdf" | "docx" | "sheet" | "text" | "video";
 
 export interface Attachment {
   id: string;
@@ -24,6 +25,8 @@ export interface Attachment {
   images?: number;
   /** 手寫視窗畫的 */
   sketch?: boolean;
+  /** 影片：長度（秒） */
+  duration?: number;
 }
 
 /** 文件轉好的文字：分成幾段（PDF 每頁一段、Excel 每個工作表一段、Word／文字檔依標題分段） */
@@ -38,8 +41,13 @@ export interface DocText {
 
 /** 一則訊息最多幾個附件 */
 export const MAX_ATTACHMENTS = 6;
-/** 單檔大小上限 */
+/** 單檔大小上限（影片另計：MAX_VIDEO_BYTES） */
 export const MAX_ATTACH_BYTES = 30 * 1024 * 1024;
+
+/** 這一種附件的大小上限 */
+export function maxBytesOf(kind: AttachKind): number {
+  return kind === "video" ? MAX_VIDEO_BYTES : MAX_ATTACH_BYTES;
+}
 /** 這個字數以內的文件整份附上；更長的只附目錄，AI 用工具讀需要的部分 */
 export const SHORT_DOC_CHARS = 6000;
 /** 圖片長邊上限（像素） */
@@ -63,6 +71,9 @@ const EXT_KIND: Record<string, AttachKind> = {
   txt: "text",
   md: "text",
   markdown: "text",
+  mp4: "video",
+  m4v: "video",
+  webm: "video",
 };
 
 export function extOf(name: string): string {
@@ -76,6 +87,7 @@ export function classifyFile(name: string, mime = ""): AttachKind | null {
   if (byExt) return byExt;
   if (mime.startsWith("image/")) return "image";
   if (mime === "application/pdf") return "pdf";
+  if (mime === "video/mp4" || mime === "video/webm") return "video";
   if (mime.startsWith("text/")) return "text";
   return null;
 }
@@ -85,14 +97,16 @@ export function unsupportedMessage(name: string): string {
   const ext = extOf(name);
   if (ext === "doc") return `「${name}」是舊版 Word 檔，請另存成 .docx 或 PDF 再附上。`;
   if (ext === "ppt" || ext === "pptx") return `「${name}」是 PowerPoint 檔，目前不支援，請另存成 PDF 再附上。`;
-  return `「${name}」的格式不支援。可以附上圖片、PDF、Word（.docx）、Excel（.xlsx、.xls、.csv）、txt、md。`;
+  if (["mov", "avi", "mkv", "wmv", "flv", "3gp"].includes(ext)) return `「${name}」的影片格式 App 播不出來，請轉成 MP4（H.264）再附上。`;
+  return `「${name}」的格式不支援。可以附上圖片、PDF、Word（.docx）、Excel（.xlsx、.xls、.csv）、txt、md、影片（.mp4、.webm、.m4v）。`;
 }
 
-export const KIND_LABEL: Record<AttachKind, string> = { image: "圖片", pdf: "PDF", docx: "Word", sheet: "試算表", text: "文字檔" };
+export const KIND_LABEL: Record<AttachKind, string> = { image: "圖片", pdf: "PDF", docx: "Word", sheet: "試算表", text: "文字檔", video: "影片" };
 
 /** 對話裡附件的簡短說明，例如「講義.pdf（PDF，12 頁）」 */
 export function attachmentLabel(a: Attachment): string {
   if (a.kind === "image") return `${a.name}（${a.sketch ? "手寫圖" : "圖片"}${a.width ? `，${a.width}×${a.height}` : ""}）`;
+  if (a.kind === "video") return `${a.name}（影片${a.duration ? `，${clock(a.duration)}` : ""}，${(a.size / 1024 / 1024).toFixed(1)} MB）`;
   const unit = a.kind === "pdf" ? "頁" : a.kind === "sheet" ? "個工作表" : "段";
   const bits = [KIND_LABEL[a.kind], a.parts ? `${a.parts} ${unit}` : "", a.chars !== undefined ? `約 ${a.chars} 字` : "", a.images ? `${a.images} 張內嵌圖片` : ""].filter(Boolean);
   return `${a.name}（${bits.join("，")}）`;

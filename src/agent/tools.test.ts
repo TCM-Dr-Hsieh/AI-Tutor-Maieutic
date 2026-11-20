@@ -52,7 +52,8 @@ describe("executeTool", () => {
     const r = await executeTool("edit_whiteboard", { operations: [{ op: "insert", line: 3, content: "c" }], summary: "加一行" }, host, turn);
     expect(r.ok).toBe(true);
     expect(host.board).toBe(["a", "b", "c"].join("\n"));
-    expect(r.content).toContain("3| c");
+    // 新的行號在修改過程裡；最新的整份白板由 agent 迴圈附在所有訊息的最後面
+    expect(r.content).toContain("+ 3: c");
   });
 
   it("does not offer board tools in hint mode", async () => {

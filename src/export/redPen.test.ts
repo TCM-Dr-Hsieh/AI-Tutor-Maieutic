@@ -41,10 +41,11 @@ describe("匯出 Markdown 的紅筆", () => {
       "md",
     );
     const lines = markdown.split("\n");
-    expect(lines.slice(0, 4)).toEqual(["```smiles", "CCO", "```", "🖍 [^rp1]"]);
-    expect(lines.slice(6, 8)).toEqual(["$$", "🖍 [^rp2]"]);
-    expect(lines.slice(8, 10)).toEqual(["![圖](figures/a.svg)", "🖍 [^rp3]"]);
-    expect(lines[12]).toBe("| 錯的 | 對的 [^rp4] |");
+    // 程式碼、公式區塊之後的註腳行再空一行（後面的內容照原樣另起一段；2026-11-20 第九輪審查 Q86）；圖是一般段落，不用空行
+    expect(lines.slice(0, 5)).toEqual(["```smiles", "CCO", "```", "🖍 [^rp1]", ""]);
+    expect(lines.slice(5, 10)).toEqual(["$$", "x=1", "$$", "🖍 [^rp2]", ""]);
+    expect(lines.slice(10, 12)).toEqual(["![圖](figures/a.svg)", "🖍 [^rp3]"]);
+    expect(lines[14]).toBe("| 錯的 | 對的 [^rp4] |");
   });
   it("✓ 沒有旁註就不寫註腳；找不到原文的、已略過的不匯出", () => {
     const { markdown, notes } = applyRedPen(

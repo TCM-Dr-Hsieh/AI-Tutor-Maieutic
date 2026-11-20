@@ -8,8 +8,10 @@ import JSZip from "jszip";
 export interface ExportSink {
   /** 決定最上層資料夾名稱（可能因為同名而改名），回傳實際名稱 */
   begin(rootName: string): Promise<string>;
-  /** path 相對於最上層資料夾，用「/」分隔 */
-  write(path: string, data: Uint8Array | string): Promise<void>;
+  /** path 相對於最上層資料夾，用「/」分隔；Blob 是大檔（影片），一段一段寫 */
+  write(path: string, data: Uint8Array | string | Blob): Promise<void>;
+  /** 直接複製磁碟上的檔案（桌面版的影片：不經過記憶體） */
+  copyIn?(path: string, source: string): Promise<void>;
   finish(): Promise<{ location: string; reveal?: () => Promise<void> }>;
 }
 
@@ -22,8 +24,9 @@ export class ZipSink implements ExportSink {
     return rootName;
   }
 
-  async write(path: string, data: Uint8Array | string): Promise<void> {
-    this.zip.file(`${this.root}/${path}`, data);
+  async write(path: string, data: Uint8Array | string | Blob): Promise<void> {
+    // 影片本來就壓縮過，不再壓縮
+    this.zip.file(`${this.root}/${path}`, data, data instanceof Blob ? { compression: "STORE" } : undefined);
   }
 
   async finish(): Promise<{ location: string }> {
@@ -63,16 +66,28 @@ export class FolderSink implements ExportSink {
     return [base, ...rel.split("/")].join(this.sep);
   }
 
-  async write(path: string, data: Uint8Array | string): Promise<void> {
-    const { mkdir, writeFile, writeTextFile } = await import("@tauri-apps/plugin-fs");
+  private async target(path: string): Promise<string> {
+    const { mkdir } = await import("@tauri-apps/plugin-fs");
     const full = [this.root, ...path.split("/")].join(this.sep);
     const dir = full.slice(0, full.lastIndexOf(this.sep));
     if (!this.made.has(dir)) {
       await mkdir(dir, { recursive: true });
       this.made.add(dir);
     }
+    return full;
+  }
+
+  async write(path: string, data: Uint8Array | string | Blob): Promise<void> {
+    const { writeFile, writeTextFile } = await import("@tauri-apps/plugin-fs");
+    const full = await this.target(path);
     if (typeof data === "string") await writeTextFile(full, data);
+    else if (data instanceof Blob) await writeFile(full, data.stream());
     else await writeFile(full, data);
+  }
+
+  async copyIn(path: string, source: string): Promise<void> {
+    const { copyFile } = await import("@tauri-apps/plugin-fs");
+    await copyFile(source, await this.target(path));
   }
 
   async finish(): Promise<{ location: string; reveal: () => Promise<void> }> {

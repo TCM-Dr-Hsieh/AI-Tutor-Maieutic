@@ -1,0 +1,125 @@
+/**
+ * 學習包索引的背景工作（SPEC §12.8）：專案封面頁的「重建索引」，以及開啟語意搜尋時匯入或更新學習包後自動建立。
+ * 每個專案同時只跑一個；可以取消；刪除學習包時停止；更新學習包時停止舊的、用新版重建。
+ *
+ * 目前的向量服務設定（setCurrentSemantic）：設定改了（撤回同意、關閉、換服務或模型）時，用舊設定的工作立刻停止；
+ * 每一批送出前也再確認一次（semanticAllowed），已經在路上的工作不會再送資料。
+ */
+import { useSyncExternalStore } from "react";
+import { cacheSignature, EMBEDDING_REVOKED, EmbeddingError, httpEmbed, type EmbedFn, type SemanticConfig } from "../agent/semantic";
+import type { PackJson } from "../pack/types";
+import type { FileStore } from "../storage/fs";
+import { buildPackIndex } from "./semanticIndex";
+
+export interface IndexJob {
+  running: boolean;
+  done: number;
+  total: number;
+  /** 失敗或取消的說明 */
+  error?: string;
+  finishedAt?: number;
+}
+
+const jobs = new Map<string, IndexJob>();
+const controllers = new Map<string, AbortController>();
+const runs = new Map<string, Promise<void>>();
+const targets = new Map<string, string>();
+const listeners = new Set<() => void>();
+
+/** 送資料的對象：服務網址、模型、切段設定與金鑰 */
+const targetOf = (cfg: SemanticConfig) => `${cacheSignature(cfg)}|${cfg.apiKey ?? ""}`;
+
+/** 目前設定的對象；undefined = App 還沒設定（腳本、測試：不限制），null = 語意搜尋關閉或沒有同意 */
+let current: string | null | undefined;
+/**
+ * 設定的「版本」：每次對象改變（包括撤回同意）都換一個版本，並中止舊版本送到一半的請求。
+ * 撤回後用同樣的設定再同意，是新的版本：撤回前開始的工作不會因此又能送資料。
+ */
+let version = 0;
+let versionStop = new AbortController();
+
+/** App 在設定改變時呼叫：用舊設定的索引工作立刻停止（undefined：不限制，測試用） */
+export function setCurrentSemantic(cfg: SemanticConfig | null | undefined): void {
+  const next = cfg === undefined ? undefined : cfg ? targetOf(cfg) : null;
+  if (next !== current) {
+    version++;
+    versionStop.abort();
+    versionStop = new AbortController();
+  }
+  current = next;
+  for (const [id, t] of targets) if (jobs.get(id)?.running && t !== current) controllers.get(id)?.abort();
+}
+
+/** 這組設定現在還能送資料嗎 */
+export function semanticAllowed(cfg: SemanticConfig): boolean {
+  return current === undefined || current === targetOf(cfg);
+}
+
+/**
+ * 送向量請求的函式（建立時的設定版本）：每一批送出前確認版本沒變、設定還有效；版本一變，送到一半的請求也中止。
+ * 中止時丟出「設定已變更」的錯誤（不是停止整輪 AI）；外面自己按的停止照樣是 AbortError。
+ */
+export function guardedEmbed(cfg: SemanticConfig): EmbedFn {
+  const born = version;
+  const bornStop = versionStop.signal;
+  const inner = httpEmbed(cfg, () => version === born && semanticAllowed(cfg));
+  return async (inputs, signal) => {
+    try {
+      return await inner(inputs, signal ? AbortSignal.any([signal, bornStop]) : bornStop);
+    } catch (e) {
+      if (bornStop.aborted && !signal?.aborted) throw new EmbeddingError(EMBEDDING_REVOKED);
+      throw e;
+    }
+  };
+}
+
+function set(projectId: string, job: IndexJob): void {
+  jobs.set(projectId, job);
+  for (const l of listeners) l();
+}
+
+export function indexJob(projectId: string): IndexJob | undefined {
+  return jobs.get(projectId);
+}
+
+/** 開始建立（已經在跑就不重複）；回傳完成時的 Promise */
+export function startPackIndex(store: FileStore, projectId: string, pack: PackJson, cfg: SemanticConfig, embed: EmbedFn = guardedEmbed(cfg)): Promise<void> {
+  if (jobs.get(projectId)?.running) return runs.get(projectId) ?? Promise.resolve();
+  if (!semanticAllowed(cfg)) return Promise.resolve();
+  const controller = new AbortController();
+  controllers.set(projectId, controller);
+  targets.set(projectId, targetOf(cfg));
+  set(projectId, { running: true, done: 0, total: 0 });
+  const run = buildPackIndex(store, projectId, pack, cfg, embed, {
+    signal: controller.signal,
+    onProgress: (done, total) => set(projectId, { running: true, done, total }),
+  }).then(
+    () => set(projectId, { ...jobs.get(projectId)!, running: false, finishedAt: Date.now() }),
+    (e: unknown) => set(projectId, { ...jobs.get(projectId)!, running: false, finishedAt: Date.now(), error: (e as Error).name === "AbortError" ? "已取消" : (e as Error).message }),
+  );
+  runs.set(projectId, run);
+  return run;
+}
+
+/** 學習包更新後：停止進行中的（舊版學習包的）工作，等它停下來，再用新版重建 */
+export async function restartPackIndex(store: FileStore, projectId: string, pack: PackJson, cfg: SemanticConfig, embed?: EmbedFn): Promise<void> {
+  if (jobs.get(projectId)?.running) {
+    controllers.get(projectId)?.abort();
+    await runs.get(projectId);
+  }
+  return startPackIndex(store, projectId, pack, cfg, embed);
+}
+
+export function cancelPackIndex(projectId: string): void {
+  controllers.get(projectId)?.abort();
+}
+
+export function useIndexJob(projectId: string): IndexJob | undefined {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => jobs.get(projectId),
+  );
+}

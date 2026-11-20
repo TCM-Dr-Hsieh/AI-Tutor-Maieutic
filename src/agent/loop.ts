@@ -7,10 +7,12 @@
  * - native：OpenAI 相容的原生 tool calling（模型支援 tools 時）。
  * - json：TCM 風格，模型每一步輸出 {thinking, action, action_input, next_step}（給不支援 tools 的模型）。
  */
-import { LlmError, chatCompletion, ensureActive, modelCapabilities, type ChatMsg, type ContentPart, type LlmConfig, type ToolCall } from "./openrouter";
+import { LlmError, chatCompletion, ensureActive, modelCapabilities, type ChatMsg, type CompletionResult, type ContentPart, type LlmConfig, type ToolCall } from "./openrouter";
+import { charsWithinTokens, effectiveLimit, estimateMessages, estimateTokens, historyKeep, needsCacheMarkers, trimToolResults, withCacheMarkers, type StepRecord } from "./context";
 import { jsonProtocolAddendum, problemContextText, systemPrompt, turnMessageText, type ProblemContext } from "./prompt";
 import { executeTool, toolsForMode, type AgentMode, type ToolOptions, type ToolOutcome, type TurnState, type WhiteboardHost } from "./tools";
 import { numberLines } from "../lib/lineOps";
+import { scratchpadForPrompt } from "../session/scratchpad";
 import type { AgentTraceItem } from "../session/types";
 import type { ToolProtocol } from "../lib/settings";
 
@@ -19,6 +21,26 @@ export interface HistoryTurn {
   mode: AgentMode;
   reply: string;
   actions: string[]; // 這一輪做過的事（摘要）
+  /** 這一輪 AI 回覆的訊息 id（摘要記下摘要到哪裡、對話中顯示「已摘要」的位置） */
+  id?: string;
+}
+
+/** 較早的對話摘要（SPEC §12.8 第 2 階段） */
+export interface HistorySummary {
+  /** 摘要到哪一輪（那一輪 AI 回覆的 id） */
+  upToId: string;
+  /** 摘要了幾輪 */
+  turns: number;
+  text: string;
+}
+
+/** 長上下文壓縮：對話歷史依預算放，放不下的分批併進摘要 */
+export interface MemoryOptions {
+  summary: HistorySummary | null;
+  /** 舊摘要＋這一批對話 → 新摘要（firstTurn：這一批是第幾輪起，1 起算） */
+  summarize(previous: string, turns: HistoryTurn[], firstTurn: number): Promise<string>;
+  /** 存新的摘要（寫入前再檢查是否已經停止） */
+  save(summary: HistorySummary): Promise<void>;
 }
 
 /** 這一輪的 system prompt 與上下文（教學筆記、經典題目各自組合，見 sessionPrompt.ts）。 */
@@ -60,6 +82,14 @@ export interface RunOptions {
   attachments?: string;
   /** 學生這一則訊息附上的圖片（只在這一輪附上） */
   userImages?: Array<{ label: string; dataUrl: string }>;
+  /** 這一輪開始時的 AI 塗鴉牆（host.scratchpad 有提供時才附上，SPEC §12.8） */
+  scratchpad?: string;
+  /** 上下文壓縮門檻（token，設定）；有效門檻 = min(這個值, 模型上下文長度 × 80%)（SPEC §12.8） */
+  contextLimit?: number;
+  /** 每一輪會變的背景資料，放在這一輪的訊息裡（總導師：日期、學習者畫像、專案概況；固定的放 context） */
+  turnContext?: string;
+  /** 長上下文壓縮（第 2 階段）：沒有提供時，對話歷史照第 1 階段分批移除（8～15 輪） */
+  memory?: MemoryOptions;
   host: WhiteboardHost;
   onTrace?: (item: AgentTraceItem) => void;
 }
@@ -72,7 +102,14 @@ export interface RunResult {
   protocol: "native" | "json";
 }
 
-const MAX_HISTORY_TURNS = 8;
+
+/** 影片（view_video 直接看影片）：說明＋影片 */
+function videoParts(videos: Array<{ label: string; dataUrl: string }>): ContentPart[] {
+  return videos.flatMap((v): ContentPart[] => [
+    { type: "text", text: `（影片：${v.label}）` },
+    { type: "video_url", video_url: { url: v.dataUrl } },
+  ]);
+}
 
 function imageParts(images: Array<{ label: string; dataUrl: string }>): ContentPart[] {
   const parts: ContentPart[] = [];
@@ -87,7 +124,7 @@ function systemFor(opts: RunOptions): string {
   return opts.context?.system ?? systemPrompt();
 }
 
-function baseMessages(opts: RunOptions, system: string, supportsImages: boolean): ChatMsg[] {
+function baseMessages(opts: RunOptions, system: string, supportsImages: boolean, startBoard: string, plan: HistoryPlan): ChatMsg[] {
   const text = opts.context ? opts.context.text : problemContextText(opts.problem!);
   const images = opts.context ? opts.context.images : (opts.problemImages ?? []);
   const ack = opts.context ? opts.context.ack : "我已經讀完題目與參考答案，會依照教學原則，一步一步引導學生。";
@@ -100,7 +137,12 @@ function baseMessages(opts: RunOptions, system: string, supportsImages: boolean)
     { role: "user", content: ctx },
     { role: "assistant", content: ack },
   ];
-  for (const turn of opts.history.slice(-MAX_HISTORY_TURNS)) {
+  // 較早的對話摘要：放在固定部分之後、對話歷史之前，只在併進新的一批時改變（可以快取）
+  if (plan.summary) {
+    msgs.push({ role: "user", content: `【較早的對話摘要】（第 1～${plan.summary.turns} 輪；原文在 /this/chat.md）\n${plan.summary.text}` });
+    msgs.push({ role: "assistant", content: "好的，我記得這些較早的對話重點。" });
+  }
+  for (const turn of plan.kept) {
     msgs.push({ role: "user", content: `【模式】${turn.mode}\n${turn.user}` });
     const did = turn.actions.length ? `\n\n（這一輪我做了：${turn.actions.join("；")}）` : "";
     msgs.push({ role: "assistant", content: `${turn.reply}${did}` });
@@ -108,18 +150,136 @@ function baseMessages(opts: RunOptions, system: string, supportsImages: boolean)
   const turnText = turnMessageText({
     mode: opts.mode,
     userText: opts.userText,
-    numberedBoard: numberLines(opts.host.getMarkdown()),
+    numberedBoard: numberLines(startBoard),
     timeline: opts.timeline,
     redPen: opts.redPen,
     coverage: opts.coverage,
     quiz: opts.quiz,
     attachments: opts.attachments,
+    turnContext: opts.turnContext,
+    olderNote: olderNoteOf(opts, plan),
   });
   const userImages = opts.userImages ?? [];
   if (!userImages.length) msgs.push({ role: "user", content: turnText });
   else if (supportsImages) msgs.push({ role: "user", content: [{ type: "text", text: turnText }, ...imageParts(userImages)] });
   else msgs.push({ role: "user", content: `${turnText}\n\n（學生附上 ${userImages.length} 張圖片，但目前的模型無法讀圖。請在 reply 中告訴學生：要讓 AI 看圖，請到「設定」換成能讀圖的模型。）` });
   return msgs;
+}
+
+/** 這一輪要帶的對話歷史 */
+interface HistoryPlan {
+  summary: HistorySummary | null;
+  kept: HistoryTurn[];
+  /** 沒有帶、也沒有摘要的較早輪數 */
+  omitted: number;
+}
+
+/** 更早的對話沒有原文附上時，告訴 AI 怎麼讀原文 */
+function olderNoteOf(opts: RunOptions, plan: HistoryPlan): string | undefined {
+  if (!opts.host.vfs) return undefined;
+  const read = '需要原文時用 search（path: "/this/chat.md"）找，或用 read 讀 /this/chat.md';
+  if (plan.summary && plan.omitted) return `（第 1～${plan.summary.turns} 輪的對話已摘要在前面；之後還有 ${plan.omitted} 輪沒有附上；${read}）`;
+  if (plan.summary) return `（第 1～${plan.summary.turns} 輪的對話已摘要在前面；${read}）`;
+  if (plan.omitted) return `（上面只附了最近 ${plan.kept.length} 輪對話，更早還有 ${plan.omitted} 輪；${read}）`;
+  return undefined;
+}
+
+/** 對話歷史至少保留幾輪原文 */
+export const MIN_KEPT_TURNS = 4;
+/** 預留給模型輸出的 token */
+const OUTPUT_RESERVE = 6000;
+/** 對話歷史的預算至少這麼多（固定部分很大時也留一點） */
+const MIN_HISTORY_BUDGET = 4000;
+/**
+ * 一次摘要請求最多併進多少對話（token）。平常一次只會擠出幾輪；第 2 階段之前就有上百輪的舊刷，
+ * 第一次摘要時分成幾批依序滾動（每批成功就存檔），不會一次塞進一個很大的請求。
+ */
+export const SUMMARY_BATCH_TOKENS = 32000;
+
+const turnTokens = (t: HistoryTurn) => estimateTokens(`${t.mode}\n${t.user}\n${t.reply}\n${t.actions.join("；")}`) + 8;
+
+/** 文字縮到大約 tokens 這麼多：留開頭與結尾，中間註明省略（原文在 /this/chat.md） */
+function clipMiddle(text: string, tokens: number): string {
+  if (estimateTokens(text) <= tokens) return text;
+  // 依估算的 token 逐字取開頭與結尾（不是依字元比例：開頭結尾是中文、中間是英文時，比例會留太多；Q65）；省略說明約 30 token
+  const room = Math.max(0, tokens - 40);
+  const head = charsWithinTokens(text, room * 0.6);
+  const tail = charsWithinTokens(text.slice(head), room - estimateTokens(text.slice(0, head)), true);
+  return `${text.slice(0, head)}\n（中間省略約 ${text.length - head - tail} 字；原文在 /this/chat.md）\n${tail ? text.slice(-tail) : ""}`;
+}
+
+/**
+ * 單一輪就超過一次摘要的上限（例如學生貼了一整本講義）：送去摘要時，學生的訊息與回覆只留開頭和結尾（SPEC §12.8，Q58）。
+ * 摘要本來就只留約 1500 字；原文都還在 /this/chat.md。
+ */
+export function fitTurnForSummary(t: HistoryTurn, max = SUMMARY_BATCH_TOKENS): HistoryTurn {
+  if (turnTokens(t) <= max) return t;
+  // 工具動作的清單也可能很長（很多步）：最多佔一成
+  const actionText = t.actions.join("；");
+  const actions = estimateTokens(actionText) > max * 0.1 ? [clipMiddle(actionText, Math.floor(max * 0.1))] : t.actions;
+  const room = Math.floor(max * 0.9) - estimateTokens(`${t.mode}\n${actions.join("；")}`) - 100;
+  const u = estimateTokens(t.user);
+  const r = estimateTokens(t.reply);
+  const forUser = Math.max(0, Math.floor((room * u) / Math.max(1, u + r)));
+  return { ...t, actions, user: clipMiddle(t.user, forUser), reply: clipMiddle(t.reply, Math.max(0, room - forUser)) };
+}
+const sizeOf = (turns: HistoryTurn[]) => turns.reduce((n, t) => n + turnTokens(t), 0);
+
+/**
+ * 規劃這一輪的對話歷史（SPEC §12.8）：
+ * - 沒有 memory：照第 1 階段分批移除（16 輪以內全帶，之後保留 8～15 輪）。
+ * - 有 memory：依預算放；超過時一次把最舊的幾輪併進摘要，降到預算的 60% 以下（最近 4 輪一定保留原文）。
+ *   預算 = 有效門檻的一半 − 固定部分 − 預留的輸出。摘要失敗時只帶放得下的最近幾輪，步驟紀錄註明。
+ */
+async function planHistory(opts: RunOptions, limit: number, fixed: number, push: Push): Promise<HistoryPlan> {
+  const all = opts.history;
+  if (!opts.memory) {
+    const keep = historyKeep(all.length);
+    return { summary: null, kept: all.slice(all.length - keep), omitted: all.length - keep };
+  }
+  let summary = opts.memory.summary;
+  let start = 0;
+  if (summary) {
+    const at = all.findIndex((t) => t.id === summary!.upToId);
+    if (at >= 0) start = at + 1;
+    else summary = null; // 摘要到的那一輪已經不在了（例如對話被清掉）：不用這份摘要
+  }
+  const kept = all.slice(start);
+  const budget = Math.max(MIN_HISTORY_BUDGET, Math.floor(limit / 2) - fixed - OUTPUT_RESERVE);
+  if (sizeOf(kept) <= budget) return { summary, kept, omitted: 0 };
+  let fold = 0;
+  while (kept.length - fold > MIN_KEPT_TURNS && sizeOf(kept.slice(fold)) > budget * 0.6) fold++;
+  // 分批：每批最多 SUMMARY_BATCH_TOKENS（至少一輪），依序滾動；每批成功就存檔
+  const batches: HistoryTurn[][] = [];
+  for (const whole of kept.slice(0, fold)) {
+    const t = fitTurnForSummary(whole);
+    const cur = batches[batches.length - 1];
+    if (cur && sizeOf(cur) + turnTokens(t) <= SUMMARY_BATCH_TOKENS) cur.push(t);
+    else batches.push([t]);
+  }
+  let done = 0;
+  try {
+    for (const batch of batches) {
+      const last = batch[batch.length - 1];
+      if (!last.id) break;
+      const text = await opts.memory.summarize(summary?.text ?? "", batch, start + done + 1);
+      ensureActive(opts.llm);
+      const next: HistorySummary = { upToId: last.id, turns: start + done + batch.length, text };
+      await opts.memory.save(next);
+      summary = next;
+      done += batch.length;
+    }
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    push({ kind: "error", title: `較早的對話摘要失敗${done ? `（已併進 ${done} 輪）` : ""}，這一輪只帶放得下的最近幾輪`, detail: (e as Error).message });
+  }
+  if (done) push({ kind: "observation", title: `較早的 ${done} 輪對話已併進摘要（${batches.length > 1 ? `分 ${batches.length} 批，` : ""}共摘要了 ${summary!.turns} 輪）` });
+  const rest = kept.slice(done);
+  if (done === fold) return { summary, kept: rest, omitted: 0 };
+  // 摘要不了（或只做了一部分）：只帶放得下的最近幾輪
+  let drop = 0;
+  while (rest.length - drop > MIN_KEPT_TURNS && sizeOf(rest.slice(drop)) > budget) drop++;
+  return { summary, kept: rest.slice(drop), omitted: drop };
 }
 
 function parseArgs(raw: string): Record<string, unknown> {
@@ -145,6 +305,75 @@ function brief(s: string, n = 400): string {
   return s.length > n ? `${s.slice(0, n)}…` : s;
 }
 
+/** 步驟紀錄裡的工具參數（學生展開看得到）：塗鴉牆只給 AI 看，不記內容（SPEC §12.8） */
+function argsDetail(name: string, args: unknown): string {
+  if (name === "update_scratchpad") {
+    const mode = args && typeof args === "object" ? String((args as Record<string, unknown>).mode ?? "") : "";
+    return `（${mode || "更新"}；塗鴉牆的內容只給 AI 看）`;
+  }
+  return brief(JSON.stringify(args ?? {}, null, 1), 1200);
+}
+
+/**
+ * 每一步附在所有訊息最後的內容（SPEC §12.8）：塗鴉牆的最新內容，以及目前的白板。
+ * 這一輪還沒改過白板時只註明「和這一輪開始時的白板相同」（不重複）；改過之後附上整份最新的白板。
+ * 改白板的工具只回傳修改過程，前面的訊息不用改，快取不會中斷。
+ */
+function trailerText(opts: RunOptions, pad: string, startBoard: string): string {
+  const now = opts.host.getMarkdown();
+  const board =
+    now === startBoard
+      ? "【目前的白板】和上面【這一輪開始時的白板（附行號）】相同（這一輪還沒改過）；edit_whiteboard 的 line 以那裡的行號為準。"
+      : `【目前的白板（附行號）：這一輪改過，這是最新內容；edit_whiteboard 的 line 一律以這裡的行號為準】\n${numberLines(now)}`;
+  return opts.host.scratchpad ? `${scratchpadForPrompt(pad)}\n\n${board}` : board;
+}
+
+/**
+ * 同一輪的上下文（SPEC §12.8）：送出前依大小修剪較早的工具結果、需要時加快取標記，
+ * 最後附上塗鴉牆與最新的白板（不存進訊息）；送出後記下服務回報的 token 數。
+ * 這一輪的訊息只往後加，前面的不改（修剪除外），快取不會中斷。
+ */
+class TurnWindow {
+  readonly records: StepRecord[] = [];
+  private lastPrompt?: number;
+  private sentAt = 0;
+  private readonly historyEnd: number;
+
+  constructor(
+    private readonly msgs: ChatMsg[],
+    private readonly limit: number,
+    private readonly cache: boolean,
+  ) {
+    this.historyEnd = msgs.length - 2;
+  }
+
+  /**
+   * 送出前：回傳要送的訊息，以及這次換掉了幾個較早的工具結果。
+   * trailer：塗鴉牆與最新的白板，附在所有訊息的最後（不存進訊息，下一步重新附上最新的；SPEC §12.8）。
+   */
+  prepare(trailer?: string): { messages: ChatMsg[]; trimmed: number } {
+    const tail: ChatMsg[] = trailer ? [{ role: "user", content: trailer }] : [];
+    const est = (this.lastPrompt != null ? this.lastPrompt + estimateMessages(this.msgs, this.sentAt) : estimateMessages(this.msgs)) + estimateMessages(tail);
+    const { trimmed } = trimToolResults(this.msgs, this.records, est, this.limit);
+    this.sentAt = this.msgs.length;
+    // 快取標記：最後一個標記在塗鴉牆與白板前面（它們每一步都可能變）
+    const body = this.cache ? withCacheMarkers(this.msgs, [0, 1, this.historyEnd, this.msgs.length - 1]) : this.msgs;
+    return { messages: [...body, ...tail], trimmed };
+  }
+
+  /** 收到回應後：記下實際的 token 數，回傳給步驟紀錄看的說明 */
+  received(usage: CompletionResult["usage"]): string {
+    if (!usage?.prompt_tokens) return "";
+    this.lastPrompt = usage.prompt_tokens;
+    const cached = usage.prompt_tokens_details?.cached_tokens;
+    return `（上下文 ${usage.prompt_tokens.toLocaleString()} tokens${cached ? `，快取命中 ${cached.toLocaleString()}` : ""}）`;
+  }
+
+  record(label: string, step?: number, media = false): void {
+    this.records.push({ index: this.msgs.length - 1, label, step, media });
+  }
+}
+
 export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
   const caps = await modelCapabilities(opts.llm, opts.model);
   const protocol: "native" | "json" = opts.protocol === "auto" ? (caps?.tools === false ? "json" : "native") : opts.protocol;
@@ -155,13 +384,17 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
     trace.push(item);
     opts.onTrace?.(item);
   };
-  const turn: TurnState = { mode: opts.mode, boardEdits: 0, ...toolOptions(opts) };
+  const turn: TurnState = { mode: opts.mode, boardEdits: 0, ...toolOptions(opts), modelVideo: caps?.video === true };
+  const limit = effectiveLimit(opts.contextLimit, caps?.contextLength);
+  const startBoard = opts.host.getMarkdown();
+  const plan = await planHistory(opts, limit, fixedTokens(opts, startBoard), push);
+  const ctx: Ctx = { supportsImages, push, actions, limit, cache: needsCacheMarkers(opts.model), startBoard, plan };
   if (protocol === "json") {
-    const reply = await runJson(opts, turn, supportsImages, push, actions);
+    const reply = await runJson(opts, turn, ctx);
     return { reply: reply.text, trace, actions, steps: reply.steps, protocol };
   }
   try {
-    const reply = await runNative(opts, turn, supportsImages, push, actions);
+    const reply = await runNative(opts, turn, ctx);
     return { reply: reply.text, trace, actions, steps: reply.steps, protocol };
   } catch (e) {
     // 「自動」模式：服務拒絕原生工具呼叫（多半是 400 類錯誤），而且還沒有執行任何工具時，改用 JSON 協定重來一次。
@@ -170,21 +403,54 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
     const nothingDone = !trace.some((t) => t.kind === "tool");
     if (opts.protocol !== "auto" || !rejected || !nothingDone) throw e;
     push({ kind: "error", title: "這個服務不接受原生工具呼叫，改用 JSON 協定", detail: (e as Error).message });
-    const reply = await runJson(opts, turn, supportsImages, push, actions);
+    const reply = await runJson(opts, turn, ctx);
     return { reply: reply.text, trace, actions, steps: reply.steps, protocol: "json" };
   }
 }
 
 type Push = (item: AgentTraceItem) => void;
 
-async function runNative(opts: RunOptions, turn: TurnState, supportsImages: boolean, push: Push, actions: string[]): Promise<{ text: string; steps: number }> {
+interface Ctx {
+  supportsImages: boolean;
+  push: Push;
+  actions: string[];
+  /** 有效的上下文門檻（token） */
+  limit: number;
+  /** 加快取標記（Claude 等） */
+  cache: boolean;
+  /** 這一輪開始時的白板 */
+  startBoard: string;
+  /** 這一輪的對話歷史 */
+  plan: HistoryPlan;
+}
+
+/** 固定部分的大小（估算）：系統提示、講義或題目、這一輪的訊息、最後面的白板與塗鴉牆、附圖 */
+function fixedTokens(opts: RunOptions, startBoard: string): number {
+  const ctxText = opts.context ? opts.context.text : problemContextText(opts.problem!);
+  const images = (opts.context?.images.length ?? opts.problemImages?.length ?? 0) + (opts.userImages?.length ?? 0);
+  const turn = [opts.userText, opts.timeline, opts.redPen, opts.coverage, opts.quiz, opts.attachments, opts.turnContext].filter(Boolean).join("\n");
+  return estimateTokens(`${systemFor(opts)}\n${ctxText}\n${turn}\n${startBoard}\n${opts.scratchpad ?? ""}`) + images * 1000;
+}
+
+/** 修剪時在步驟紀錄註明 */
+function noteTrim(push: Push, step: number, trimmed: number): void {
+  if (trimmed) push({ kind: "observation", title: `第 ${step} 步前・上下文接近上限，省略了 ${trimmed} 個較早的工具結果` });
+}
+
+async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<{ text: string; steps: number }> {
+  const { supportsImages, push, actions } = ctx;
   const tools = toolsForMode(opts.mode, toolOptions(opts));
-  const messages = baseMessages(opts, systemFor(opts), supportsImages);
+  const { startBoard } = ctx;
+  const messages = baseMessages(opts, systemFor(opts), supportsImages, startBoard, ctx.plan);
+  const win = new TurnWindow(messages, ctx.limit, ctx.cache);
+  let pad = opts.scratchpad ?? "";
   for (let step = 1; step <= opts.maxSteps; step++) {
     const last = step === opts.maxSteps;
+    const prepared = win.prepare(trailerText(opts, pad, startBoard));
+    noteTrim(push, step, prepared.trimmed);
     const res = await chatCompletion(opts.llm, {
       model: opts.model,
-      messages,
+      messages: prepared.messages,
       tools,
       tool_choice: last ? { type: "function", function: { name: "reply" } } : "auto",
       parallel_tool_calls: false,
@@ -193,6 +459,7 @@ async function runNative(opts: RunOptions, turn: TurnState, supportsImages: bool
     });
     // 撤回同意、換了網址或金鑰、按了 ⏹：這次的回應不採用（SPEC §16.4）
     ensureActive(opts.llm);
+    const usage = win.received(res.usage);
     const msg = res.message;
     if (msg.reasoning) push({ kind: "thinking", title: `第 ${step} 步・思考`, detail: brief(msg.reasoning, 1500) });
     const calls: ToolCall[] = msg.tool_calls ?? [];
@@ -206,14 +473,17 @@ async function runNative(opts: RunOptions, turn: TurnState, supportsImages: bool
     if (msg.content && msg.content.trim()) push({ kind: "thinking", title: `第 ${step} 步・想法`, detail: brief(msg.content.trim(), 800) });
     messages.push({ role: "assistant", content: msg.content ?? "", tool_calls: calls });
     const followUpImages: Array<{ label: string; dataUrl: string }> = [];
+    const followUpVideos: Array<{ label: string; dataUrl: string }> = [];
     let replyText: string | null = null;
     for (const call of calls) {
       const args = parseArgs(call.function.arguments);
       let outcome: ToolOutcome;
       if ("__parse_error" in args) {
-        outcome = { ok: false, content: `錯誤：參數不是合法的 JSON：${String(args.__parse_error)}`, summary: `${call.function.name} 參數錯誤` };
+        // 塗鴉牆的參數不放進步驟紀錄（只給 AI 看）
+        const raw = call.function.name === "update_scratchpad" ? "" : `：${String(args.__parse_error)}`;
+        outcome = { ok: false, content: `錯誤：參數不是合法的 JSON${raw}`, summary: `${call.function.name} 參數錯誤` };
       } else {
-        push({ kind: "tool", title: `第 ${step} 步・${call.function.name}`, detail: brief(JSON.stringify(args, null, 1), 1200) });
+        push({ kind: "tool", title: `第 ${step} 步・${call.function.name}${call === calls[0] ? usage : ""}`, detail: argsDetail(call.function.name, args) });
         ensureActive(opts.llm); // 已停止：收到的工具呼叫不再執行
         outcome = await executeTool(call.function.name, args, opts.host, turn);
         ensureActive(opts.llm);
@@ -221,12 +491,16 @@ async function runNative(opts: RunOptions, turn: TurnState, supportsImages: bool
       if (outcome.ok && call.function.name !== "reply") actions.push(outcome.summary);
       push({ kind: outcome.ok ? "observation" : "error", title: outcome.summary, detail: brief(outcome.content, 1500) });
       messages.push({ role: "tool", tool_call_id: call.id, name: call.function.name, content: outcome.content });
+      if (call.function.name !== "reply") win.record(`第 ${step} 步 ${outcome.summary}`, step);
+      if (outcome.scratchpad != null) pad = outcome.scratchpad;
       if (outcome.images && supportsImages) followUpImages.push(...outcome.images);
+      if (outcome.videos) followUpVideos.push(...outcome.videos);
       if (outcome.reply) replyText = outcome.reply;
     }
     if (replyText) return { text: replyText, steps: step };
-    if (followUpImages.length) {
-      messages.push({ role: "user", content: [{ type: "text", text: "【工具產生的圖片】" }, ...imageParts(followUpImages)] });
+    if (followUpImages.length || followUpVideos.length) {
+      messages.push({ role: "user", content: [{ type: "text", text: "【工具產生的圖片與影片】" }, ...imageParts(followUpImages), ...videoParts(followUpVideos)] });
+      win.record(`第 ${step} 步產生的圖片`, step, true);
     }
   }
   return { text: "（這一輪的步驟用完了，我先停在這裡。你可以再問我一次。）", steps: opts.maxSteps };
@@ -242,6 +516,11 @@ function toolOptions(opts: RunOptions): ToolOptions {
     imageGen: opts.imageGen !== false,
     extra: opts.host.extraTools?.defs,
     attachments: !!opts.host.attachments,
+    video: !!opts.host.videoFile,
+    viewVideo: !!opts.host.viewVideo,
+    vfs: !!opts.host.vfs,
+    semantic: !!opts.host.semanticSearch,
+    scratchpad: !!opts.host.scratchpad,
   };
 }
 
@@ -251,18 +530,25 @@ function toolDocsForJson(mode: AgentMode, o: ToolOptions): string {
     .join("\n");
 }
 
-async function runJson(opts: RunOptions, turn: TurnState, supportsImages: boolean, push: Push, actions: string[]): Promise<{ text: string; steps: number }> {
-  const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode, toolOptions(opts))), supportsImages);
+async function runJson(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<{ text: string; steps: number }> {
+  const { supportsImages, push, actions } = ctx;
+  const { startBoard } = ctx;
+  const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode, toolOptions(opts))), supportsImages, startBoard, ctx.plan);
+  const win = new TurnWindow(messages, ctx.limit, ctx.cache);
+  let pad = opts.scratchpad ?? "";
   for (let step = 1; step <= opts.maxSteps; step++) {
     if (step === opts.maxSteps) messages.push({ role: "user", content: "這是最後一步，請輸出 action = reply。" });
+    const prepared = win.prepare(trailerText(opts, pad, startBoard));
+    noteTrim(push, step, prepared.trimmed);
     const res = await chatCompletion(opts.llm, {
       model: opts.model,
-      messages,
+      messages: prepared.messages,
       response_format: { type: "json_object" },
       temperature: 0.4,
       max_tokens: 6000,
     });
     ensureActive(opts.llm);
+    const usage = win.received(res.usage);
     const raw = (res.message.content ?? "").trim();
     messages.push({ role: "assistant", content: raw });
     const obj = parseArgs(raw);
@@ -274,7 +560,7 @@ async function runJson(opts: RunOptions, turn: TurnState, supportsImages: boolea
       messages.push({ role: "user", content: "【觀察結果】錯誤：輸出必須是含 action 的 JSON 物件。" });
       continue;
     }
-    push({ kind: "tool", title: `第 ${step} 步・${action}`, detail: brief(JSON.stringify(input ?? {}, null, 1), 1200) });
+    push({ kind: "tool", title: `第 ${step} 步・${action}${usage}`, detail: argsDetail(action, input) });
     ensureActive(opts.llm); // 已停止：收到的工具呼叫不再執行
     const outcome = await executeTool(action, (input ?? {}) as Record<string, unknown>, opts.host, turn);
     ensureActive(opts.llm);
@@ -283,7 +569,10 @@ async function runJson(opts: RunOptions, turn: TurnState, supportsImages: boolea
     if (outcome.reply) return { text: outcome.reply, steps: step };
     const parts: ContentPart[] = [{ type: "text", text: `【第 ${step} 步的觀察結果】\n${outcome.content}` }];
     if (outcome.images && supportsImages) parts.push(...imageParts(outcome.images));
+    if (outcome.videos) parts.push(...videoParts(outcome.videos));
     messages.push({ role: "user", content: parts });
+    win.record(`第 ${step} 步 ${outcome.summary}`, step);
+    if (outcome.scratchpad != null) pad = outcome.scratchpad;
   }
   return { text: "（這一輪的步驟用完了，我先停在這裡。你可以再問我一次。）", steps: opts.maxSteps };
 }

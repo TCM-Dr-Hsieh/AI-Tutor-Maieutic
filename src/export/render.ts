@@ -2,6 +2,7 @@
  * 匯出用的畫圖（瀏覽器）：SVG → PNG，以及 mermaid、smiles、reaction 區塊 → SVG。
  */
 import { svgToPngDataUrl } from "../figure/browser";
+import { posterFrame } from "../figure/videoFrames";
 import { renderMermaid, renderSmiles } from "../lib/markdown";
 import type { ExportRenderer } from "./markdown";
 
@@ -36,6 +37,10 @@ function dataUrlBytes(url: string): Uint8Array {
 }
 
 export const browserRenderer: ExportRenderer = {
+  async videoFrame(url, start) {
+    const png = await posterFrame(url, start);
+    return png ? dataUrlBytes(png) : null;
+  },
   async svgToPng(svg) {
     const url = await svgToPngDataUrl(withPixelSize(svg), 2);
     return url ? dataUrlBytes(url) : null;

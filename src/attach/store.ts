@@ -5,11 +5,11 @@
  *   attachments/<id>.json            文件轉好的文字（DocText）
  *   attachments/<id>-img-<n>.<副檔名> Word 內嵌的圖片
  */
-import { joinPath, readText, writeText, type FileStore } from "../storage/fs";
+import { joinPath, readText, writeBlob, writeText, type FileStore } from "../storage/fs";
 import { enqueueSave } from "../storage/saveQueue";
 import { uid } from "../session/attempts";
 import { extractDocument } from "./extract";
-import { classifyFile, extOf, MAX_ATTACH_BYTES, unsupportedMessage, type Attachment, type DocText } from "./types";
+import { classifyFile, extOf, maxBytesOf, unsupportedMessage, type Attachment, type DocText } from "./types";
 
 export const ATTACH_DIR = "attachments";
 
@@ -43,9 +43,38 @@ export function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
 
 /** 檢查能不能附上：格式、大小。可以的話回傳 null，不行就回傳說明 */
 export function checkFile(name: string, type: string, size: number): string | null {
-  if (!classifyFile(name, type)) return unsupportedMessage(name);
-  if (size > MAX_ATTACH_BYTES) return `「${name}」超過 ${Math.round(MAX_ATTACH_BYTES / 1024 / 1024)} MB，請縮小或只附需要的部分。`;
+  const kind = classifyFile(name, type);
+  if (!kind) return unsupportedMessage(name);
+  const max = maxBytesOf(kind);
+  if (size > max) return `「${name}」超過 ${Math.round(max / 1024 / 1024)} MB，請${kind === "video" ? "剪短或壓縮" : "縮小或只附需要的部分"}。`;
   return null;
+}
+
+/** 影片附件：一段一段寫進 attachments/（不整個讀進記憶體），不轉文字 */
+export function saveVideoAttachment(store: FileStore, dir: string, file: { name: string; type: string; blob: Blob; duration?: number }): Promise<Attachment> {
+  const problem = checkFile(file.name, file.type, file.blob.size);
+  if (problem) return Promise.reject(new Error(problem));
+  if (classifyFile(file.name, file.type) !== "video") return Promise.reject(new Error(`「${file.name}」不是影片。`));
+  return enqueueSave(joinPath(dir, ATTACH_DIR), async () => {
+    const id = uid();
+    const ext = extOf(file.name) || (file.type === "video/webm" ? "webm" : "mp4");
+    const path = joinPath(ATTACH_DIR, `${id}.${ext}`);
+    try {
+      await writeBlob(store, joinPath(dir, path), file.blob);
+    } catch (e) {
+      await removeAndRecord(store, dir, [id]);
+      throw e;
+    }
+    return {
+      id,
+      name: file.name.slice(0, 120) || "影片",
+      kind: "video",
+      mime: file.type || (ext === "webm" ? "video/webm" : "video/mp4"),
+      size: file.blob.size,
+      path,
+      ...(file.duration && Number.isFinite(file.duration) ? { duration: Math.round(file.duration * 10) / 10 } : {}),
+    };
+  });
 }
 
 /**
@@ -56,6 +85,7 @@ export function checkFile(name: string, type: string, size: number): string | nu
 export function saveAttachment(store: FileStore, dir: string, file: IncomingFile, opts: { prepareImage?: PrepareImage; sketch?: boolean } = {}): Promise<Attachment> {
   const problem = checkFile(file.name, file.type, file.bytes.length);
   if (problem) return Promise.reject(new Error(problem));
+  if (classifyFile(file.name, file.type) === "video") return Promise.reject(new Error("影片要用 saveVideoAttachment 存。"));
   return enqueueSave(joinPath(dir, ATTACH_DIR), async () => {
     const id = uid();
     try {
@@ -76,6 +106,7 @@ async function writeAttachment(store: FileStore, dir: string, file: IncomingFile
     await store.writeBytes(joinPath(dir, path), img.bytes);
     return { ...base, mime: img.mime, path, ...(img.width ? { width: img.width, height: img.height } : {}), ...(opts.sketch ? { sketch: true } : {}) };
   }
+  if (kind === "video") throw new Error("影片要用 saveVideoAttachment 存。");
   const path = joinPath(ATTACH_DIR, `${id}.${extOf(file.name) || "bin"}`);
   await store.writeBytes(joinPath(dir, path), file.bytes);
   let extracted;

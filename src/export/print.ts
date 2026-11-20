@@ -9,6 +9,8 @@ import { escapeHtml, hydrate, renderMarkdown } from "../lib/markdown";
 import type { PackJson } from "../pack/types";
 import type { CollectedAttempt } from "./run";
 import { applyRedPen, printHtml } from "./redPen";
+import { onlineOpen, rangeText, type VideoRef } from "../figure/video";
+import { posterFrame } from "../figure/videoFrames";
 
 export interface PrintOptions {
   pack: Pick<PackJson, "title">;
@@ -62,6 +64,41 @@ function recordsHtml(it: CollectedAttempt): string {
     })
     .join("");
   return `<section class="pr-records"><h3>學習成效分析</h3>${cards}</section>`;
+}
+
+/**
+ * 白板上的影片（SPEC §9.2）：PDF 不能播放，換成截圖、範圍、檔名（線上影片列網址）。截不到圖時只列文字。
+ */
+async function printVideos(root: HTMLElement, items: CollectedAttempt[]): Promise<void> {
+  for (const [i, it] of items.entries()) {
+    for (const slot of root.querySelectorAll<HTMLElement>(`#pr-${i} .wb-video-slot`)) {
+      let ref: VideoRef;
+      try {
+        ref = JSON.parse(slot.dataset.video ?? "") as VideoRef;
+      } catch {
+        continue;
+      }
+      const range = rangeText(ref.start, ref.end);
+      const name = ref.caption.trim() || (ref.online ? "線上影片" : (ref.src.split("/").pop() ?? "影片"));
+      let shot: string | null = null;
+      let missing = false;
+      if (!ref.online && it.media) {
+        if (await it.media.exists(ref.src).catch(() => false)) {
+          const m = await it.media.url(ref.src).catch(() => null);
+          try {
+            shot = m ? await posterFrame(m.url, ref.start) : null;
+          } finally {
+            m?.release();
+          }
+        } else missing = true;
+      }
+      const where = ref.online ? onlineOpen(ref).url : `檔案：${ref.src.split("/").pop()}${missing ? "（影片檔不見了）" : ""}`;
+      const box = document.createElement("span");
+      box.className = "pr-video";
+      box.innerHTML = `${shot ? `<img src="${shot}" alt="">` : ""}<span class="pr-video-cap">🎬 ${escapeHtml(name)}${range ? `（${escapeHtml(range)}）` : ""}<br><small>${escapeHtml(where)}</small></span>`;
+      slot.replaceWith(box);
+    }
+  }
 }
 
 /** 建立列印版面，回傳根元素與清理函式（釋放圖檔網址、移除元素）。 */
@@ -118,6 +155,7 @@ export async function buildPrintRoot(o: PrintOptions): Promise<{ root: HTMLEleme
   root.querySelectorAll("img").forEach((img) => img.setAttribute("loading", "eager"));
   document.body.appendChild(root);
   await hydrate(root);
+  await printVideos(root, o.items);
   // 等圖片與字型都好了再列印（每張最多等 10 秒，壞掉的圖不會卡住整個匯出）
   const wait = <T,>(p: Promise<T>) => Promise.race([p.catch(() => undefined), new Promise((r) => setTimeout(r, 10_000))]);
   await Promise.all([...root.querySelectorAll("img")].map((img) => wait(img.decode())));

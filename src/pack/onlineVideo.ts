@@ -8,6 +8,8 @@
  *   bilibili  ?t=90           不行
  *   media     #t=90           #t=90,120（直接的影音檔：媒體片段；網址原本有 # 就都不能加）
  *
+ * 路徑結尾是影音檔副檔名的直連，不管在哪個網站（例如 player.vimeo.com 上的 .mp4）都算直接的影音檔（Q75）。
+ *
  * YouTube 內嵌網址（/embed/<ID>、/embed?listType=…，含 youtube-nocookie.com）不能直接打開：內嵌播放器要求 Referer
  * （YouTube API 服務條款），App 從系統瀏覽器或 noreferrer 的新分頁打開時沒有，播放器會出現錯誤 153。
  * 能轉的一律改用一般網址打開（見 playableUrl），所以起點、結束和一般觀看網址相同；轉不了的照樣打開，但畫面提示、檢查器警告。
@@ -205,12 +207,20 @@ export function effectiveRange(url: string, start?: number, end?: number): { sta
   return { start: s, end: own.end && own.end > s ? own.end : 0 };
 }
 
+/** 直接的影音檔網址（.mp4、.webm、.mp3…）：只看路徑的副檔名，網址已經帶了 #t= 也算 */
+export function isMediaFileUrl(url: string): boolean {
+  const u = parseHttp(url);
+  return !!u && MEDIA_EXT_RE.test(u.pathname);
+}
+
 /** 這個網址（打開時的樣子，見 playableUrl）能不能帶入起點，用哪一種寫法 */
 export function onlineStartStyle(url: string): StartStyle | null {
   const u = parseHttp(playableUrl(url));
   if (!u) return null;
   const host = u.hostname.toLowerCase();
   const under = (domain: string) => host === domain || host.endsWith(`.${domain}`);
+  // 直接的影音檔：不管在哪個網站（例如 player.vimeo.com 上的 .mp4）都用媒體片段（Q75）
+  if (MEDIA_EXT_RE.test(u.pathname)) return u.hash ? null : "media";
   if (isYouTubeHost(host)) {
     // 只有單支影片的網址（合格的 watch?v=<11 碼>、youtu.be/<11 碼>、/live/<11 碼>、/shorts/<11 碼>，或轉得成觀看網址的內嵌網址）
     // 能帶起點；頻道、首頁、播放清單頁、ID 空白或不合格的網址，加了 t 也不會跳到起點
@@ -219,7 +229,6 @@ export function onlineStartStyle(url: string): StartStyle | null {
   }
   if (under("vimeo.com")) return "vimeo";
   if (under("bilibili.com")) return "bilibili";
-  if (MEDIA_EXT_RE.test(u.pathname) && !u.hash) return "media";
   return null;
 }
 
@@ -240,6 +249,109 @@ function parseVimeoTime(text: string): number | null {
   const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s?)?$/.exec(text.trim());
   if (!m || !text.trim()) return null;
   return Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0);
+}
+
+/** 影音檔網址的媒體片段時間（10、10.5、1:30、0:01:30，可以加 npt:）；看不懂回傳 null */
+function parseMediaTime(text: string): number | null {
+  const t = text.trim().replace(/^npt:/i, "");
+  if (/^\d+(\.\d+)?$/.test(t)) return Number(t);
+  const m = /^(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)$/.exec(t);
+  return m ? Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) : null;
+}
+
+/** 查詢字串或 # 後面的參數：拿掉 keys（回傳拿掉的值），其他參數原樣保留、不重新編碼 */
+function takeParams(part: string, keys: string[]): { taken: Map<string, string>; rest: string } {
+  const taken = new Map<string, string>();
+  const rest: string[] = [];
+  for (const kv of part.split("&")) {
+    if (!kv) continue;
+    const at = kv.indexOf("=");
+    const key = at < 0 ? kv : kv.slice(0, at);
+    if (!keys.includes(key)) {
+      rest.push(kv);
+      continue;
+    }
+    let value = at < 0 ? "" : kv.slice(at + 1);
+    try {
+      value = decodeURIComponent(value);
+    } catch {
+      /* 編碼不完整就用原字串 */
+    }
+    if (!taken.has(key)) taken.set(key, value);
+  }
+  return { taken, rest: rest.join("&") };
+}
+
+/**
+ * 網址自己帶的時間範圍（白板的線上影片，SPEC §9.2，Q63）：拿掉之後的網址，以及原本的起點、結束（秒）。
+ *   YouTube 觀看網址、Bilibili：?t=；YouTube 內嵌網址：start、end；Vimeo：#t= 與 &end=；影音檔：#t=開始,結束
+ * 其他參數原樣保留（直接的影音檔例外：# 後面整段拿掉，見下面）；沒有時間、也沒有要拿掉的部分時原樣回傳。
+ */
+export function splitOwnRange(url: string): { url: string; start?: number; end?: number } {
+  const { hasTime: _hasTime, ...rest } = scanOwnRange(url);
+  return rest;
+}
+
+/**
+ * 網址自己有沒有寫時間（就算是 0）：YouTube、Bilibili 的 t，YouTube 內嵌網址的 start、end，Vimeo 的 t、end，影音檔的 #t=。
+ * 和 splitOwnRange 同一套規則；只有 #intro 這種一般片段的影音檔網址不算（Q101），
+ * 參數是空白或讀不出秒數的也不算（`#t=`、`?t=`；Q102）。
+ */
+export function hasOwnTime(url: string): boolean {
+  return scanOwnRange(url).hasTime;
+}
+
+function scanOwnRange(url: string): { url: string; start?: number; end?: number; hasTime: boolean } {
+  const u = parseHttp(url);
+  if (!u) return { url, hasTime: false };
+  const host = u.hostname.toLowerCase();
+  const under = (domain: string) => host === domain || host.endsWith(`.${domain}`);
+  const got: { start?: number | null; end?: number | null } = {};
+  let changed = false;
+  const take = (where: "search" | "hash", keys: string[], read: (key: string, value: string) => void) => {
+    const { taken, rest } = takeParams(u[where].slice(1), keys);
+    if (!taken.size) return;
+    for (const [k, v] of taken) read(k, v);
+    u[where] = rest ? `${where === "search" ? "?" : "#"}${rest}` : "";
+    changed = true;
+  };
+  if (youtubeEmbed(url)) take("search", ["start", "end"], (k, v) => (got[k === "start" ? "start" : "end"] = /^\d+$/.test(v) ? Number(v) : null));
+  else if (MEDIA_EXT_RE.test(u.pathname)) {
+    // 直接的影音檔：不管在哪個網站（例如 player.vimeo.com 上的 .mp4）都是媒體片段的寫法（Q75）。
+    // # 後面整段拿掉（Q69）：瀏覽器播影片只認 t，# 後面也不會送到伺服器，拿掉不影響載入；
+    // 留著其他參數（例如 #xywh=…）的話，打開時起訖就加不回去（網址已經有 # 的影音檔不能再加時間）
+    if (u.hash) {
+      const t = takeParams(u.hash.slice(1), ["t"]).taken.get("t");
+      if (t !== undefined) {
+        const [a, b] = t.split(",");
+        got.start = a ? parseMediaTime(a) : null;
+        got.end = b ? parseMediaTime(b) : null;
+      }
+      u.hash = "";
+      changed = true;
+    }
+  } else if (isYouTubeHost(host) || under("bilibili.com")) take("search", ["t"], (_, v) => (got.start = parseVimeoTime(v)));
+  else if (under("vimeo.com")) take("hash", ["t", "end"], (k, v) => (got[k === "t" ? "start" : "end"] = parseVimeoTime(v)));
+  // 讀得出秒數才算寫了時間（0 也算）；空白的 #t=、?t= 或讀不出來的不算（Q102）
+  const hasTime = [got.start, got.end].some((x) => x !== undefined && x !== null);
+  if (!changed) return { url, hasTime };
+  const s = got.start && got.start > 0 ? got.start : undefined;
+  const e = got.end && got.end > (s ?? 0) ? got.end : undefined;
+  return { url: u.toString(), ...(s ? { start: s } : {}), ...(e ? { end: e } : {}), hasTime };
+}
+
+/**
+ * 白板上的線上影片：網址拿掉自己的時間範圍，起訖改成明寫（SPEC §9.2，Q63）。白板顯示的範圍就是打開時的範圍，
+ * 清空結束時間就真的看到最後。給的 start、end 和網址自己的範圍合併，規則和 urlWithRange 相同：
+ * 有 end 時整段用給的（起點沒給就是從頭）；只有 start 時，網址原有、晚於新起點的結束保留；都沒給時用網址自己的範圍。
+ */
+export function explicitRange(url: string, start?: number, end?: number): { url: string; start?: number; end?: number } {
+  const own = splitOwnRange(url);
+  const from = start && start > 0 ? start : 0;
+  const to = end && end > from ? end : 0;
+  if (to) return { url: own.url, ...(from ? { start: from } : {}), end: to };
+  if (!from) return own;
+  return { url: own.url, start: from, ...(own.end && own.end > from ? { end: own.end } : {}) };
 }
 
 /**
