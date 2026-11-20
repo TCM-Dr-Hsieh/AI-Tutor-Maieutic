@@ -12,6 +12,7 @@ import { LlmError } from "../agent/openrouter";
 import { t } from "../i18n";
 import { aiAccessChanged, DEFAULT_SETTINGS, effectiveApiKey, hasAiConsent, isDefaultEndpoint, loadDevKey, loadSettings, saveSettings, semanticConfig, type Settings } from "../lib/settings";
 import { cancelPackIndex, restartPackIndex, setCurrentSemantic } from "../session/indexJobs";
+import { applyAppearance } from "../lib/theme";
 import { loadSettingsWithKey, storeApiKey, storeEmbeddingKey } from "../lib/secrets";
 import { filesFromZip } from "../pack/sources";
 import type { PackFiles } from "../pack/validate";
@@ -82,6 +83,8 @@ export default function App() {
   const [index, setIndex] = useState<ProjectIndex | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
+  // 外觀（SPEC §7.5）：色調與字體大小；main.tsx 在第一次畫面前已經套用過，這裡處理之後的改變（設定視窗、別的分頁）
+  useEffect(() => applyAppearance(settings), [settings.theme, settings.fontSize]);
   /** 語意搜尋的設定（沒有開啟時是 null）；同一份設定只算一次，封面頁的索引狀態不會一直重讀 */
   const semantic = useMemo(() => semanticConfig(settings), [settings]);
   // 目前的向量服務設定：撤回同意、關閉或換了服務時，用舊設定的索引工作立刻停止（SPEC §12.8）

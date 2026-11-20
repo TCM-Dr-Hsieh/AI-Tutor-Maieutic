@@ -65,6 +65,9 @@ const sourceGutter = gutter({
   initialSpacer: () => new SourceMarker("agent"),
 });
 
+/** 白板 Markdown 連結語法的顏色（固定，不跟著色調） */
+export const BOARD_LINK = "#2f5bd3";
+
 const mdHighlight = HighlightStyle.define([
   { tag: t.heading1, fontSize: "1.45em", fontWeight: "700" },
   { tag: t.heading2, fontSize: "1.25em", fontWeight: "700" },
@@ -75,7 +78,8 @@ const mdHighlight = HighlightStyle.define([
   { tag: t.quote, color: "var(--muted)" },
   { tag: t.monospace, fontFamily: "var(--mono)", color: "var(--code)" },
   { tag: [t.processingInstruction, t.meta], color: "var(--faint)" },
-  { tag: t.link, color: "var(--accent)" },
+  // 白板內文字的顏色不跟著色調變（SPEC §7.5）：連結固定用原本的藍色，不用 var(--accent)
+  { tag: t.link, color: BOARD_LINK },
   { tag: t.url, color: "var(--faint)" },
 ]);
 

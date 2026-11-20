@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import SemanticSettings from "./SemanticSettings";
 import Modal from "./Modal";
 import { aiAccessChanged, BREAK_RANGE, breakConfig, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, isFreeSetup, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
@@ -7,6 +7,8 @@ import { t } from "../i18n";
 import { isTauri } from "../lib/secrets";
 import { FREE_LIMIT_TEXT, isFreeModel, pickFreePreset, type FreePreset, type Probe } from "../lib/freeModels";
 import { chatCompletion, LlmError } from "../agent/openrouter";
+import AppearanceSettings from "./AppearanceSettings";
+import { applyAppearance } from "../lib/theme";
 
 export default function SettingsDialog(props: { settings: Settings; hasDevKey?: boolean; devKey?: string; aiBusy?: boolean; onSave(s: Settings): void; onClose(): void }) {
   const [confirmStop, setConfirmStop] = useState<Settings | null>(null);
@@ -18,6 +20,11 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
   const [freeAsk, setFreeAsk] = useState<FreePreset | null>(null);
   const [freeBusy, setFreeBusy] = useState(false);
   const [freeMsg, setFreeMsg] = useState<string | null>(null);
+  // 外觀（SPEC §7.5）：點了就先套用看看；按「儲存」才保留，取消或關閉視窗就改回原本的
+  const saved = useRef(props.settings);
+  saved.current = props.settings;
+  useEffect(() => applyAppearance(s), [s.theme, s.fontSize]);
+  useEffect(() => () => applyAppearance(saved.current), []);
 
   /** 🆓 使用免費模型：先查 OpenRouter 上還有哪些模型，再跳出確認視窗（SPEC §16.3） */
   const askFree = async () => {
@@ -105,7 +112,8 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
             className="btn small"
             onClick={() => {
               const keepConsent = s.aiConsent && s.baseUrl === DEFAULT_SETTINGS.baseUrl;
-              setS({ ...DEFAULT_SETTINGS, apiKey: s.apiKey, aiConsent: keepConsent });
+              // 外觀不算模型，保留目前選的
+              setS({ ...DEFAULT_SETTINGS, apiKey: s.apiKey, aiConsent: keepConsent, theme: s.theme, fontSize: s.fontSize });
             }}
           >
             還原預設模型
@@ -153,6 +161,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
         </Modal>
       )}
       <div className="form">
+        <AppearanceSettings theme={s.theme} fontSize={s.fontSize} onTheme={(v) => up("theme", v)} onFontSize={(v) => up("fontSize", v)} />
         <label>
           API 金鑰（OpenRouter 或相容服務）
           <div className="row">

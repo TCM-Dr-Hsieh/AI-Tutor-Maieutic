@@ -3,6 +3,7 @@
  * 金鑰由玩家自己提供（BYOK），只存在本機，請求直接送到玩家設定的 API（預設 OpenRouter），不經過我們的伺服器。
  */
 import { defaultQueryPrefix, isLocalUrl, SEMANTIC_DEFAULTS, type SemanticConfig } from "../agent/semantic";
+import { DEFAULT_FONT_SIZE, DEFAULT_THEME, type FontSize, type ThemeId } from "./theme";
 
 export type ToolProtocol = "auto" | "native" | "json";
 
@@ -64,6 +65,9 @@ export interface Settings {
   breakEnabled: boolean;
   breakInterval: number;
   breakLength: number;
+  /** 外觀（SPEC §7.5）：色調（lib/theme.ts 的 THEMES；不認得的當作預設）與字體大小（小／中／大） */
+  theme: ThemeId;
+  fontSize: FontSize;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -99,6 +103,8 @@ export const DEFAULT_SETTINGS: Settings = {
   breakEnabled: true,
   breakInterval: 45,
   breakLength: 10,
+  theme: DEFAULT_THEME,
+  fontSize: DEFAULT_FONT_SIZE,
 };
 
 /** 休息提醒的範圍（分鐘）：每隔 15～120 分鐘提醒一次，休息 3～30 分鐘 */
