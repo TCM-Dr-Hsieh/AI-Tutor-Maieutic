@@ -47,6 +47,7 @@ import ImportPackDialog from "./ImportPackDialog";
 import { ancestorKeys, buildTree, navKey, parseNavKey, sessionOfTarget, sessionTarget, targetExists, type NavTarget, type ProjectIndex } from "./nav";
 import ProjectCover from "./ProjectCover";
 import ProjectView from "./ProjectView";
+import BreakReminder from "../components/BreakReminder";
 import type { SessionHandle } from "./SessionView";
 import "./app.css";
 
@@ -577,6 +578,7 @@ export default function App() {
 
   return (
     <div className={`app app-shell ${drawer ? "drawer-menu" : ""} ${sideCollapsed ? "side-collapsed" : ""}`}>
+      <BreakReminder settings={settings} aiBusy={aiBusy} />
       <AppSidebar
         projects={projects ?? []}
         currentId={currentId}

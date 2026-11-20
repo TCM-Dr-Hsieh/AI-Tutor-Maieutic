@@ -1,0 +1,36 @@
+/**
+ * 學生正在做、不要打斷的事（休息提醒用，SPEC §7.4）：例如正在錄音。
+ * 開始時 holdActivity()，結束時呼叫它回傳的函式；有任何一件還在進行，isActivityHeld() 就是 true。
+ * AI 正在回答由 App 另外傳給休息提醒；正在打字由休息提醒自己看鍵盤輸入。
+ */
+let held = 0;
+
+export function holdActivity(): () => void {
+  held++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    held = Math.max(0, held - 1);
+  };
+}
+
+export function isActivityHeld(): boolean {
+  return held > 0;
+}
+
+/** 休息時要暫停播放的事件：投影片播放器等自己管理播放狀態的元件聽這個事件暫停（休息完不會自動繼續） */
+export const PAUSE_MEDIA_EVENT = "app:pause-media";
+
+/** 暫停所有正在播放的影片、音訊與旁白；回傳有沒有暫停到正在播放的東西 */
+export function pauseAllMedia(): boolean {
+  const speaking = typeof window.speechSynthesis !== "undefined" && window.speechSynthesis.speaking;
+  window.dispatchEvent(new Event(PAUSE_MEDIA_EVENT));
+  let any = speaking;
+  for (const m of document.querySelectorAll<HTMLMediaElement>("video, audio")) {
+    if (m.paused) continue;
+    m.pause();
+    any = true;
+  }
+  return any;
+}

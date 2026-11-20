@@ -1,5 +1,6 @@
 /** 語音輸入的 React hook（白板與對話框共用，SPEC §12.6） */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { holdActivity } from "../lib/activity";
 import { startAsrSpeech, startBrowserSpeech, type SpeechSession } from "../lib/speech";
 
 /** 語音輸入用哪一層：瀏覽器內建，或 AI 語音辨識（transcribe 把 WAV 送 ASR 模型） */
@@ -43,6 +44,9 @@ export function useVoice(access: VoiceAccess | undefined, onText: (text: string)
     },
     [],
   );
+
+  // 錄音、辨識中：休息提醒先等（SPEC §7.4）
+  useEffect(() => (state === "idle" ? undefined : holdActivity()), [state]);
 
   const start = useCallback(async () => {
     if (session.current) return;

@@ -60,6 +60,10 @@ export interface Settings {
   semanticPrefix?: string;
   /** 同意把資料送去算向量的外部服務網址（本機不用同意） */
   semanticConsentUrl?: string;
+  /** 休息提醒（SPEC §7.4）：App 畫面看得到的時間累計到 breakInterval 分鐘，就跳出休息畫面（休息 breakLength 分鐘） */
+  breakEnabled: boolean;
+  breakInterval: number;
+  breakLength: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -92,7 +96,26 @@ export const DEFAULT_SETTINGS: Settings = {
   semanticChunk: SEMANTIC_DEFAULTS.chunkChars,
   semanticOverlap: SEMANTIC_DEFAULTS.overlapChars,
   semanticTopK: SEMANTIC_DEFAULTS.topK,
+  breakEnabled: true,
+  breakInterval: 45,
+  breakLength: 10,
 };
+
+/** 休息提醒的範圍（分鐘）：每隔 15～120 分鐘提醒一次，休息 3～30 分鐘 */
+export const BREAK_RANGE = { interval: { min: 15, max: 120 }, length: { min: 3, max: 30 } } as const;
+
+/** 休息提醒的設定（分鐘，超出範圍的調回範圍內）；關閉時回傳 null */
+export function breakConfig(s: Settings): { intervalMin: number; lengthMin: number } | null {
+  if (s.breakEnabled === false) return null;
+  const clamp = (v: unknown, r: { min: number; max: number }, d: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.min(r.max, Math.max(r.min, Math.round(n))) : d;
+  };
+  return {
+    intervalMin: clamp(s.breakInterval, BREAK_RANGE.interval, DEFAULT_SETTINGS.breakInterval),
+    lengthMin: clamp(s.breakLength, BREAK_RANGE.length, DEFAULT_SETTINGS.breakLength),
+  };
+}
 
 /** 語意搜尋的範圍限制 */
 export const SEMANTIC_RANGE = { chunk: { min: 100, max: 4000 }, topK: { min: 1, max: 50 } } as const;

@@ -31,6 +31,10 @@ body,
   height: 100%;
   margin: 0;
 }
+#root {
+  /* 休息提醒的橫條出現時往下推（--break-bar-h 由 BreakReminder 設定；用內距，不會多出可以捲動的高度） */
+  padding-top: var(--break-bar-h, 0px);
+}
 body {
   font-family: var(--sans);
   color: var(--ink);
@@ -77,8 +81,9 @@ code,
 .app {
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr) 380px;
+  /* 休息提醒的橫條出現時，#root 往下推它的高度（見 #root） */
   height: 100%;
-  height: 100dvh;
+  height: calc(100dvh - var(--break-bar-h, 0px));
   overflow: hidden;
 }
 .center {
@@ -1390,6 +1395,38 @@ code,
 .modal:focus {
   outline: none;
 }
+/* 休息提醒（SPEC §7.4）：畫面最上方的一條橫條；出現時 .app 往下推它的高度，不蓋住介面 */
+.break-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 45;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 14px;
+  padding: 6px 16px;
+  background: #fff7e0;
+  color: #5b4300;
+  border-bottom: 1px solid #f1d58a;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.break-bar.resting {
+  background: #e8f5ec;
+  color: #1f5132;
+  border-bottom-color: #a8d5b6;
+}
+.break-text {
+  font-variant-numeric: tabular-nums;
+}
+.break-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .modal {
   background: var(--panel);
   border-radius: 14px;
@@ -2035,7 +2072,8 @@ input.big {
   .sidebar,
   .chat {
     position: fixed;
-    top: 0;
+    /* 休息提醒的橫條出現時，抽屜從橫條下方開始（關閉按鈕不會被蓋住；SPEC §7.4） */
+    top: var(--break-bar-h, 0px);
     bottom: 0;
     z-index: 40;
     transition: transform 0.22s ease;
@@ -2064,6 +2102,7 @@ input.big {
     display: block;
     position: fixed;
     inset: 0;
+    top: var(--break-bar-h, 0px);
     background: rgba(15, 23, 42, 0.35);
     z-index: 30;
   }

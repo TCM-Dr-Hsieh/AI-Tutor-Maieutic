@@ -1,7 +1,7 @@
 import { useState } from "react";
 import SemanticSettings from "./SemanticSettings";
 import Modal from "./Modal";
-import { aiAccessChanged, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, isFreeSetup, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
+import { aiAccessChanged, BREAK_RANGE, breakConfig, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, isFreeSetup, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
 import ConfirmDialog from "../app/ConfirmDialog";
 import { t } from "../i18n";
 import { isTauri } from "../lib/secrets";
@@ -307,6 +307,38 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
               語音辨識模型
               <input value={s.asrModel} placeholder={DEFAULT_SETTINGS.asrModel} onChange={(e) => up("asrModel", e.target.value.trim())} />
             </label>
+          )}
+        </fieldset>
+        <fieldset className="speech-group">
+          <legend>⏰ 休息提醒</legend>
+          <label className="inline-check">
+            <input type="checkbox" checked={s.breakEnabled !== false} onChange={(e) => up("breakEnabled", e.target.checked)} /> 用一段時間就提醒休息（只算 App 畫面看得到的時間；離開超過休息時間就重新計時）
+          </label>
+          {s.breakEnabled !== false && (
+            <div className="row">
+              <label>
+                每隔幾分鐘提醒（{BREAK_RANGE.interval.min}～{BREAK_RANGE.interval.max}）
+                <input
+                  type="number"
+                  min={BREAK_RANGE.interval.min}
+                  max={BREAK_RANGE.interval.max}
+                  value={s.breakInterval}
+                  onChange={(e) => up("breakInterval", Number(e.target.value))}
+                  onBlur={() => up("breakInterval", breakConfig({ ...s, breakEnabled: true })!.intervalMin)}
+                />
+              </label>
+              <label>
+                休息幾分鐘（{BREAK_RANGE.length.min}～{BREAK_RANGE.length.max}）
+                <input
+                  type="number"
+                  min={BREAK_RANGE.length.min}
+                  max={BREAK_RANGE.length.max}
+                  value={s.breakLength}
+                  onChange={(e) => up("breakLength", Number(e.target.value))}
+                  onBlur={() => up("breakLength", breakConfig({ ...s, breakEnabled: true })!.lengthMin)}
+                />
+              </label>
+            </div>
           )}
         </fieldset>
         <SemanticSettings s={s} up={up} />

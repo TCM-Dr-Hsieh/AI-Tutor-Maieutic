@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
+import { PAUSE_MEDIA_EVENT } from "../lib/activity";
 import { collectReferences, hydrate, renderMarkdown } from "../lib/markdown";
 import { findImages, isExternal, resolveInside } from "../pack/markdown";
 import { packPath } from "../projects/projects";
@@ -342,6 +343,13 @@ export function Player(props: { deck: SlidesDeck; assets: { images: Map<string, 
   useEffect(() => {
     if (stageRef.current) void hydrate(stageRef.current);
   }, [index, html]);
+
+  // 休息提醒跳出時暫停（休息完不自動繼續；SPEC §7.4）。照一般的暫停走：音檔停下、系統語音停止但不換頁
+  useEffect(() => {
+    const pause = () => setPlaying(false);
+    window.addEventListener(PAUSE_MEDIA_EVENT, pause);
+    return () => window.removeEventListener(PAUSE_MEDIA_EVENT, pause);
+  }, []);
 
   const toggle = () => {
     if (finished) {
