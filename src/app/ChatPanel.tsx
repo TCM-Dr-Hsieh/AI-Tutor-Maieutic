@@ -13,6 +13,7 @@ import { renderMarkdown } from "../lib/markdown";
 import type { AgentTraceItem, ChatMessage, RedPenSummary } from "../session/types";
 import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, summaryText } from "../session/annotations";
 import AssessmentCard from "./AssessmentCard";
+import { ComposerDivider } from "./PaneDivider";
 
 export interface QuickAction {
   id: string;
@@ -329,6 +330,7 @@ export default function ChatPanel(p: ChatPanelProps) {
           </div>
         )}
       </div>
+      <ComposerDivider />
       <div className="quick">
         {p.actions.map((a) => (
           <button key={a.id} type="button" className={a.caution ? "reveal" : ""} disabled={p.busy || a.disabled} title={a.title} onClick={() => p.onAction(a.id)}>
@@ -357,7 +359,7 @@ export default function ChatPanel(p: ChatPanelProps) {
         <div className="composer-tools">
           {p.attachments && (
             <>
-              <button type="button" className="icon-btn" disabled={attachOff || p.busy} title={p.attachments.disabled ?? "附上圖片或文件（PDF、Word、Excel、txt、md）；也可以直接貼上或拖曳進來"} onClick={() => fileRef.current?.click()}>
+              <button type="button" className="icon-btn" disabled={attachOff || p.busy} title={p.attachments.disabled ?? "附上圖片、文件（PDF、Word、Excel、txt、md）或影片（MP4、WebM、M4V，500 MB 以內）；也可以直接貼上或拖曳進來"} onClick={() => fileRef.current?.click()}>
                 📎
               </button>
               <button type="button" className="icon-btn" disabled={attachOff || p.busy} title={p.attachments.disabled ?? "手寫草稿：畫好後放進訊息，請 AI 在白板上完善它"} onClick={() => setSketching(true)}>

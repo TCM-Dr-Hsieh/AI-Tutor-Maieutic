@@ -72,7 +72,7 @@ import { FIGURE_LINE_RE, readFigureMeta, type FigureMeta } from "../figure/svgFi
 import { modelCapabilities } from "../agent/openrouter";
 import { refinePrompt } from "../figure/refine";
 import type { LectureImageSource } from "../components/ImageFlows";
-import { readLimit, roleModel, semanticConfig } from "../lib/settings";
+import { maxSteps, readLimit, roleModel, semanticConfig } from "../lib/settings";
 import { guardedEmbed } from "../session/indexJobs";
 import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
 import { attemptDir, loadAttempt, peekUnsaved, saveAttempt, SaveConflictError, uid } from "../session/attempts";
@@ -98,6 +98,12 @@ import { usePackMarkdown } from "./usePackMarkdown";
 import { lookupCompound } from "../chem/pubchem";
 import { checkStructureAnswer, findStudentStructures } from "../chem/answer";
 
+/**
+ * 這個存檔 handle 屬於哪個畫面。刪除時依它判斷要停止哪一個畫面的存檔——不看導覽位置：
+ * 學習總導師開著時，導覽位置還是上次的白板，但目前的 handle 是總導師的（第三輪審查）。
+ */
+export type HandleOwner = { kind: "attempt"; projectId: string; session: SessionRef; attemptId: string } | { kind: "conversation"; id: string };
+
 export interface SessionHandle {
   /** 立刻存下目前的內容 */
   flush(): Promise<void>;
@@ -105,6 +111,8 @@ export interface SessionHandle {
   discard(): Promise<void>;
   /** 停止進行中的 AI 工作 */
   stop(): void;
+  /** 這個 handle 屬於哪個畫面 */
+  owner: HandleOwner;
 }
 
 
@@ -276,7 +284,8 @@ export default function SessionView(props: SessionViewProps) {
     const a = attRef.current;
     if (!a || discarded.current || !dirty.current) return lastJob.current ?? Promise.resolve();
     dirty.current = false;
-    const snap: Attempt = { ...a, figures: { ...a.figures }, chat: [...a.chat], checkpoints: [...a.checkpoints] };
+    // 白板的復原紀錄一起存（重新打開後還能復原、重做）；白板已經關掉時用上次記下的
+    const snap: Attempt = { ...a, figures: { ...a.figures }, chat: [...a.chat], checkpoints: [...a.checkpoints], undo: boardRef.current?.undoSnapshot() ?? a.undo };
     const p = propsRef.current;
     // 當下就排進這一刷的共用佇列（版本號排到時才讀），新畫面讀取前一定會等到這一筆
     const job = saveAttempt(p.store, p.projectId, p.session, snap, written.current, { rev: revRef, skip: () => discarded.current, closed: () => closed.current }).then(() => undefined);
@@ -317,7 +326,8 @@ export default function SessionView(props: SessionViewProps) {
 
   useEffect(() => {
     closed.current = false;
-    propsRef.current.onHandle({ flush, discard, stop: stopAi });
+    const { projectId, session, attempt } = propsRef.current;
+    propsRef.current.onHandle({ flush, discard, stop: stopAi, owner: { kind: "attempt", projectId, session, attemptId: attempt.id } });
     const onHide = () => {
       if (document.visibilityState === "hidden") void flush().catch(() => undefined);
     };
@@ -1014,7 +1024,7 @@ export default function SessionView(props: SessionViewProps) {
         llm: conn.llm,
         model: conn.settings.agentModel,
         protocol: conn.settings.protocol,
-        maxSteps: conn.settings.maxSteps,
+        maxSteps: maxSteps(conn.settings),
         context: { system: buildSystemPrompt(input), text: ctx.text, ack: ctx.ack, images },
         history,
         mode,
@@ -1230,6 +1240,7 @@ export default function SessionView(props: SessionViewProps) {
           workspaceKey={`${key}@${attempt.id}`}
           initialText={initial.markdown}
           initialCheckpoints={initial.checkpoints}
+          initialUndo={initial.undo}
           locked={busy || !!quiz}
           lockMessage={quiz && !busy ? t("quiz.lock") : undefined}
           resolveAsset={resolveAsset}

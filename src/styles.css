@@ -1403,7 +1403,10 @@ code,
   border-radius: 9px;
   padding: 8px 10px;
   min-height: 44px;
-  max-height: 140px;
+  /* 分界線拖曳後的高度（--composer-h，寫在對話框上；PaneDivider.tsx 的 fitComposer 依對話框目前的大小限制過，
+     視窗變小時對話內容至少留 120px）；沒有拖過就是兩行 */
+  height: var(--composer-h, auto);
+  max-height: max(140px, var(--composer-h, 0px));
 }
 
 /* ---------- modal ---------- */
@@ -1889,6 +1892,16 @@ input.big {
 }
 .fe-canvas-host .canvas-container {
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+}
+/* 圖案視窗的輔助方格（FigureEditor 的 GRID_STEP）：只在編輯畫面上，不接收滑鼠，不會存進圖檔 */
+.fe-grid {
+  position: absolute;
+  inset: 0;
+  display: none;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgba(100, 116, 139, 0.22) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(100, 116, 139, 0.22) 1px, transparent 1px);
 }
 .fe-busy {
   position: absolute;

@@ -49,7 +49,7 @@ import { ancestorKeys, buildTree, navKey, parseNavKey, sessionOfTarget, sessionT
 import ProjectCover from "./ProjectCover";
 import ProjectView from "./ProjectView";
 import BreakReminder from "../components/BreakReminder";
-import type { SessionHandle } from "./SessionView";
+import type { HandleOwner, SessionHandle } from "./SessionView";
 import "./app.css";
 
 type Dialog =
@@ -110,6 +110,16 @@ export default function App() {
   const aiBusyRef = useRef(false);
   const [sessionNonce, setSessionNonce] = useState(0);
   const sessionHandle = useRef<SessionHandle | null>(null);
+  /**
+   * 目前開著、而且屬於 match 的那個畫面的存檔 handle；不是就回傳 null。
+   * 刪除時用它決定要停止哪一個畫面的存檔：依 handle 自己記的所屬判斷，不看導覽位置（第三輪審查：
+   * 學習總導師開著時導覽位置還是上次的白板）。確認刪除時就取一次，之後存檔、停止都用同一份
+   * （等存檔的時候畫面可能已經換了）。
+   */
+  const handleFor = (match: (o: HandleOwner) => boolean): SessionHandle | null => {
+    const h = sessionHandle.current;
+    return h && match(h.owner) ? h : null;
+  };
   /** 等待使用者回覆的「使用 AI 前同意」 */
   const [consentAsk, setConsentAsk] = useState<null | ((ok: boolean) => void)>(null);
   const consentPending = useRef<Promise<boolean> | null>(null);
@@ -234,20 +244,33 @@ export default function App() {
   };
 
   /** 前往某個位置：只展開所在的路徑，並記住位置（「繼續上次的進度」）。AI 工作中不能切換。 */
+  /**
+   * 只更新課程的導覽位置（展開所在的路徑、記住位置），不換前景的畫面：學習總導師、已移除的節點開著時照樣開著。
+   * 自動開上次那一刷、建立「第 1 刷」、刪除一刷後換到別的刷都用這個（第四輪審查：原本用 navigate，會關掉總導師、清掉草稿）。
+   */
+  const retarget = useCallback(
+    (next: NavTarget) => {
+      setTarget(next);
+      const keys = new Set(ancestorKeys(next));
+      if (next.kind !== "project") keys.add(navKey(next));
+      setExpanded(keys);
+      if (currentId && next.kind !== "project") rememberNav(currentId, navKey(next));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [currentId, store],
+  );
+
+  /** 前往某個位置（使用者點了左欄、連結）：換到課程的畫面（關掉總導師、已移除的節點），並更新導覽位置 */
   const navigate = useCallback(
     (next: NavTarget) => {
       if (aiBusyRef.current) return;
       setMentor(null);
       setOrphanOpen(null);
-      setTarget(next);
-      const keys = new Set(ancestorKeys(next));
-      if (next.kind !== "project") keys.add(navKey(next));
-      setExpanded(keys);
+      retarget(next);
       closeDrawer();
-      if (currentId && next.kind !== "project") rememberNav(currentId, navKey(next));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [currentId, store],
+    [retarget],
   );
 
   // 選到 session（教學筆記、某一題）：讀各刷；沒有指定哪一刷就開上次那一刷，一刷都沒有就建立「第 1 刷」
@@ -280,7 +303,8 @@ export default function App() {
       }
       if (cancelled) return;
       setAttempts({ key, list });
-      navigate(sessionTarget(s, lastId ?? list[list.length - 1].id));
+      // 只更新導覽位置：總導師開著時（例如刪除了最後一刷）不關掉它
+      retarget(sessionTarget(s, lastId ?? list[list.length - 1].id));
     })().catch((e: unknown) => !cancelled && setError((e as Error).message));
     return () => {
       cancelled = true;
@@ -351,20 +375,27 @@ export default function App() {
 
   const confirmDeleteAttempt = async (s: SessionRef, id: string) => {
     if (!currentId) return;
+    const projectId = currentId;
+    // 導覽位置指著這一刷（刪除後要換到別的刷）
     const isCurrent = (target.kind === "notes" || target.kind === "problem") && target.attempt === id && sessionKey(s) === sessionKey(currentSession ?? s);
+    // 這一刷的白板真的開著（總導師、已移除的節點開著時不是）：先停止它的存檔
+    const h = handleFor((o) => o.kind === "attempt" && o.projectId === projectId && o.attemptId === id && sessionKey(o.session) === sessionKey(s));
     setBusy(true);
     try {
-      if (isCurrent) await sessionHandle.current?.discard();
-      await deleteAttempt(store, currentId, s, id);
+      if (h) await h.discard();
+      await deleteAttempt(store, projectId, s, id);
       const list = await reloadAttempts(s);
       if (isCurrent) {
-        // 刪掉的是正在看的那一刷：改開最後一刷；一刷都不剩就交給 effect 建立新的「第 1 刷」
-        navigate(list.length ? sessionTarget(s, list[list.length - 1].id) : sessionTarget(s));
+        // 刪掉的是導覽位置的那一刷：改開最後一刷；一刷都不剩就交給 effect 建立新的「第 1 刷」。
+        // 白板沒開著（總導師開著）時只改導覽位置，不關掉總導師
+        const next = list.length ? sessionTarget(s, list[list.length - 1].id) : sessionTarget(s);
+        if (h) navigate(next);
+        else retarget(next);
       }
       setDialog(null);
     } catch (e) {
       setError((e as Error).message);
-      if (isCurrent) setSessionNonce((n) => n + 1); // 刪除失敗：重新載入這一刷（恢復儲存）
+      if (h) setSessionNonce((n) => n + 1); // 刪除失敗：重新載入這一刷（恢復儲存）
       setDialog(null);
     } finally {
       setBusy(false);
@@ -452,9 +483,11 @@ export default function App() {
 
   const confirmDeleteConversation = async (id: string) => {
     const isCurrent = mentor?.kind === "conversation" && mentor.id === id;
+    // 這個對話真的開著：先停止它的存檔（確認時就取 handle，之後畫面換了也不會停錯）
+    const h = handleFor((o) => o.kind === "conversation" && o.id === id);
     setBusy(true);
     try {
-      if (isCurrent) await sessionHandle.current?.discard();
+      if (h) await h.discard();
       await deleteConversation(store, id);
       const { list } = await reloadConversations();
       if (isCurrent) setMentor(list.length ? { kind: "conversation", id: list[0].id } : null);
@@ -605,6 +638,7 @@ export default function App() {
         onNewAttempt={(s) => void newAttempt(s)}
         onRenameAttempt={(s, id, name) => void renameAttemptIn(s, id, name)}
         onDeleteAttempt={(s, id, name) => !aiBusyRef.current && setDialog({ kind: "deleteAttempt", session: s, id, name })}
+        onDeleteProject={(p) => !aiBusyRef.current && setDialog({ kind: "delete", project: p })}
         onImport={() => {
           setDialog({ kind: "import" });
           closeDrawer();
@@ -778,16 +812,34 @@ export default function App() {
           busy={busy}
           onCancel={() => setDialog(null)}
           onConfirm={async () => {
+            const id = dialog.project.id;
+            const isCurrent = id === currentId;
+            // 這個專案的某一刷正開著（從左欄刪除時可能發生）：和刪除正在看的那一刷一樣，先存好最新的內容，
+            // 再讓白板停止存檔——否則刪除後關閉白板時，被擋下的最後一筆會留成待存稿，重新匯入後又被寫回。
+            // 依 handle 的所屬判斷（總導師開著時不會停掉總導師），確認時就取一次（等存檔時畫面換了也不會停錯）
+            const h = handleFor((o) => o.kind === "attempt" && o.projectId === id);
             setBusy(true);
             try {
-              cancelPackIndex(dialog.project.id);
-              await deleteProject(store, dialog.project.id);
-              setCurrentId(null);
-              setTarget(HOME);
-              await refresh();
+              if (h) {
+                await h.flush().catch(() => undefined);
+                await h.discard();
+              }
+              cancelPackIndex(id);
+              await deleteProject(store, id);
+              if (isCurrent) {
+                setCurrentId(null);
+                setTarget(HOME);
+                await refresh();
+              } else {
+                // 刪的是別的專案：只從清單拿掉這一筆。不重讀整份清單——目前專案的資料物件不變，
+                // 索引不會重新載入，白板、對話草稿與復原紀錄都留著
+                setProjects((ps) => ps?.filter((p) => p.id !== id) ?? ps);
+              }
               setDialog(null);
             } catch (e) {
               setError((e as Error).message);
+              // 刪除失敗：專案還在，重新載入這一刷（恢復存檔；內容在刪除前已經存好）
+              if (h) setSessionNonce((n) => n + 1);
             } finally {
               setBusy(false);
             }

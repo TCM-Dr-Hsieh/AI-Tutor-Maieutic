@@ -17,7 +17,7 @@ import { CorruptJsonError, joinPath, readJsonIfExists, readText, writeJson, writ
 import { blockWritesUnder, enqueueSave, unblockWritesUnder, waitForAllSaves, waitForSaves, waitForSavesUnder, WritesBlockedError } from "../storage/saveQueue";
 import { forgetUnsaved, forgetUnsavedUnder, leftUnsavedEntries, notifyLeftUnsaved, onLeftUnsaved, peekUnsaved, rememberUnsaved } from "./unsaved";
 import { PROJECTS_DIR } from "../projects/projects";
-import { sessionKey, type Attempt, type AttemptIndex, type AttemptMeta, type SessionRef } from "./types";
+import { sessionKey, type Attempt, type AttemptIndex, type AttemptMeta, type SessionRef, type UndoSnapshot } from "./types";
 import { emptyAnnotations, normalizeAnnotations } from "./annotations";
 import { normalizeCoverage } from "./coverage";
 import { normalizeQuizzes } from "./quiz";
@@ -198,6 +198,8 @@ export async function loadAttemptAt(store: FileStore, dir: string, id: string): 
       annotations: normalizeAnnotations(await part("annotations.json")),
       coverage: normalizeCoverage(await part("coverage.json")),
       quizzes: normalizeQuizzes(await part("quizzes.json")),
+      // 復原紀錄要是同一次存檔寫的（版本號和 meta.json 一樣）；版本檔壞掉、版本不明時不套用
+      undo: revUnknown ? undefined : await readUndo(store, dir, meta.rev ?? 0),
       updatedAt: meta.updatedAt ?? new Date().toISOString(),
       rev: meta.rev ?? 0,
     };
@@ -206,6 +208,20 @@ export async function loadAttemptAt(store: FileStore, dir: string, id: string): 
     return a;
   } catch (e) {
     throw new Error(`讀不到這一刷的內容（${(e as Error).message}）。為了不覆蓋原有內容，先不開啟，請稍後再試。`);
+  }
+}
+
+/**
+ * 白板的復原紀錄（undo.json）。不是必要的資料：讀不到、內容壞掉、格式不對都當作沒有（不備份、不提醒、不擋住打開），
+ * 從空的復原紀錄開始，和以前一樣。
+ */
+async function readUndo(store: FileStore, dir: string, rev: number): Promise<UndoSnapshot | undefined> {
+  try {
+    const u = await readJsonIfExists<UndoSnapshot>(store, joinPath(dir, "undo.json"));
+    // 版本號要和 meta.json 一樣：只有 undo.json 沒寫成功時，留下的是比較舊的紀錄（白板文字剛好一樣也不能用；審查第 2 輪）
+    return u && u.version === 1 && u.rev === rev && typeof u.docLength === "number" && typeof u.docHash === "string" && u.history != null ? u : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -315,6 +331,16 @@ async function writeAttempt(store: FileStore, dir: string, a: Attempt, written: 
   if (a.annotations.marks.length || a.annotations.runs.length) await writeJson(store, joinPath(dir, "annotations.json"), a.annotations);
   if (a.coverage) await writeJson(store, joinPath(dir, "coverage.json"), a.coverage);
   if (a.quizzes.length) await writeJson(store, joinPath(dir, "quizzes.json"), a.quizzes);
+  // 白板的復原紀錄：重新打開後還能復原、重做。不是必要的資料：只有它寫不進去時不算存檔失敗
+  // （白板、對話照常存好，也不會擋住匯出；審查第 1 輪）。舊的 undo.json 和新的白板內容雜湊對不上，打開時不會套用
+  if (a.undo) {
+    try {
+      // 記下這次存檔的版本號：打開時和 meta.json 一樣才套用（沒寫成功時留下的舊檔不會被誤用）
+      await writeJson(store, joinPath(dir, "undo.json"), { ...a.undo, rev: a.rev + 1 });
+    } catch {
+      /* 這次的復原紀錄沒存到：下次打開時從空的紀錄開始 */
+    }
+  }
   const rev = a.rev + 1;
   await writeJson(store, joinPath(dir, "meta.json"), { rev, updatedAt: new Date().toISOString() });
   return rev;

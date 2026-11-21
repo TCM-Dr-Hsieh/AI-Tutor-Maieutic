@@ -9,6 +9,26 @@ import type { SessionRef } from "../session/types";
 import type { NavTarget, TreeNode } from "./nav";
 import ProjectTree from "./ProjectTree";
 
+/** 收起章節樹的專案（記在這台裝置） */
+const FOLD_KEY = "wb.sideFolded.v1";
+
+export function loadFolded(): Set<string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "[]") as unknown;
+    return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveFolded(s: Set<string>): void {
+  try {
+    localStorage.setItem(FOLD_KEY, JSON.stringify([...s]));
+  } catch {
+    /* 存不了：這次有效 */
+  }
+}
+
 /** 左欄的學習總導師：active 是目前開著的對話 id 或 "profile"；null = 沒有開著（清單收起） */
 export interface SidebarMentor {
   active: string | null;
@@ -160,6 +180,8 @@ export default function AppSidebar(props: {
   onNewAttempt(session: SessionRef): void;
   onRenameAttempt(session: SessionRef, id: string, name: string): void;
   onDeleteAttempt(session: SessionRef, id: string, name: string): void;
+  /** 刪除學習包（含所有學習紀錄）：跳出確認視窗 */
+  onDeleteProject(p: ProjectInfo): void;
   onImport(): void;
   onSettings(): void;
   /** 匯出目前選取的範圍（沒有開啟專案時不顯示） */
@@ -173,6 +195,15 @@ export default function AppSidebar(props: {
   orphans?: { list: OrphanSession[]; active?: string; onSelect(o: OrphanSession, a: AttemptMeta): void };
   mentor: SidebarMentor;
 }) {
+  const [folded, setFolded] = useState(loadFolded);
+  const toggleFold = (id: string) =>
+    setFolded((s) => {
+      const next = new Set(s);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      saveFolded(next);
+      return next;
+    });
   return (
     <nav className="sidebar" aria-label="選單">
       <div className="brand">
@@ -203,20 +234,45 @@ export default function AppSidebar(props: {
         <ul className="project-list">
           {props.projects.map((p) => {
             const current = p.id === props.currentId;
+            const title = p.pack?.title ?? p.id;
+            // 只有目前的專案會展開章節樹：可以收起成一行（記在這台裝置）
+            const open = current && !folded.has(p.id);
             return (
               <li key={p.id} className={current ? "on" : ""}>
-                <button
-                  type="button"
-                  className={`project-btn ${current && props.selectedKey === "project" ? "selected" : ""}`}
-                  disabled={props.locked}
-                  onClick={() => (current ? props.onNavigate({ kind: "project" }) : props.onSelectProject(p.id))}
-                  title={p.pack?.title ?? p.id}
-                >
-                  <span className="project-title">{p.pack?.title ?? p.id}</span>
-                  <span className="project-meta">{p.problem ? "⚠ " + p.problem : `v${p.pack?.version} · ${p.pack?.audience ?? ""}`}</span>
-                </button>
-                {current && props.orphans && props.orphans.list.length > 0 && <OrphanSection o={props.orphans} locked={props.locked} />}
-                {current && props.tree && (
+                <div className="project-row">
+                  {current ? (
+                    <button type="button" className="project-fold" aria-expanded={open} aria-label={open ? "收起章節" : "展開章節"} title={open ? "收起章節（只留專案名稱）" : "展開章節"} onClick={() => toggleFold(p.id)}>
+                      {open ? "▾" : "▸"}
+                    </button>
+                  ) : (
+                    <span className="project-fold" aria-hidden="true" />
+                  )}
+                  <button
+                    type="button"
+                    className={`project-btn ${current && props.selectedKey === "project" ? "selected" : ""}`}
+                    disabled={props.locked}
+                    onClick={() => (current ? props.onNavigate({ kind: "project" }) : props.onSelectProject(p.id))}
+                    title={p.pack ? `${title}（v${p.pack.version} · ${p.pack.audience ?? ""}）` : title}
+                  >
+                    {/* 標題只顯示一行（滑鼠移上去看完整標題、版本與適用對象）；學習包有問題時才多一行說明 */}
+                    <span className="project-title">{title}</span>
+                    {p.problem && <span className="project-meta">⚠ {p.problem}</span>}
+                  </button>
+                  <span className="project-actions">
+                    <button
+                      type="button"
+                      className="icon-btn small"
+                      disabled={props.locked}
+                      title={props.locked ? t("tree.locked") : "刪除這個學習包與所有學習紀錄"}
+                      aria-label={`刪除「${title}」`}
+                      onClick={() => props.onDeleteProject(p)}
+                    >
+                      🗑
+                    </button>
+                  </span>
+                </div>
+                {open && props.orphans && props.orphans.list.length > 0 && <OrphanSection o={props.orphans} locked={props.locked} />}
+                {open && props.tree && (
                   <ProjectTree
                     nodes={props.tree}
                     selectedKey={props.selectedKey}

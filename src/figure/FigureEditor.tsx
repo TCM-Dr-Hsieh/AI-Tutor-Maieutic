@@ -11,9 +11,10 @@ import { useEffect, useRef, useState } from "react";
 import { ActiveSelection, Canvas, Ellipse, FabricImage, FabricObject, Group, IText, Line, PencilBrush, Point, Rect, Triangle, util, type TPointerEventInfo } from "fabric";
 import ImageDialog from "../components/ImageDialog";
 import { contentBox } from "./trim";
-import { addSlantControl, POINT_LIMITS, prepareObject, setPoints, toPolyPlane, WbPoly } from "./shapes";
-import { initialCurve, insertAt, insertOnLongest, isoTriangle, nearestSegment, nearestVertex, regularPolygon, removeLeastImportant, type CurveMode } from "./curves";
+import { addSlantControl, prepareObject, WbPoly } from "./shapes";
+import { initialCurve, isoTriangle, regularPolygon } from "./curves";
 import SelectionBar, { type SelectionInfo } from "./SelectionBar";
+import { editPointAt, makePolyActions, polyInfo } from "./polyEdit";
 import SciencePanel from "./SciencePanel";
 import { renderFigure, type FigureSpec } from "./dsl";
 import { texToSvg } from "./tex";
@@ -54,6 +55,39 @@ export interface FigureEditorProps {
 
 const W = 860;
 const H = 560;
+
+/**
+ * 編輯時的輔助方格（SPEC §11.2）：關／疏／中／密，間距（畫布像素）約是畫布寬的 1/10、1/20、1/40。
+ * 只畫在編輯畫面上（Fabric 外框裡、兩層畫布之間的一層），存到白板的圖檔不會有；選擇記在這台裝置。
+ */
+export type GridMode = "off" | "sparse" | "medium" | "dense";
+export const GRID_STEP: Record<Exclude<GridMode, "off">, number> = { sparse: 80, medium: 40, dense: 20 };
+const GRID_ORDER: GridMode[] = ["off", "sparse", "medium", "dense"];
+const GRID_LABEL: Record<GridMode, string> = { off: "關", sparse: "疏", medium: "中", dense: "密" };
+const GRID_KEY = "wb.figureGrid.v1";
+
+export function loadGridMode(): GridMode {
+  try {
+    const v = localStorage.getItem(GRID_KEY);
+    return GRID_ORDER.includes(v as GridMode) ? (v as GridMode) : "off";
+  } catch {
+    return "off";
+  }
+}
+
+/** 方格層的背景大小（百分比，跟著畫布縮放）；關閉時回傳 null */
+export function gridBackgroundSize(mode: GridMode): string | null {
+  if (mode === "off") return null;
+  const s = GRID_STEP[mode];
+  return `${(s / W) * 100}% ${(s / H) * 100}%`;
+}
+
+function paintGrid(el: HTMLDivElement | null, mode: GridMode): void {
+  if (!el) return;
+  const size = gridBackgroundSize(mode);
+  el.style.display = size ? "block" : "none";
+  if (size) el.style.backgroundSize = size;
+}
 const COLORS = ["#1f2937", "#dc2626", "#2563eb", "#059669", "#d97706", "#7c3aed", "#ffffff"];
 
 /** 選取中的物件 → 選取工具列要顯示的按鈕 */
@@ -81,8 +115,7 @@ function selectionInfo(canvas: Canvas): SelectionInfo | null {
   if (!objs.length) return null;
   const o = objs.length === 1 ? objs[0] : null;
   if (croppable(o)) return { count: 1, image: true };
-  if (o instanceof WbPoly)
-    return { count: 1, poly: { kind: o.shapeKind, closed: o.closed, curve: o.curve, arrowStart: o.arrowStart, arrowEnd: o.arrowEnd, boxMode: o.boxMode, points: o.points.length } };
+  if (o instanceof WbPoly) return { count: 1, poly: polyInfo(o) };
   return { count: objs.length };
 }
 
@@ -106,6 +139,12 @@ function texImageSvg(tex: string, fontPx = 22, color = "#1f2937"): { svg: string
 
 export default function FigureEditor(props: FigureEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const gridElRef = useRef<HTMLDivElement | null>(null);
+  const [grid, setGrid] = useState<GridMode>(loadGridMode);
+  const gridRef = useRef(grid);
+  gridRef.current = grid;
+  // 輔助方格：關閉時隱藏，其他依間距設定背景大小（畫布建立時也套用一次，見初始化）
+  useEffect(() => paintGrid(gridElRef.current, grid), [grid]);
   const canvasElRef = useRef<HTMLCanvasElement>(null);
   const canvasRef = useRef<Canvas | null>(null);
   const [tool, setTool] = useState<Tool>("pen");
@@ -142,6 +181,12 @@ export default function FigureEditor(props: FigureEditorProps) {
     const el = canvasElRef.current!;
     const canvas = new Canvas(el, { width: W, height: H, backgroundColor: "#ffffff", preserveObjectStacking: true, enableRetinaScaling: true });
     canvasRef.current = canvas;
+    // 輔助方格：放在 Fabric 外框裡、下層畫布（圖形）與上層畫布（選取框、把手）之間，不接收滑鼠；匯出只用下層畫布，不會有方格
+    const gridEl = document.createElement("div");
+    gridEl.className = "fe-grid";
+    canvas.wrapperEl.insertBefore(gridEl, canvas.upperCanvasEl);
+    gridElRef.current = gridEl;
+    paintGrid(gridEl, gridRef.current);
     // 開發模式的測試入口：自動化測試可以檢查畫布上的物件
     if (import.meta.env.DEV) {
       const dev = ((window as unknown as { __aiTutorDev?: Record<string, unknown> }).__aiTutorDev ??= {});
@@ -286,19 +331,9 @@ export default function FigureEditor(props: FigureEditorProps) {
     canvas.on("selection:cleared", onSelect);
     canvas.on("object:modified", () => setSel(selectionInfo(canvas)));
     canvas.on("mouse:dblclick", (opt) => {
-      // 線、多邊形（頂點模式）：在點上按兩下刪點，在線上按兩下加點
-      if (opt.target instanceof WbPoly && !opt.target.boxMode && opt.target.shapeKind !== "triangle") {
+      // 線、多邊形（頂點模式）：在點上按兩下刪點，在線上按兩下加點（polyEdit.ts，手寫草稿共用）
+      if (opt.target instanceof WbPoly && editPointAt(opt.target, pt(opt))) {
         const o = opt.target;
-        const local = toPolyPlane(o, pt(opt));
-        const tol = 14 / Math.max(0.2, Math.abs(o.scaleX ?? 1));
-        const [min, max] = POINT_LIMITS[o.shapeKind];
-        const v = nearestVertex(o.points, local, tol);
-        const endpoint = !o.closed && (v === 0 || v === o.points.length - 1);
-        if (v >= 0 && !endpoint && o.points.length > min) setPoints(o, o.points.filter((_, i) => i !== v));
-        else if (v < 0 && o.points.length < max) {
-          const seg = nearestSegment(o.points, local, o.closed, tol);
-          if (seg >= 0) setPoints(o, insertAt(o.points, seg, local));
-        }
         canvas.fire("object:modified", { target: o } as never);
         canvas.requestRenderAll();
         setSel(selectionInfo(canvas));
@@ -524,17 +559,7 @@ export default function FigureEditor(props: FigureEditorProps) {
     canvas.fire("object:modified", { target: o } as never);
     setSel(selectionInfo(canvas));
   };
-  const polyActions = {
-    addPoint: () => editPoly((o) => o.points.length < POINT_LIMITS[o.shapeKind][1] && setPoints(o, insertOnLongest(o.points, o.closed).points)),
-    removePoint: () => editPoly((o) => setPoints(o, removeLeastImportant(o.points, o.closed, POINT_LIMITS[o.shapeKind][0]))),
-    toggleArrow: (end: "start" | "end") => editPoly((o) => o.set(end === "start" ? { arrowStart: !o.arrowStart } : { arrowEnd: !o.arrowEnd })),
-    setCurve: (c: CurveMode) => editPoly((o) => o.set({ curve: c })),
-    toggleBox: () =>
-      editPoly((o) => {
-        o.boxMode = !o.boxMode;
-        prepareObject(o);
-      }),
-  };
+  const polyActions = makePolyActions(editPoly);
 
   async function addImageFile(file: Blob) {
     const raw = await readFileAsDataUrl(file);
@@ -726,6 +751,15 @@ export default function FigureEditor(props: FigureEditorProps) {
   // 沒有產圖模型（免費模式）：AI 產圖類的按鈕停用並說明原因
   const noGen = !!props.ai && !props.ai.canGenerate;
   const noGenTip = noGen ? "目前沒有產圖模型（免費模式不能產圖）；到「設定」換成付費的產圖模型就能用" : undefined;
+  const nextGrid = () => {
+    const next = GRID_ORDER[(GRID_ORDER.indexOf(grid) + 1) % GRID_ORDER.length];
+    setGrid(next);
+    try {
+      localStorage.setItem(GRID_KEY, next);
+    } catch {
+      /* 存不了：這次有效 */
+    }
+  };
   const toolBtn = (t: Tool, label: string, title: string) => (
     <button type="button" className={`fe-tool ${tool === t ? "on" : ""}`} onClick={() => setTool(t)} title={title}>
       {label}
@@ -790,6 +824,14 @@ export default function FigureEditor(props: FigureEditorProps) {
           <button type="button" className="fe-tool" onClick={() => void redo()} disabled={!historyInfo.canRedo}>↷ 重做</button>
           <button type="button" className="fe-tool" onClick={selectAll} title="全選（Ctrl+A）">☐ 全選</button>
           <button type="button" className="fe-tool" onClick={() => void pasteShapes()} disabled={!canPaste} title="貼上（Ctrl+V）">📋 貼上</button>
+          <button
+            type="button"
+            className={`fe-tool ${grid !== "off" ? "on" : ""}`}
+            onClick={nextGrid}
+            title={`輔助方格：${GRID_LABEL[grid]}（按一下切換：關 → 疏 → 中 → 密；只在編輯時顯示，存到白板的圖不會有）`}
+          >
+            ▦ 方格：{GRID_LABEL[grid]}
+          </button>
         </div>
       </div>
 

@@ -24,6 +24,25 @@ export interface ExportSource {
   wider?: { label: string; scope: string; collect(): Promise<CollectedAttempt[]> };
 }
 
+/** 「給 Obsidian 用」記在這台裝置 */
+const OBSIDIAN_KEY = "wb.exportObsidian.v1";
+
+export function loadObsidianExport(): boolean {
+  try {
+    return localStorage.getItem(OBSIDIAN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveObsidianExport(on: boolean): void {
+  try {
+    localStorage.setItem(OBSIDIAN_KEY, on ? "1" : "0");
+  } catch {
+    /* 存不了：這次有效 */
+  }
+}
+
 export default function ExportDialog(props: { source: ExportSource; onClose(): void }) {
   const { source } = props;
   const pack = { title: source.title };
@@ -32,6 +51,8 @@ export default function ExportDialog(props: { source: ExportSource; onClose(): v
   const scope = useWider && source.wider ? source.wider.scope : source.scope;
   const [format, setFormat] = useState<Format>("md");
   const [full, setFull] = useState(false);
+  /** Markdown 給 Obsidian 用：影片直接嵌入播放、附件用 Obsidian 的連結（SPEC §14.2） */
+  const [obsidian, setObsidian] = useState(loadObsidianExport);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
   const [result, setResult] = useState<{ text: string; reveal?: () => Promise<void>; warnings?: string[] } | null>(null);
@@ -62,6 +83,7 @@ export default function ExportDialog(props: { source: ExportSource; onClose(): v
           full,
           sink,
           renderer: browserRenderer,
+          obsidian,
           onProgress: (d, n) => setProgress(t("export.progress", { done: d, total: n })),
         });
         setResult({ text: t("export.doneMd", { n: r.attempts, location: r.location }), reveal: r.reveal, warnings: r.warnings });
@@ -140,6 +162,19 @@ export default function ExportDialog(props: { source: ExportSource; onClose(): v
         <label className="inline-check">
           <input type="radio" checked={format === "pdf"} onChange={() => setFormat("pdf")} /> {t("export.pdf")}
         </label>
+        {format === "md" && (
+          <label className="inline-check" title={t("export.obsidianTip")}>
+            <input
+              type="checkbox"
+              checked={obsidian}
+              onChange={(e) => {
+                setObsidian(e.target.checked);
+                saveObsidianExport(e.target.checked);
+              }}
+            />{" "}
+            {t("export.obsidian")}
+          </label>
+        )}
       </fieldset>
       <fieldset className="export-group">
         <legend>{t("export.content")}</legend>

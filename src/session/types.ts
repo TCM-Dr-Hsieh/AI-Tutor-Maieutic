@@ -80,6 +80,24 @@ export interface AttemptIndex {
   lastId?: string;
 }
 
+/**
+ * 白板的復原紀錄（undo.json；SPEC §8，2026-11-21 桌面版實測：關掉程式再打開就不能復原）。
+ * history 是 CodeMirror 的歷史（historyField 的 JSON）；docLength、docHash 是它所屬的白板內容，
+ * 打開時和 note.md 一樣才套用（檔案被別的程式改過就不套用，從空的紀錄開始）。
+ */
+export interface UndoSnapshot {
+  version: 1;
+  docLength: number;
+  docHash: string;
+  history: unknown;
+  /**
+   * 寫進 undo.json 時這一刷的版本號（和同一次存檔寫進 meta.json 的一樣）。打開時要和 meta.json 一樣才套用：
+   * 某一次只有 undo.json 沒寫成功時，留下的舊檔版本號比較舊，不會被套用——就算白板文字剛好一樣（審查第 2 輪）。
+   * 畫面上的快照（還沒寫進檔案）沒有這個欄位
+   */
+  rev?: number;
+}
+
 export interface Attempt {
   id: string;
   markdown: string;
@@ -93,6 +111,8 @@ export interface Attempt {
   coverage: CoverageResult | null;
   /** 口試紀錄（quizzes.json） */
   quizzes: QuizRecord[];
+  /** 白板的復原紀錄（undo.json）；沒有存過是 undefined */
+  undo?: UndoSnapshot;
   updatedAt: string;
   /** 儲存版本號（同步時判斷衝突用） */
   rev: number;

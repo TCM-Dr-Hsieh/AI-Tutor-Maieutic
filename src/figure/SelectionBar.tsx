@@ -22,14 +22,15 @@ export interface PolyActions {
 
 export default function SelectionBar(p: {
   info: SelectionInfo | null;
-  canPaste: boolean;
+  canPaste?: boolean;
   onDelete(): void;
-  onCopy(): void;
-  onCut(): void;
-  onPaste(): void;
-  onDuplicate(): void;
-  onFront(): void;
-  onBack(): void;
+  /** 複製、剪下、貼上、再製、上下層：手寫草稿一次只有一個可以編輯的圖形，不提供（不給就不顯示） */
+  onCopy?(): void;
+  onCut?(): void;
+  onPaste?(): void;
+  onDuplicate?(): void;
+  onFront?(): void;
+  onBack?(): void;
   /** 裁切選到的圖片 */
   onCrop?(): void;
   poly: PolyActions;
@@ -55,12 +56,12 @@ export default function SelectionBar(p: {
     <div className="fe-selbar" role="toolbar" aria-label="選取的圖形">
       <span className="fe-sel-count">{info.count > 1 ? `已選 ${info.count} 個` : "已選取"}</span>
       {btn("🗑", "刪除（Delete）", p.onDelete, { danger: true })}
-      {btn("⧉", "複製（Ctrl+C）", p.onCopy)}
-      {btn("✂", "剪下（Ctrl+X）", p.onCut)}
-      {btn("📋", "貼上（Ctrl+V）", p.onPaste, { disabled: !p.canPaste })}
-      {btn("⿻", "再製：複製一份放在旁邊（Ctrl+D）", p.onDuplicate)}
-      {btn("⬆", "移到最上層", p.onFront)}
-      {btn("⬇", "移到最下層", p.onBack)}
+      {p.onCopy && btn("⧉", "複製（Ctrl+C）", p.onCopy)}
+      {p.onCut && btn("✂", "剪下（Ctrl+X）", p.onCut)}
+      {p.onPaste && btn("📋", "貼上（Ctrl+V）", p.onPaste, { disabled: !p.canPaste })}
+      {p.onDuplicate && btn("⿻", "再製：複製一份放在旁邊（Ctrl+D）", p.onDuplicate)}
+      {p.onFront && btn("⬆", "移到最上層", p.onFront)}
+      {p.onBack && btn("⬇", "移到最下層", p.onBack)}
       {info.image && p.onCrop && (
         <>
           <span className="fe-sel-sep" />

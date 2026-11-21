@@ -67,7 +67,7 @@ export const zhTW = {
   "cover.continue": "繼續上次的進度",
   "cover.delete": "刪除專案",
   "cover.deleteTitle": "刪除專案",
-  "cover.deleteBody": "確定要刪除「{title}」嗎？學習包與這個專案的所有學習紀錄都會刪除，無法復原。",
+  "cover.deleteBody": "確定要刪除「{title}」嗎？學習包與這個專案的所有學習紀錄（每一刷的白板、對話、評分）都會刪除，無法復原；之後重新匯入就是全新的開始。學習總導師的對話與學習者畫像會保留。",
   "cover.problem": "這個專案無法開啟：{problem}",
   "cover.intro": "總論",
 
@@ -301,6 +301,8 @@ export const zhTW = {
   "export.format": "格式",
   "export.md": "Markdown（筆記＋圖片）",
   "export.pdf": "PDF（合成一份）",
+  "export.obsidian": "給 Obsidian 用（影片直接播放）",
+  "export.obsidianTip": "影片寫成 Obsidian 的嵌入 ![[./media/檔名.mp4]]，在 Obsidian 裡直接播放（Obsidian 不支援起訖時間，改在旁邊寫「只播 0:30–0:45」）；對話附件也用 Obsidian 的連結。其他 Markdown 軟體（VS Code、Typora、GitHub）看不到這些影片，請不要勾選。",
   "export.content": "內容",
   "export.lean": "精簡版（白板筆記）",
   "export.full": "完整版（加上 AI 對話與評分紀錄）",

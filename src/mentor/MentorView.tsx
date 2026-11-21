@@ -19,7 +19,7 @@ import type { WhiteboardHost } from "../agent/tools";
 import { prepareRaster, svgToPngDataUrl } from "../figure/browser";
 import { stripFigureMeta } from "../figure/svgFile";
 import { t } from "../i18n";
-import { readLimit, roleModel, semanticConfig } from "../lib/settings";
+import { maxSteps, readLimit, roleModel, semanticConfig } from "../lib/settings";
 import { guardedEmbed } from "../session/indexJobs";
 import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
 import { peekUnsaved, SaveConflictError, uid } from "../session/attempts";
@@ -175,7 +175,8 @@ export default function MentorView(props: MentorViewProps) {
     const a = attRef.current;
     if (!a || discarded.current || !dirty.current) return lastJob.current ?? Promise.resolve();
     dirty.current = false;
-    const snap: Attempt = { ...a, figures: { ...a.figures }, chat: [...a.chat], checkpoints: [...a.checkpoints] };
+    // 白板的復原紀錄一起存（重新打開後還能復原、重做）；白板已經關掉時用上次記下的
+    const snap: Attempt = { ...a, figures: { ...a.figures }, chat: [...a.chat], checkpoints: [...a.checkpoints], undo: boardRef.current?.undoSnapshot() ?? a.undo };
     // 當下就排進這個對話的共用佇列（版本號排到時才讀），重新打開時一定會等到這一筆
     const job = saveConversation(propsRef.current.store, snap, written.current, { rev: revRef, skip: () => discarded.current, closed: () => closed.current }).then(() => undefined);
     void job.catch((e: unknown) => {
@@ -215,7 +216,7 @@ export default function MentorView(props: MentorViewProps) {
 
   useEffect(() => {
     closed.current = false;
-    propsRef.current.onHandle({ flush, discard, stop: () => abortRef.current?.abort() });
+    propsRef.current.onHandle({ flush, discard, stop: () => abortRef.current?.abort(), owner: { kind: "conversation", id: propsRef.current.conversation.id } });
     const onHide = () => {
       if (document.visibilityState === "hidden") void flush().catch(() => undefined);
     };
@@ -419,7 +420,7 @@ export default function MentorView(props: MentorViewProps) {
         llm: conn.llm,
         model: roleModel(conn.settings, "mentor"),
         protocol: conn.settings.protocol,
-        maxSteps: Math.max(conn.settings.maxSteps, MENTOR_STEPS),
+        maxSteps: Math.max(maxSteps(conn.settings), MENTOR_STEPS),
         context: { system: mentorSystemPrompt(), text: ctx.text, ack: ctx.ack, images: [] },
         history,
         mode: "chat",
@@ -516,6 +517,7 @@ export default function MentorView(props: MentorViewProps) {
           workspaceKey={`mentor@${conversation.id}`}
           initialText={initial.markdown}
           initialCheckpoints={initial.checkpoints}
+          initialUndo={initial.undo}
           locked={busy}
           resolveAsset={resolveAsset}
           getFigure={getFigure}

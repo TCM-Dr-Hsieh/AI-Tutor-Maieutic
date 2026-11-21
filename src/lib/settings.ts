@@ -123,6 +123,13 @@ export function breakConfig(s: Settings): { intervalMin: number; lengthMin: numb
   };
 }
 
+/** 家教 agent 每輪最多幾步：3～50（步驟越多，一輪越久、費用越高） */
+export const MAX_STEPS_RANGE = { min: 3, max: 50 } as const;
+export function maxSteps(s: Settings): number {
+  const n = Number(s.maxSteps);
+  return Number.isFinite(n) && n > 0 ? Math.min(MAX_STEPS_RANGE.max, Math.max(MAX_STEPS_RANGE.min, Math.round(n))) : DEFAULT_SETTINGS.maxSteps;
+}
+
 /** 語意搜尋的範圍限制 */
 export const SEMANTIC_RANGE = { chunk: { min: 100, max: 4000 }, topK: { min: 1, max: 50 } } as const;
 

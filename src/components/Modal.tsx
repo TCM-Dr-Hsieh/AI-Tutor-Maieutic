@@ -6,7 +6,16 @@ const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select
  * 對話視窗。打開時把焦點移進視窗（Enter／空白鍵不會再按到後面的按鈕，例如同意視窗開著時又按到家教按鈕），
  * Tab 只在視窗裡循環；關閉時焦點還在視窗裡的話，放回打開前的位置。
  */
-export default function Modal(props: { title: string; onClose(): void; children: ReactNode; wide?: boolean; footer?: ReactNode; closeOnBackdrop?: boolean }) {
+export default function Modal(props: {
+  title: string;
+  onClose(): void;
+  children: ReactNode;
+  wide?: boolean;
+  footer?: ReactNode;
+  closeOnBackdrop?: boolean;
+  /** 處理中（例如刪除正在等存檔）：Esc、右上角的關閉、點背景都不能關（第三輪審查） */
+  locked?: boolean;
+}) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -22,13 +31,26 @@ export default function Modal(props: { title: string; onClose(): void; children:
     };
   }, []);
 
+  // 處理中（按鈕都停用）：剛才按的按鈕被停用後焦點會掉到 body，拉回視窗，免得 Tab 跑到背景（第四輪審查）
+  useEffect(() => {
+    const box = ref.current;
+    if (!props.locked || !box) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || !box.contains(active) || (active as HTMLButtonElement).disabled) box.focus();
+  }, [props.locked]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") props.onClose();
+      if (e.key === "Escape" && !props.locked) props.onClose();
       const box = ref.current;
       if (e.key !== "Tab" || !box) return;
       const items = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)];
-      if (!items.length) return;
+      // 沒有可以按的（處理中，按鈕都停用）：Tab、Shift+Tab 都留在視窗本身，不能跑到背景（第四輪審查）
+      if (!items.length) {
+        e.preventDefault();
+        box.focus();
+        return;
+      }
       const first = items[0];
       const last = items[items.length - 1];
       const active = document.activeElement;
@@ -48,11 +70,11 @@ export default function Modal(props: { title: string; onClose(): void; children:
   }, [props]);
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => props.closeOnBackdrop !== false && e.target === e.currentTarget && props.onClose()}>
+    <div className="modal-backdrop" onMouseDown={(e) => props.closeOnBackdrop !== false && !props.locked && e.target === e.currentTarget && props.onClose()}>
       <div ref={ref} tabIndex={-1} className={`modal ${props.wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-label={props.title}>
         <div className="modal-head">
           <h3>{props.title}</h3>
-          <button type="button" className="icon-btn" onClick={props.onClose} aria-label="關閉">
+          <button type="button" className="icon-btn" onClick={props.onClose} disabled={props.locked} aria-label="關閉">
             ✕
           </button>
         </div>

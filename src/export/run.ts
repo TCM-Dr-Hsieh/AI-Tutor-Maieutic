@@ -11,7 +11,7 @@ import { attemptMedia, type AttemptMedia } from "./media";
 import type { Attachment } from "../attach/types";
 import { findOrphanSessions, type OrphanSession } from "../session/orphans";
 import type { SessionRef } from "../session/types";
-import { analysisMarkdown, chatMarkdown, escapeLinkText, escapePipes, transformNote, type ExportRenderer, type VideoUse } from "./markdown";
+import { analysisMarkdown, chatMarkdown, escapeLinkText, escapePipes, transformNote, wikiSafe, type ExportRenderer, type VideoUse } from "./markdown";
 import { exportUnits, safeName, type ExportUnit } from "./paths";
 import { applyRedPen } from "./redPen";
 import type { ExportSink } from "./sinks";
@@ -64,12 +64,14 @@ async function copyVideo(sink: ExportSink, media: AttemptMedia, from: string, to
 }
 
 /** 這一刷對話裡的附件，以及匯出到 appendix/ 的檔名（同名時加編號；副檔名用實際存的格式） */
-export function appendixNames(chat: Array<{ attachments?: Attachment[] }>): Array<{ a: Attachment; file: string }> {
+export function appendixNames(chat: Array<{ attachments?: Attachment[] }>, obsidian = false): Array<{ a: Attachment; file: string }> {
   const used = new Set<string>();
   const out: Array<{ a: Attachment; file: string }> = [];
   for (const a of chat.flatMap((m) => m.attachments ?? [])) {
     const ext = /\.([a-z0-9]+)$/i.exec(a.path)?.[1] ?? "bin";
-    const base = safeName(a.name.replace(/\.[^.]+$/, "")) || "附件";
+    // 給 Obsidian 用：去掉 [[連結]] 不能用的字元
+    const raw = safeName(a.name.replace(/\.[^.]+$/, ""));
+    const base = (obsidian ? wikiSafe(raw) : raw) || "附件";
     let file = `${base}.${ext}`;
     for (let n = 2; used.has(file.toLowerCase()); n++) file = `${base}（${n}）.${ext}`;
     used.add(file.toLowerCase());
@@ -143,9 +145,12 @@ export async function exportMarkdown(opts: {
   full: boolean;
   sink: ExportSink;
   renderer: ExportRenderer;
+  /** 給 Obsidian 用（影片嵌入、附件用 [[連結]]） */
+  obsidian?: boolean;
   onProgress?(done: number, total: number): void;
 }): Promise<ExportResult> {
   const { pack, items, full, sink, renderer } = opts;
+  const obsidian = !!opts.obsidian;
   const rootName = await sink.begin(safeName(pack.title));
   const used = new Set<string>();
   const warnings: string[] = [];
@@ -160,7 +165,7 @@ export async function exportMarkdown(opts: {
     // 紅筆：紅色 HTML 標記與註腳（精簡版、完整版都有）
     const marked = applyRedPen(attempt.markdown, attempt.annotations, "md").markdown;
     const media = items[i].media;
-    const { text, files, videos, missing, unconverted } = await transformNote(marked, attempt.figures, renderer, media);
+    const { text, files, videos, missing, unconverted } = await transformNote(marked, attempt.figures, renderer, media, { obsidian });
     for (const m of missing) warnings.push(`${dir}：影片 ${m.split("/").pop()} 找不到（匯出前就不見了）`);
     for (const u of unconverted) warnings.push(`${dir}：${u}`);
     // 白板上的影片（精簡版、完整版都有）：先複製，再寫 note.md。複製不了的那幾行改成文字說明、不放截圖，完成時列出來
@@ -189,7 +194,7 @@ export async function exportMarkdown(opts: {
       const title = [...unit.crumbs, meta.name].join(" › ");
       // 對話附件（含手寫圖）放在 appendix/，chat.md 用連結指過去（SPEC §14.2）
       const links = new Map<string, string>();
-      for (const { a, file } of appendixNames(attempt.chat)) {
+      for (const { a, file } of appendixNames(attempt.chat, obsidian)) {
         try {
           if (a.kind === "video") {
             // 影片：白板上也用到的，連到 media/ 那一份（不複製兩次）
@@ -212,7 +217,7 @@ export async function exportMarkdown(opts: {
           /* 附件不見了：chat.md 只列檔名 */
         }
       }
-      await sink.write(`${dir}/chat.md`, chatMarkdown(title, attempt.chat, links));
+      await sink.write(`${dir}/chat.md`, chatMarkdown(title, attempt.chat, links, { obsidian }));
       await sink.write(`${dir}/analysis.md`, analysisMarkdown(title, records));
     }
   }

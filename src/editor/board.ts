@@ -1,12 +1,14 @@
 /**
  * 白板控制器：包住 CodeMirror，負責
- * - undo / redo（CodeMirror 歷史；工具視窗與 agent 的修改各自是一個獨立的 undo 步驟）
+ * - undo / redo（CodeMirror 歷史；工具視窗與 agent 的修改各自是一個獨立的 undo 步驟）。至少 500 步
+ *   （CodeMirror 累積到 520 步時才一次丟掉最舊的 20 步）；復原紀錄隨白板一起存檔（undoSnapshot → undo.json），
+ *   重新打開時接著用（2026-11-21）
  * - diff 點：停止打字 3 秒、貼上、語音、工具視窗「完成並存檔」、agent 修改、復原/重做 → 存一個 checkpoint
  * - 逐行來源標示（gutter）：AI 寫的、貼上的、語音輸入的行會在左側標色
  */
-import { Annotation, Compartment, EditorState, StateEffect, StateField, Transaction } from "@codemirror/state";
+import { Annotation, Compartment, EditorSelection, EditorState, StateEffect, StateField, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, GutterMarker, gutter, keymap, lineNumbers, highlightActiveLine, drawSelection } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, isolateHistory, redo, undo } from "@codemirror/commands";
+import { defaultKeymap, history, historyField, historyKeymap, isolateHistory, redo, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
@@ -14,6 +16,52 @@ import { advanceBlame, blameCheckpoints, createOrigins, makeCheckpoint, type Che
 import { livePreview, previewEnabled, type PreviewHandlers } from "./livePreview";
 import { findMark, flashRedPen, redPen, setRedPenMarks, setRedPenVisible, type RedPenHandlers } from "./redPen";
 import type { RedPenMark } from "../session/annotations";
+import type { UndoSnapshot } from "../session/types";
+
+/**
+ * 復原紀錄至少保留幾步（CodeMirror 的 minDepth，預設 100；2026-11-21 使用者要求放寬到 500）。
+ * 這是下限：CodeMirror 累積到 UNDO_DEPTH + 20 步時才一次丟掉最舊的 20 步，所以實際可以復原 500～520 步（審查第 1 輪）
+ */
+export const UNDO_DEPTH = 500;
+
+/** 白板的復原設定（白板與試走用的同一份） */
+const historyExtension = (): Extension => history({ newGroupDelay: 800, minDepth: UNDO_DEPTH });
+
+/**
+ * 存下的復原紀錄能不能真的用：在一份只有歷史模組的拋棄式狀態上（不跑 Markdown 解析、預覽等，審查第 2 輪），
+ * 「全部重做 → 全部復原」走兩輪，任何一步丟出錯誤（某一步的長度和白板對不上、選取超出白板）就不能用。
+ * - 第一輪的重做：離開前按過復原、原本就可以重做的那幾步
+ * - 第一輪的復原：所有可以復原的步驟
+ * - 第二輪的重做：復原時新產生的重做步驟（CodeMirror 復原時把那一步的「之後的選取」帶給新的重做步驟，重做時才用到；審查第 2 輪）
+ * - 第二輪的復原：重做時新產生的步驟
+ * （審查第 1 輪：格式合法、雜湊也對，按 ↶ 才報錯）
+ */
+function historyReplays(doc: string, historyJson: unknown): boolean {
+  try {
+    let s = EditorState.fromJSON({ doc, selection: EditorSelection.single(0).toJSON(), history: historyJson }, { extensions: [historyExtension()] }, { history: historyField });
+    const run = (cmd: typeof undo) => cmd({ state: s, dispatch: (tr) => void (s = tr.state) });
+    const limit = (UNDO_DEPTH + 20) * 2 + 10;
+    for (let round = 0; round < 2; round++) {
+      for (let i = 0; i < limit && run(redo); i++);
+      for (let i = 0; i < limit && run(undo); i++);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 白板內容的雜湊（FNV-1a，UTF-8）：檢查存下的復原紀錄是不是這份內容的 */
+export function hashText(text: string): string {
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(text)) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0");
+}
+
+/** 存下的復原紀錄能不能用在這份白板內容上（版本、長度、雜湊都要對） */
+export function undoFits(undo: UndoSnapshot | null | undefined, text: string): undo is UndoSnapshot {
+  return !!undo && undo.version === 1 && undo.docLength === text.length && undo.docHash === hashText(text) && undo.history != null;
+}
 
 const sourceAnn = Annotation.define<{ source: EditSource; note?: string; restoredFrom?: number }>();
 const setBlame = StateEffect.define<(EditSource | null)[]>();
@@ -94,6 +142,8 @@ export interface BoardOptions {
   parent: HTMLElement;
   initialText: string;
   checkpoints: Checkpoint[];
+  /** 上次存下的復原紀錄（undo.json）：和 initialText 對得上才套用 */
+  initialUndo?: UndoSnapshot | null;
   handlers: PreviewHandlers;
   /** 紅筆標記上的按鈕（略過） */
   redPen?: RedPenHandlers;
@@ -131,14 +181,10 @@ export class BoardController {
       // 上次關閉前還沒存成 diff 點的手打內容
       this.typingPending = true;
     }
-    this.view = new EditorView({
-      parent: opts.parent,
-      state: EditorState.create({
-        doc: opts.initialText,
-        extensions: [
+    const extensions: Extension[] = [
           lineNumbers(),
           sourceGutter,
-          history({ newGroupDelay: 800 }),
+          historyExtension(),
           drawSelection(),
           highlightActiveLine(),
           EditorView.lineWrapping,
@@ -155,9 +201,8 @@ export class BoardController {
             if (u.selectionSet) opts.onSelection?.();
           }),
           EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "off", autocorrect: "off" }),
-        ],
-      }),
-    });
+    ];
+    this.view = new EditorView({ parent: opts.parent, state: BoardController.initialState(opts.initialText, extensions, opts.initialUndo) });
     // 點白板最後一行下面的空白：游標移到文末並開始輸入（CodeMirror 只在文字區內處理點擊）
     this.view.dom.addEventListener("mousedown", (e) => {
       const view = this.view;
@@ -169,6 +214,28 @@ export class BoardController {
       view.focus();
     });
     this.refreshBlame(true);
+  }
+
+  /**
+   * 建立白板的初始狀態：存下的復原紀錄和這份內容對得上，就接著用（重新打開後還能復原、重做）；
+   * 對不上（檔案被別的程式改過）、或紀錄讀不懂，就從空的紀錄開始（和以前一樣）。
+   */
+  private static initialState(doc: string, extensions: Extension[], undo: UndoSnapshot | null | undefined): EditorState {
+    // 先在精簡的狀態上試走：走得通才建立正式的白板（走不通的紀錄按 ↶ ↷ 時才會報錯）
+    if (undoFits(undo, doc) && historyReplays(doc, undo.history)) {
+      try {
+        return EditorState.fromJSON({ doc, selection: EditorSelection.single(0).toJSON(), history: undo.history }, { extensions }, { history: historyField });
+      } catch {
+        /* 紀錄讀不懂：從空的開始 */
+      }
+    }
+    return EditorState.create({ doc, extensions });
+  }
+
+  /** 目前的復原紀錄（存檔用）：連同它所屬的白板內容的長度與雜湊 */
+  undoSnapshot(): UndoSnapshot {
+    const text = this.getText();
+    return { version: 1, docLength: text.length, docHash: hashText(text), history: this.view.state.toJSON({ history: historyField }).history };
   }
 
   getText(): string {

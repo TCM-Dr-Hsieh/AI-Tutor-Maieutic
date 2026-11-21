@@ -101,7 +101,10 @@ function AttachmentViewer({ a, access, onClose }: { a: Attachment; access?: Atta
       {a.kind === "image" ? (
         url ? <img className="attach-full" src={url} alt={a.name} /> : <p className="loading">載入中…</p>
       ) : a.kind === "video" ? (
-        url ? <video className="attach-full" src={url} controls preload="metadata" playsInline /> : !error && <p className="loading">載入中…</p>
+        // 固定 16:9 的黑框：載入前後大小一樣，置中的視窗不會在影片載入時上下跳
+        <div className="attach-video-frame">
+          {url ? <video src={url} controls preload="metadata" playsInline /> : !error && <p className="loading">載入中…</p>}
+        </div>
       ) : (
         <>
           <p className="muted small">這是 AI 讀到的內容（從原檔轉成文字）。哪一頁讀錯了，可以在對話裡告訴 AI，請它看那一頁的圖片。</p>

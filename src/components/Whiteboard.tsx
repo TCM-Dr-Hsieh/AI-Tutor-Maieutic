@@ -6,6 +6,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { BoardController, type BoardChange } from "../editor/board";
 import type { BlockKind } from "../editor/livePreview";
 import type { Checkpoint } from "../lib/history";
+import type { UndoSnapshot } from "../session/types";
 import { hydrate, renderMarkdown } from "../lib/markdown";
 import { parseChemTex } from "../lib/chemEquation";
 import { figureMarkdown, newFigurePath, readFigureMeta } from "../figure/svgFile";
@@ -56,6 +57,8 @@ export interface WhiteboardProps {
   workspaceKey: string;
   initialText: string;
   initialCheckpoints: Checkpoint[];
+  /** 上次存下的復原紀錄（undo.json）：重新打開後還能復原、重做 */
+  initialUndo?: UndoSnapshot;
   locked: boolean;
   /** 鎖住時顯示的說明（預設是「AI 正在使用白板」） */
   lockMessage?: string;
@@ -97,6 +100,7 @@ export default function Whiteboard(p: WhiteboardProps) {
       parent: hostRef.current!,
       initialText: p.initialText,
       checkpoints: p.initialCheckpoints,
+      initialUndo: p.initialUndo,
       handlers: {
         resolveAsset: (path) => propsRef.current.resolveAsset(path),
         edit: (kind, from, to, content, extra) => openEditor(kind, from, to, content, extra),

@@ -10,6 +10,11 @@
  *   截不到圖時用文字連結。線上影片換成連結（網址帶開始時間）
  * - 圖檔與影片和白板顯示時一樣：不在程式碼裡的都算，不限整行（引文、清單、表格、句子中間、參照式；Q67、Q71、Q72），
  *   位置由 markdown-it 記下（Q79、Q80）；連到這一刷圖檔、影片的連結改成匯出後的檔案（Q78）
+ * - 「給 Obsidian 用」（SPEC §14.2，2026-11-21）：本機影片寫成 Obsidian 的嵌入 ![[./media/原檔名.mp4]]（直接播放，不截圖；
+ *   Obsidian 不支援起訖時間，在後面寫「只播 0:30–0:45」）；連到影片的連結用不編碼的 <./路徑>；對話附件用 [[./appendix/原檔名|名稱]]。
+ *   路徑一律以 ./ 開頭：指向筆記旁的資料夾（不加的話 Obsidian 可能找到 Vault 根目錄的同名檔；審查第 1 輪）；
+ *   白板圖檔、原始 SVG 的連結、工具圖也一樣（審查第 2 輪），寫法照標準 Markdown。
+ *   檔名去掉 Obsidian 連結不能用的 [ ] # ^ |
  */
 import { stripFigureMeta } from "../figure/svgFile";
 import { hasTimeRange, linkSafeUrl, onlineOpen, rangeText, videoRefOf, type VideoRef } from "../figure/video";
@@ -118,11 +123,30 @@ function videoLabel(ref: VideoRef): string {
   return `${name}${range ? `（${range}）` : ""}`;
 }
 
-/** 匯出的影片檔名：原本的檔名（去掉不能用的字元），同名時加編號 */
-function exportVideoName(src: string, used: Set<string>): string {
+/** Obsidian 的 [[連結]] 不能用的字元（#、^ 是標題與區塊的參照，| 是別名，[ ] 會讓連結斷掉）換成空白 */
+export function wikiSafe(name: string): string {
+  return name.replace(/[[\]#^|]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Obsidian 格式的本機路徑：加上 ./，明確指向筆記旁的資料夾。
+ * 不加的話 Obsidian 依整個 Vault 找檔案，Vault 根目錄有同名的 media/、appendix/ 檔案時會播錯、開錯（Obsidian 1.15.1 實測）。
+ */
+export function obsidianPath(rel: string): string {
+  return rel.startsWith("./") ? rel : `./${rel}`;
+}
+
+/** Obsidian 連結的別名（顯示文字）：不能有 | 與 ] */
+function wikiAlias(text: string): string {
+  return text.replace(/[|[\]]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** 匯出的影片檔名：原本的檔名（去掉不能用的字元），同名時加編號；給 Obsidian 用時也去掉 [ ] ^ */
+function exportVideoName(src: string, used: Set<string>, obsidian = false): string {
   const file = src.split("/").pop() ?? "video.mp4";
   const ext = /\.([a-z0-9]+)$/i.exec(file)?.[1] ?? "mp4";
-  const base = file.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|\u0000-\u001f#%]/g, " ").trim() || "video";
+  let base = file.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|\u0000-\u001f#%]/g, " ").trim() || "video";
+  if (obsidian) base = wikiSafe(base) || "video";
   let name = `${base}.${ext}`;
   for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base}（${n}）.${ext}`;
   used.add(name.toLowerCase());
@@ -140,7 +164,14 @@ export async function transformNote(
   figures: Record<string, string>,
   r: ExportRenderer,
   media?: ExportMedia,
+  opts: { obsidian?: boolean } = {},
 ): Promise<{ text: string; files: ExportFile[]; videos: ExportVideo[]; missing: string[]; unconverted: string[] }> {
+  const obsidian = !!opts.obsidian;
+  /**
+   * 筆記裡寫的本機路徑（圖檔、原始 SVG、工具圖）：給 Obsidian 用時加上 ./，指向筆記旁的資料夾
+   * （不加的話 Vault 根目錄有同名的 images/ 檔案時會顯示錯圖；審查第 2 輪）。實際寫出的檔案位置不變
+   */
+  const here = (rel: string) => (obsidian ? obsidianPath(rel) : rel);
   // 換行統一成 LF（和 markdown-it 一樣；CRLF 的原文位置才對得上，Q87）
   markdown = normalizeNewlines(markdown);
   const files: ExportFile[] = [];
@@ -184,7 +215,7 @@ export async function transformNote(
   const videoTargetOf = async (src: string): Promise<string | null> => {
     let target = videoTarget.get(src);
     if (target === undefined) {
-      target = media && (await media.exists(src).catch(() => false)) ? exportVideoName(src, videoNames) : null;
+      target = media && (await media.exists(src).catch(() => false)) ? exportVideoName(src, videoNames, obsidian) : null;
       videoTarget.set(src, target);
       if (target) videos.push({ from: src, to: target, uses: [] });
     }
@@ -201,6 +232,15 @@ export async function transformNote(
     if (!target) return { text: `🎬 ${label}（影片檔不見了：${escapeLinkText(video.src)}）` };
     if (inner) {
       const use: VideoUse = { line: 0, col: 0, text: `🎬 ${label}`, label, kind: "inner", outerSame: inner.outerSame };
+      videos.find((v) => v.from === video.src)!.uses.push(use);
+      return { text: use.text, use };
+    }
+    if (obsidian) {
+      // Obsidian 的嵌入：直接播放（不截圖）；不支援起訖時間，寫在後面
+      const range = rangeText(video.start, video.end);
+      const cap = video.caption.trim();
+      const use: VideoUse = { line: 0, col: 0, text: "", label };
+      use.text = `![[${obsidianPath(target)}]]${cap ? ` 🎬 ${escapeLinkText(cap)}` : ""}${range ? `（只播 ${range}）` : ""}`;
       videos.find((v) => v.from === video.src)!.uses.push(use);
       return { text: use.text, use };
     }
@@ -246,7 +286,7 @@ export async function transformNote(
         const outerVideo = videoRefOf(linkTextOf(String(sp.parentLink.attrGet("href") ?? "")), null, "");
         return videoOut(video, { outerSame: !!outer && outer.line >= 0 && !!outerVideo && !outerVideo.online && outerVideo.src === video.src });
       }
-      return { text: `![${sp.token.content}](${(await exportFigure(fig!)).shown})` }; // 說明照原文（token.content 是原本的寫法）
+      return { text: `![${sp.token.content}](${here((await exportFigure(fig!)).shown)})` }; // 說明照原文（token.content 是原本的寫法）
     }
     // 連結：連到這一刷的圖檔、本機影片時，改成匯出後的檔案（Q78）；只換網址那一段（標籤照留）
     const fig = figurePath(rawSrc, target);
@@ -275,12 +315,14 @@ export async function transformNote(
       unconverted.push(`第 ${sp.blockLine + 1} 行附近連到${fig ? "圖檔" : "影片"} ${(fig ?? local!.src).split("/").pop()} 的連結沒有改（白板上的寫法匯出認不出來）`);
       return null;
     }
-    if (fig) return { text: tail(linkPath((await exportFigure(fig)).source)) };
+    if (fig) return { text: tail(here(linkPath((await exportFigure(fig)).source))) };
     const to = await videoTargetOf(local!.src);
     if (!to) return null; // 影片檔不見了：連結照留，完成時列出來
     // 連到影片的連結也記下用到的地方：複製失敗時換成文字說明（Q84）
     const use: VideoUse = { line: 0, col: 0, text: "", label: "", kind: sp.linkStart >= 0 ? "link" : "linkTail" };
     videos.find((v) => v.from === local!.src)!.uses.push(use);
+    // 給 Obsidian 用：路徑不編碼（好讀）、用 <…> 包起來、以 ./ 開頭（指向筆記旁的資料夾）；Obsidian 不支援 #t=，不帶時間
+    if (obsidian) return { text: `](<${obsidianPath(to)}>${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})`, use };
     return { text: tail(`${linkPath(to)}${local!.start || local!.end ? `#t=${local!.start ?? 0}${local!.end ? `,${local!.end}` : ""}` : ""}`), use };
   };
 
@@ -318,7 +360,7 @@ export async function transformNote(
           // 在引文、列表裡的區塊：圖片留在原本的位置（第二行的列表符號換成空白，不會多出一個項目）
           const prefix = /^(.*?)(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
           const cont = prefix.replace(/[^>\s]/g, " ");
-          out.push(`${prefix}![${BLOCK_LABEL[lang]}](${target})`, `${cont}<!-- ${BLOCK_LABEL[lang]}的原始碼：images/_source/${base}.${lang} -->`);
+          out.push(`${prefix}![${BLOCK_LABEL[lang]}](${here(target)})`, `${cont}<!-- ${BLOCK_LABEL[lang]}的原始碼：images/_source/${base}.${lang} -->`);
         } else out.push(...lines.slice(code.start, code.end)); // 畫不出來：保留原始碼區塊
       } else out.push(...lines.slice(code.start, code.end));
       i = code.end - 1;
@@ -394,8 +436,11 @@ export function escapeLinkText(text: string): string {
   return text.replace(/[\\[\]`*_~$<>&]/g, (c) => `\\${c}`);
 }
 
-/** 完整版：這一刷的 AI 對話。links：附件 id → appendix/（或 media/）裡的相對路徑 */
-export function chatMarkdown(title: string, chat: ChatMessage[], links: Map<string, string> = new Map()): string {
+/**
+ * 完整版：這一刷的 AI 對話。links：附件 id → appendix/（或 media/）裡的相對路徑。
+ * 給 Obsidian 用：圖片 ![[./appendix/x.png]]、其他附件 [[./appendix/x.pdf|名稱]]（路徑不編碼，以 ./ 開頭指向筆記旁的資料夾）
+ */
+export function chatMarkdown(title: string, chat: ChatMessage[], links: Map<string, string> = new Map(), opts: { obsidian?: boolean } = {}): string {
   const parts = [`# ${title}：AI 對話`, ""];
   if (!chat.length) parts.push("（沒有對話）");
   for (const m of chat) {
@@ -405,7 +450,15 @@ export function chatMarkdown(title: string, chat: ChatMessage[], links: Map<stri
       for (const a of m.attachments ?? []) {
         const href = links.get(a.id);
         const label = escapeLinkText(a.sketch ? `手寫草稿（${a.name}）` : a.name);
-        parts.push(href ? (a.kind === "image" ? `![${label}](${linkPath(href)})` : `📎 [${label}](${linkPath(href)})`) : `📎 ${label}（檔案不見了）`, "");
+        const name = a.sketch ? `手寫草稿（${a.name}）` : a.name;
+        const linked = opts.obsidian
+          ? a.kind === "image"
+            ? `![[${obsidianPath(href ?? "")}]]`
+            : `📎 [[${obsidianPath(href ?? "")}|${wikiAlias(name) || "附件"}]]`
+          : a.kind === "image"
+            ? `![${label}](${linkPath(href ?? "")})`
+            : `📎 [${label}](${linkPath(href ?? "")})`;
+        parts.push(href ? linked : `📎 ${label}（檔案不見了）`, "");
       }
     }
     else if (m.quiz) parts.push(`## 🙋 口試官　${time}`, "", m.text, "");

@@ -7,6 +7,8 @@ export default function ConfirmDialog(props: { title: string; message: string; c
     <Modal
       title={props.title}
       onClose={props.onCancel}
+      // 處理中（例如刪除正在等存檔）不能關：關掉後換到別的畫面，處理完才會停錯畫面的存檔
+      locked={props.busy}
       footer={
         <>
           <button type="button" className="btn" onClick={props.onCancel} disabled={props.busy}>

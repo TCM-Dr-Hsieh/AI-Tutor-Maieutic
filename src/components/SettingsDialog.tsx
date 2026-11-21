@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import SemanticSettings from "./SemanticSettings";
 import Modal from "./Modal";
-import { aiAccessChanged, BREAK_RANGE, breakConfig, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, isFreeSetup, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
+import { aiAccessChanged, BREAK_RANGE, breakConfig, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, isFreeSetup, MAX_STEPS_RANGE, maxSteps, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
 import ConfirmDialog from "../app/ConfirmDialog";
 import { t } from "../i18n";
 import { isTauri } from "../lib/secrets";
@@ -96,7 +96,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
   const setBaseUrl = (url: string) => setS((x) => ({ ...x, baseUrl: url, aiConsent: url === props.settings.baseUrl ? hasAiConsent(props.settings) : false }));
   // 免費模式：家教 agent 用的是免費模型（對話視窗顯示「🆓 免費模式」）
   const save = () => {
-    const next = { ...s, freeMode: isFreeSetup(s), readLimit: readLimit(s), contextLimit: contextLimit(s), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined };
+    const next = { ...s, freeMode: isFreeSetup(s), readLimit: readLimit(s), contextLimit: contextLimit(s), maxSteps: maxSteps(s), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined };
     // AI 工作中改了金鑰、網址或同意：先問，確認後停止 AI 再儲存
     if (props.aiBusy && aiAccessChanged(props.settings, next)) setConfirmStop(next);
     else props.onSave(next);
@@ -249,9 +249,16 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
               <option value="json">JSON 協定（相容模式）</option>
             </select>
           </label>
-          <label>
-            每輪最多步驟
-            <input type="number" min={3} max={20} value={s.maxSteps} onChange={(e) => up("maxSteps", Math.max(3, Math.min(20, Number(e.target.value) || 10)))} />
+          <label title="AI 每一輪最多做幾步（讀資料、寫白板、畫圖各算一步）；步驟越多，一輪越久、費用越高">
+            每輪最多步驟（{MAX_STEPS_RANGE.min}～{MAX_STEPS_RANGE.max}）
+            <input
+              type="number"
+              min={MAX_STEPS_RANGE.min}
+              max={MAX_STEPS_RANGE.max}
+              value={s.maxSteps}
+              onChange={(e) => up("maxSteps", Number(e.target.value))}
+              onBlur={() => up("maxSteps", maxSteps(s))}
+            />
           </label>
           <label title="AI 每次讀取資料（總導師讀的進度、評分、某一刷的內容，以及對話裡附上的文件）最多幾個字；超過就截斷並註明。模型的上下文更大時可以拉高。">
             AI 每次讀取的字數上限
