@@ -11,10 +11,12 @@ import { useEffect, useRef, useState } from "react";
 import { ActiveSelection, Canvas, Ellipse, FabricImage, FabricObject, Group, IText, Line, PencilBrush, Point, Rect, Triangle, util, type TPointerEventInfo } from "fabric";
 import ImageDialog from "../components/ImageDialog";
 import { contentBox } from "./trim";
-import { addSlantControl, prepareObject, WbPoly } from "./shapes";
-import { initialCurve, isoTriangle, regularPolygon } from "./curves";
+import { addSlantControl, NODE_EVENT, prepareObject, WbPoly } from "./shapes";
+import { ellipsePoints, initialCurve, isoTriangle, regularPolygon } from "./curves";
 import SelectionBar, { type SelectionInfo } from "./SelectionBar";
-import { editPointAt, makePolyActions, polyInfo } from "./polyEdit";
+import { clearActiveNode, deleteActiveNode, editPointAt, makePolyActions, polyInfo } from "./polyEdit";
+import { applyFill, applyFillAlpha, applyOutline, DEFAULT_FILL_ALPHA, fillState, shapeStyle } from "./fill";
+import FillControls from "./FillControls";
 import SciencePanel from "./SciencePanel";
 import { renderFigure, type FigureSpec } from "./dsl";
 import { texToSvg } from "./tex";
@@ -23,7 +25,10 @@ import { compressImage, readFileAsDataUrl, svgToPngDataUrl, type CropRect } from
 
 FabricObject.customProperties = ["wbData"];
 
-type Tool = "select" | "pen" | "line" | "arrow" | "curve" | "rect" | "ellipse" | "triangle" | "polygon" | "text";
+type Tool = "select" | "pen" | "line" | "arrow" | "curve" | "rect" | "ellipse" | "triangle" | "polygon" | "loop" | "text";
+
+/** 拉框畫出的曲環有幾個點 */
+const LOOP_POINTS = 6;
 
 /** App 自己的剪貼簿（SPEC §11.2）：App 開著時有效，可以從一張圖複製、貼到另一張圖 */
 let clipboard: { obj: FabricObject; pastes: number } | null = null;
@@ -114,9 +119,10 @@ function selectionInfo(canvas: Canvas): SelectionInfo | null {
   const objs = canvas.getActiveObjects();
   if (!objs.length) return null;
   const o = objs.length === 1 ? objs[0] : null;
+  const fill = fillState(objs) ?? undefined;
   if (croppable(o)) return { count: 1, image: true };
-  if (o instanceof WbPoly) return { count: 1, poly: polyInfo(o) };
-  return { count: objs.length };
+  if (o instanceof WbPoly) return { count: 1, poly: polyInfo(o), fill };
+  return { count: objs.length, fill };
 }
 
 function svgDataUrl(svg: string): string {
@@ -150,6 +156,10 @@ export default function FigureEditor(props: FigureEditorProps) {
   const [tool, setTool] = useState<Tool>("pen");
   const [color, setColor] = useState("#1f2937");
   const [width, setWidth] = useState(3);
+  /** 之後畫的封閉圖形的填色（null：不填色）、濃淡、框線 */
+  const [fillColor, setFillColor] = useState<string | null>(null);
+  const [fillAlpha, setFillAlpha] = useState(DEFAULT_FILL_ALPHA);
+  const [outline, setOutline] = useState(true);
   const [caption, setCaption] = useState(props.initialCaption ?? "");
   /** 存檔時保留整張畫布（預設裁掉空白邊） */
   const [keepFull, setKeepFull] = useState(() => !!(props.initialSvg && readFigureMeta(props.initialSvg)?.fullCanvas));
@@ -172,9 +182,9 @@ export default function FigureEditor(props: FigureEditorProps) {
   const restoring = useRef(false);
   const aiAbort = useRef<AbortController | null>(null);
   const toolRef = useRef<Tool>(tool);
-  const styleRef = useRef({ color, width });
+  const styleRef = useRef({ color, width, fillColor, fillAlpha, outline });
   toolRef.current = tool;
-  styleRef.current = { color, width };
+  styleRef.current = { color, width, fillColor, fillAlpha, outline };
 
   // ---- 初始化 ----
   useEffect(() => {
@@ -243,6 +253,8 @@ export default function FigureEditor(props: FigureEditorProps) {
     let drawing: { obj: FabricObject; x0: number; y0: number } | null = null;
     const pt = (opt: TPointerEventInfo) => opt.scenePoint ?? canvas.getScenePoint(opt.e);
     canvas.on("mouse:down", (opt) => {
+      // 點到圖形本身（不是節點、小方塊）：取消選取節點
+      if (opt.target instanceof WbPoly && !opt.transform?.corner && clearActiveNode(opt.target)) setSel(selectionInfo(canvas));
       const t = toolRef.current;
       if (t === "select" || t === "pen") return;
       if (opt.target && t === "text") return;
@@ -253,6 +265,7 @@ export default function FigureEditor(props: FigureEditorProps) {
       const origin = { originX: "left" as const, originY: "top" as const };
       if (t === "line" || t === "arrow" || t === "curve") obj = new Line([p.x, p.y, p.x, p.y], { stroke: c, strokeWidth: w, strokeLineCap: "round", selectable: false });
       if (t === "polygon") obj = new Rect({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: 1, strokeDashArray: [5, 4], selectable: false });
+      if (t === "loop") obj = new Ellipse({ ...origin, left: p.x, top: p.y, rx: 1, ry: 1, fill: "transparent", stroke: c, strokeWidth: 1, strokeDashArray: [5, 4], selectable: false });
       if (t === "rect") obj = new Rect({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
       if (t === "ellipse") obj = new Ellipse({ ...origin, left: p.x, top: p.y, rx: 1, ry: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
       if (t === "triangle") obj = new Triangle({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
@@ -295,19 +308,26 @@ export default function FigureEditor(props: FigureEditorProps) {
       obj.set({ selectable: true, evented: true });
       let created: FabricObject = obj;
       const t = toolRef.current;
-      const style = { stroke: obj.stroke as string, strokeWidth: obj.strokeWidth ?? 3 };
+      const s = styleRef.current;
+      const style = { stroke: s.color, strokeWidth: s.width };
+      // 封閉圖形：目前的填色、框線（沒有填色時一定有框線）
+      const closedStyle = { ...style, ...shapeStyle(s.fillColor ? { color: s.fillColor, alpha: s.fillAlpha } : null, s.outline, s.color) };
       const box = { left: obj.left ?? 0, top: obj.top ?? 0, width: obj.width ?? 0, height: obj.height ?? 0 };
-      // 線、曲線、三角形、多邊形：可以拖曳頂點的圖形（SPEC §11.2）
+      // 線、曲線、三角形、多邊形、曲環：可以拖曳頂點、每一段改直／曲的圖形（SPEC §11.2）
       if (obj instanceof Line && (t === "line" || t === "arrow" || t === "curve")) {
         const a = { x: obj.x1 ?? 0, y: obj.y1 ?? 0 };
         const b = { x: obj.x2 ?? 0, y: obj.y2 ?? 0 };
         created =
           t === "curve"
-            ? new WbPoly(initialCurve(a, b), { ...style, fill: "", curve: "smooth", shapeKind: "curve" })
+            ? new WbPoly(initialCurve(a, b), { ...style, fill: "", segs: ["curve", "curve"], shapeKind: "line" })
             : new WbPoly([a, b], { ...style, fill: "", shapeKind: "line", arrowEnd: t === "arrow" });
-      } else if (t === "triangle") created = new WbPoly(isoTriangle(box), { ...style, fill: "transparent", closed: true, shapeKind: "triangle" });
-      else if (t === "polygon") created = new WbPoly(regularPolygon(sidesRef.current, box), { ...style, strokeWidth: styleRef.current.width, fill: "transparent", closed: true, shapeKind: "polygon" });
-      else if (obj instanceof Rect) addSlantControl(obj);
+      } else if (t === "triangle") created = new WbPoly(isoTriangle(box), { ...closedStyle, closed: true, shapeKind: "triangle" });
+      else if (t === "polygon") created = new WbPoly(regularPolygon(sidesRef.current, box), { ...closedStyle, closed: true, shapeKind: "loop" });
+      else if (t === "loop") created = new WbPoly(ellipsePoints(LOOP_POINTS, box), { ...closedStyle, closed: true, shapeKind: "loop", segs: Array(LOOP_POINTS).fill("curve") });
+      else {
+        obj.set(closedStyle);
+        if (obj instanceof Rect) addSlantControl(obj);
+      }
       canvas.add(created);
       // 畫完一個形狀就回到「選取」並選中它（同 Excalidraw / PowerPoint），
       // 這樣接著按住它是移動，而不是又畫出一個新的形狀。
@@ -327,8 +347,16 @@ export default function FigureEditor(props: FigureEditorProps) {
       setSelectedAi(o instanceof FabricImage && (o as FabricImage & { wbData?: WbData }).wbData?.kind === "ai" ? o : null);
     };
     canvas.on("selection:created", onSelect);
-    canvas.on("selection:updated", onSelect);
-    canvas.on("selection:cleared", onSelect);
+    canvas.on("selection:updated", (opt) => {
+      opt.deselected?.forEach((o) => o instanceof WbPoly && (o.activeNode = -1));
+      onSelect();
+    });
+    canvas.on("selection:cleared", (opt) => {
+      opt.deselected?.forEach((o) => o instanceof WbPoly && (o.activeNode = -1));
+      onSelect();
+    });
+    // 點一下節點：選取工具列換成那個節點的按鈕
+    canvas.on(NODE_EVENT as never, () => setSel(selectionInfo(canvas)));
     canvas.on("object:modified", () => setSel(selectionInfo(canvas)));
     canvas.on("mouse:dblclick", (opt) => {
       // 線、多邊形（頂點模式）：在點上按兩下刪點，在線上按兩下加點（polyEdit.ts，手寫草稿共用）
@@ -368,7 +396,19 @@ export default function FigureEditor(props: FigureEditorProps) {
       if (active?.isEditing || (e.target as HTMLElement)?.closest?.("input,textarea,math-field")) return;
       if ((e.key === "Delete" || e.key === "Backspace") && active) {
         e.preventDefault();
+        // 選了一個節點：刪掉那個點（不是整個圖形）
+        if (active instanceof WbPoly && deleteActiveNode(active)) {
+          active.setCoords();
+          canvas.requestRenderAll();
+          canvas.fire("object:modified", { target: active } as never);
+          return;
+        }
         deleteSelected();
+        return;
+      }
+      if (e.key === "Escape" && clearActiveNode(active)) {
+        e.preventDefault();
+        setSel(selectionInfo(canvas));
         return;
       }
       if (!(e.ctrlKey || e.metaKey)) return;
@@ -429,6 +469,31 @@ export default function FigureEditor(props: FigureEditorProps) {
     }
     canvas.requestRenderAll();
     canvas.fire("object:modified", {} as never);
+  };
+
+  // ---- 填色、濃淡、框線：有選到可以填色的圖形就改它們，也記成之後畫的圖形的設定 ----
+  const shownFill = sel?.fill ? sel.fill.fill : fillColor ? { color: fillColor, alpha: fillAlpha } : null;
+  const shownAlpha = sel?.fill?.fill?.alpha ?? fillAlpha;
+  const shownOutline = sel?.fill ? sel.fill.outline : outline;
+  const changedStyle = (canvas: Canvas) => {
+    canvas.requestRenderAll();
+    canvas.fire("object:modified", {} as never); // 一個復原步驟；選取工具列、填色按鈕跟著更新
+  };
+  const pickFill = (c: string | null) => {
+    setFillColor(c);
+    if (!c) setOutline(true);
+    const canvas = canvasRef.current;
+    if (canvas && applyFill(canvas.getActiveObjects(), c ? { color: c, alpha: shownAlpha } : null, color)) changedStyle(canvas);
+  };
+  const pickAlpha = (a: number) => {
+    setFillAlpha(a);
+    const canvas = canvasRef.current;
+    if (canvas && applyFillAlpha(canvas.getActiveObjects(), a)) changedStyle(canvas);
+  };
+  const pickOutline = (on: boolean) => {
+    setOutline(on);
+    const canvas = canvasRef.current;
+    if (canvas && applyOutline(canvas.getActiveObjects(), on, color)) changedStyle(canvas);
   };
 
   const undo = async () => {
@@ -778,7 +843,7 @@ export default function FigureEditor(props: FigureEditorProps) {
           {toolBtn("rect", "▭ 矩形", "矩形：上邊的小菱形左右拖曳可以變成平行四邊形")}
           {toolBtn("ellipse", "◯ 圓", "圓／橢圓")}
           {toolBtn("triangle", "△ 三角形", "三角形：三個頂點都可以拖曳")}
-          {toolBtn("polygon", "⬠ 多邊形", "多邊形：先選邊數，拉框畫出正多邊形，再拖曳頂點")}
+          {toolBtn("polygon", "⬠ 多邊形", "多邊形：先選邊數，拉框畫出正多邊形，再拖曳頂點；每一邊都可以改成曲線")}
           {tool === "polygon" && (
             <select value={sides} onChange={(e) => setSides(Number(e.target.value))} aria-label="多邊形的邊數" title="多邊形的邊數">
               {Array.from({ length: 9 }, (_, i) => i + 4).map((n) => (
@@ -788,6 +853,7 @@ export default function FigureEditor(props: FigureEditorProps) {
               ))}
             </select>
           )}
+          {toolBtn("loop", "⬭ 曲環", "曲環：拉框畫出平滑的封閉曲線；可以增減點、每一段改直線或曲線")}
           {toolBtn("text", "T 文字", "點一下放文字")}
         </div>
         <div className="fe-group">
@@ -819,6 +885,7 @@ export default function FigureEditor(props: FigureEditorProps) {
             ))}
           </select>
         </div>
+        <FillControls className="fe-group" colors={COLORS} fill={shownFill} alpha={shownAlpha} outline={shownOutline} onFill={pickFill} onAlpha={pickAlpha} onOutline={pickOutline} />
         <div className="fe-group">
           <button type="button" className="fe-tool" onClick={() => void undo()} disabled={!historyInfo.canUndo}>↶ 復原</button>
           <button type="button" className="fe-tool" onClick={() => void redo()} disabled={!historyInfo.canRedo}>↷ 重做</button>
@@ -852,7 +919,7 @@ export default function FigureEditor(props: FigureEditorProps) {
         <canvas ref={canvasElRef} />
         {busy && <div className="fe-busy">{busy}</div>}
       </div>
-      <p className="fe-hint">提示：雙擊公式、坐標軸、科學繪圖可以重新設定；線與多邊形在線上按兩下加點、在點上按兩下刪點；可以直接貼上（Ctrl/⌘+V）圖片。</p>
+      <p className="fe-hint">提示：雙擊公式、坐標軸、科學繪圖可以重新設定；線與多邊形在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；可以直接貼上（Ctrl/⌘+V）圖片。</p>
 
       {error && (
         <div className="fe-error" role="alert">

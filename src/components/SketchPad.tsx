@@ -2,19 +2,22 @@
  * ✏️ 手寫視窗（SPEC §12.6）：快速手繪草稿，存成 PNG 放進對話框，請 AI 在白板上完善它。
  *
  * - 下層是點陣畫布：筆（觸控筆的壓力決定粗細）、橡皮擦。
- * - 上層是 Fabric：形狀工具（線、箭頭、曲線、矩形、圓、三角形、多邊形）畫的當下是向量，可以拖曳頂點、調整大小；
+ * - 上層是 Fabric：形狀工具（線、箭頭、曲線、矩形、圓、三角形、多邊形、曲環）畫的當下是向量，可以拖曳頂點、調整大小；
  *   點到畫布其他地方、換工具或按「完成」時，就畫進點陣圖（之後不能再拖頂點，但可以復原）。
- * - 形狀的編輯和圖案視窗一樣（figure/polyEdit.ts）：在線上按兩下加點、在點上按兩下刪點；選取工具列可以增減點、
- *   加箭頭、切換直線／曲線／圓弧、旋轉縮放；矩形上邊的小菱形左右拖曳變成平行四邊形。
+ * - 形狀的編輯和圖案視窗一樣（figure/polyEdit.ts）：在線上按兩下加點、在點上按兩下刪點；每一段中間的小方塊切換直線／曲線；
+ *   點一下節點設尖角／圓順；選取工具列可以增減點、加箭頭、全部直線／曲線、圓弧、旋轉縮放；矩形上邊的小菱形左右拖曳變成平行四邊形。
+ * - 封閉圖形可以填色（顏色和線的顏色一樣，淡／中／深／實）、拿掉框線（figure/fill.ts，和圖案視窗一樣）。
  * - 橡皮擦有自己的大小（小／中／大），游標是實際大小的圓圈。
  */
 import { useEffect, useRef, useState } from "react";
 import { Canvas, Ellipse, FabricObject, Line, Rect, type TPointerEventInfo } from "fabric";
 import Modal from "./Modal";
-import { addSlantControl, WbPoly } from "../figure/shapes";
-import { initialCurve, isoTriangle, regularPolygon } from "../figure/curves";
-import { editPointAt, makePolyActions, polyInfo } from "../figure/polyEdit";
+import { addSlantControl, NODE_EVENT, WbPoly } from "../figure/shapes";
+import { ellipsePoints, initialCurve, isoTriangle, regularPolygon } from "../figure/curves";
+import { clearActiveNode, deleteActiveNode, editPointAt, makePolyActions, polyInfo } from "../figure/polyEdit";
 import SelectionBar, { type SelectionInfo } from "../figure/SelectionBar";
+import { applyFill, applyFillAlpha, applyOutline, DEFAULT_FILL_ALPHA, fillState, shapeStyle } from "../figure/fill";
+import FillControls from "../figure/FillControls";
 
 /** 畫布大小（像素）：輸出就是這個大小 */
 const W = 1000;
@@ -22,7 +25,10 @@ const H = 680;
 const GRID = 40;
 const MAX_UNDO = 20;
 
-type Tool = "pen" | "eraser" | "line" | "arrow" | "curve" | "rect" | "ellipse" | "triangle" | "polygon";
+type Tool = "pen" | "eraser" | "line" | "arrow" | "curve" | "rect" | "ellipse" | "triangle" | "polygon" | "loop";
+
+/** 拉框畫出的曲環有幾個點（和圖案視窗一樣） */
+const LOOP_POINTS = 6;
 
 const COLORS = ["#1f2937", "#2563eb", "#dc2626", "#16a34a"];
 const COLOR_NAMES = ["黑", "藍", "紅", "綠"];
@@ -41,10 +47,11 @@ const TOOLS: Array<{ id: Tool; label: string; title: string }> = [
   { id: "rect", label: "▭ 矩形", title: "矩形" },
   { id: "ellipse", label: "◯ 圓", title: "圓、橢圓" },
   { id: "triangle", label: "△ 三角形", title: "三角形：畫完可以拖曳三個頂點" },
-  { id: "polygon", label: "⬠ 多邊形", title: "多邊形：畫完可以拖曳每個頂點" },
+  { id: "polygon", label: "⬠ 多邊形", title: "多邊形：畫完可以拖曳每個頂點；每一邊都可以改成曲線" },
+  { id: "loop", label: "⬭ 曲環", title: "曲環：平滑的封閉曲線；畫完可以拖曳、增減點，每一段改直線或曲線" },
 ];
 
-const SHAPES: Tool[] = ["line", "arrow", "curve", "rect", "ellipse", "triangle", "polygon"];
+const SHAPES: Tool[] = ["line", "arrow", "curve", "rect", "ellipse", "triangle", "polygon", "loop"];
 
 export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): void }) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -55,6 +62,10 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
   const [color, setColor] = useState(COLORS[0]);
   const [width, setWidth] = useState(WIDTHS[1]);
   const [eraser, setEraser] = useState(ERASER_SIZES[1]);
+  /** 之後畫的封閉圖形的填色（null：不填色）、濃淡、框線 */
+  const [fillColor, setFillColor] = useState<string | null>(null);
+  const [fillAlpha, setFillAlpha] = useState(DEFAULT_FILL_ALPHA);
+  const [outline, setOutline] = useState(true);
   /** 畫布顯示的縮放（螢幕像素 ÷ 畫布像素）：橡皮擦游標的大小 */
   const [scale, setScale] = useState(1);
   /** 選取的形狀（選取工具列） */
@@ -65,8 +76,8 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
   const [busy, setBusy] = useState(false);
   const undo = useRef<ImageData[]>([]);
   const redo = useRef<ImageData[]>([]);
-  const st = useRef({ tool, color, width, sides, eraser });
-  st.current = { tool, color, width, sides, eraser };
+  const st = useRef({ tool, color, width, sides, eraser, fillColor, fillAlpha, outline });
+  st.current = { tool, color, width, sides, eraser, fillColor, fillAlpha, outline };
 
   const raster = () => rasterRef.current!.getContext("2d", { willReadFrequently: true })!;
 
@@ -121,15 +132,19 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
     fc.on("mouse:down", (opt) => {
       const { tool: t, color: c, width: w } = st.current;
       if (!SHAPES.includes(t)) return;
-      if (opt.target) return; // 點到剛畫的形狀：拖曳頂點、移動
+      if (opt.target) {
+        // 點到剛畫的形狀：拖曳頂點、移動；點到形狀本身（不是節點、小方塊）時取消選取節點
+        if (opt.target instanceof WbPoly && !opt.transform?.corner && clearActiveNode(opt.target)) setSel(infoOf(fc));
+        return;
+      }
       commit(); // 點到其他地方：剛畫的形狀畫進點陣圖
       const p = pt(opt);
       const origin = { originX: "left" as const, originY: "top" as const };
       const obj: FabricObject =
         t === "line" || t === "arrow" || t === "curve"
           ? new Line([p.x, p.y, p.x, p.y], { stroke: c, strokeWidth: w, strokeLineCap: "round", selectable: false, evented: false })
-          : t === "ellipse"
-            ? new Ellipse({ ...origin, left: p.x, top: p.y, rx: 1, ry: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false, evented: false })
+          : t === "ellipse" || t === "loop"
+            ? new Ellipse({ ...origin, left: p.x, top: p.y, rx: 1, ry: 1, fill: "transparent", stroke: c, strokeWidth: t === "loop" ? 1 : w, strokeDashArray: t === "loop" ? [5, 4] : undefined, selectable: false, evented: false })
             : new Rect({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: t === "rect" ? w : 1, strokeDashArray: t === "rect" ? undefined : [5, 4], selectable: false, evented: false });
       fc.add(obj);
       drawing = { obj, x0: p.x, y0: p.y };
@@ -151,18 +166,21 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
       fc.remove(obj);
       const tiny = obj instanceof Line ? Math.hypot((obj.x2 ?? 0) - (obj.x1 ?? 0), (obj.y2 ?? 0) - (obj.y1 ?? 0)) < 4 : (obj.width ?? 0) < 3 && (obj.height ?? 0) < 3;
       if (tiny) return;
-      const { tool: t, color: c, width: w, sides: n } = st.current;
+      const { tool: t, color: c, width: w, sides: n, fillColor: fc0, fillAlpha: fa, outline: ol } = st.current;
       const style = { stroke: c, strokeWidth: w };
+      // 封閉圖形：目前的填色、框線（沒有填色時一定有框線）
+      const closedStyle = { ...style, ...shapeStyle(fc0 ? { color: fc0, alpha: fa } : null, ol, c) };
       const box = { left: obj.left ?? 0, top: obj.top ?? 0, width: obj.width ?? 0, height: obj.height ?? 0 };
       let created: FabricObject;
       if (obj instanceof Line) {
         const a = { x: obj.x1 ?? 0, y: obj.y1 ?? 0 };
         const b = { x: obj.x2 ?? 0, y: obj.y2 ?? 0 };
-        created = t === "curve" ? new WbPoly(initialCurve(a, b), { ...style, fill: "", curve: "smooth", shapeKind: "curve" }) : new WbPoly([a, b], { ...style, fill: "", shapeKind: "line", arrowEnd: t === "arrow" });
-      } else if (t === "triangle") created = new WbPoly(isoTriangle(box), { ...style, fill: "transparent", closed: true, shapeKind: "triangle" });
-      else if (t === "polygon") created = new WbPoly(regularPolygon(n, box), { ...style, fill: "transparent", closed: true, shapeKind: "polygon" });
+        created = t === "curve" ? new WbPoly(initialCurve(a, b), { ...style, fill: "", segs: ["curve", "curve"], shapeKind: "line" }) : new WbPoly([a, b], { ...style, fill: "", shapeKind: "line", arrowEnd: t === "arrow" });
+      } else if (t === "triangle") created = new WbPoly(isoTriangle(box), { ...closedStyle, closed: true, shapeKind: "triangle" });
+      else if (t === "polygon") created = new WbPoly(regularPolygon(n, box), { ...closedStyle, closed: true, shapeKind: "loop" });
+      else if (t === "loop") created = new WbPoly(ellipsePoints(LOOP_POINTS, box), { ...closedStyle, closed: true, shapeKind: "loop", segs: Array(LOOP_POINTS).fill("curve") });
       else {
-        obj.set({ selectable: true, evented: true, strokeDashArray: undefined, stroke: c, strokeWidth: w });
+        obj.set({ selectable: true, evented: true, strokeDashArray: undefined, ...closedStyle });
         // 矩形：上邊的小菱形左右拖曳變成平行四邊形（和圖案視窗一樣）
         if (obj instanceof Rect) addSlantControl(obj);
         created = obj;
@@ -175,6 +193,8 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
     fc.on("selection:created", () => setSel(infoOf(fc)));
     fc.on("selection:updated", () => setSel(infoOf(fc)));
     fc.on("object:modified", () => setSel(infoOf(fc)));
+    // 點一下節點：選取工具列換成那個節點的按鈕
+    fc.on(NODE_EVENT as never, () => setSel(infoOf(fc)));
     // 在線上按兩下加點、在點上按兩下刪點（和圖案視窗一樣）
     fc.on("mouse:dblclick", (opt) => {
       if (!(opt.target instanceof WbPoly) || !editPointAt(opt.target, pt(opt))) return;
@@ -183,7 +203,8 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
       setSel(infoOf(fc));
     });
     // 點到空白處：剛畫的形狀畫進點陣圖
-    fc.on("selection:cleared", () => {
+    fc.on("selection:cleared", (opt) => {
+      opt.deselected?.forEach((o) => o instanceof WbPoly && (o.activeNode = -1));
       setSel(null);
       commit();
     });
@@ -308,6 +329,31 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
     fc.requestRenderAll();
   };
 
+  // ---- 填色、濃淡、框線：改選取中的形狀，也記成之後畫的形狀的設定（和圖案視窗一樣）----
+  const shownFill = sel?.fill ? sel.fill.fill : fillColor ? { color: fillColor, alpha: fillAlpha } : null;
+  const shownAlpha = sel?.fill?.fill?.alpha ?? fillAlpha;
+  const shownOutline = sel?.fill ? sel.fill.outline : outline;
+  const restyled = (fc: Canvas) => {
+    fc.requestRenderAll();
+    setSel(infoOf(fc));
+  };
+  const pickFill = (c: string | null) => {
+    setFillColor(c);
+    if (!c) setOutline(true);
+    const fc = fabricRef.current;
+    if (fc && applyFill(fc.getActiveObjects(), c ? { color: c, alpha: shownAlpha } : null, color)) restyled(fc);
+  };
+  const pickAlpha = (a: number) => {
+    setFillAlpha(a);
+    const fc = fabricRef.current;
+    if (fc && applyFillAlpha(fc.getActiveObjects(), a)) restyled(fc);
+  };
+  const pickOutline = (on: boolean) => {
+    setOutline(on);
+    const fc = fabricRef.current;
+    if (fc && applyOutline(fc.getActiveObjects(), on, color)) restyled(fc);
+  };
+
   const clearAll = () => {
     fabricRef.current?.clear();
     snapshot();
@@ -324,11 +370,27 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
         e.preventDefault();
         doRedo();
       } else if (e.key === "Delete" || e.key === "Backspace") {
-        if (fabricRef.current?.getActiveObject() && !(e.target instanceof HTMLInputElement)) deleteSelected();
+        const fc = fabricRef.current;
+        const active = fc?.getActiveObject();
+        if (!fc || !active || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+        // 選了一個節點：刪掉那個點（不是整個形狀）
+        if (active instanceof WbPoly && deleteActiveNode(active)) {
+          active.setCoords();
+          fc.requestRenderAll();
+          setSel(infoOf(fc));
+        } else deleteSelected();
+      } else if (e.key === "Escape") {
+        const fc = fabricRef.current;
+        if (fc && clearActiveNode(fc.getActiveObject())) {
+          e.preventDefault();
+          e.stopPropagation(); // 只取消選取節點，不要關掉手寫視窗
+          setSel(infoOf(fc));
+        }
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // 捕獲階段：比外框視窗（Modal）的 Esc 先處理，選了節點時 Esc 只取消選取節點，不會關掉手寫視窗（草稿不見）
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -405,6 +467,17 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
                   </button>
                 ))}
           </div>
+          <FillControls
+            className="sketch-group"
+            colors={COLORS}
+            names={COLOR_NAMES}
+            fill={shownFill}
+            alpha={shownAlpha}
+            outline={shownOutline}
+            onFill={pickFill}
+            onAlpha={pickAlpha}
+            onOutline={pickOutline}
+          />
           <div className="sketch-group">
             <button type="button" className="fe-tool" onClick={doUndo} title="復原（Ctrl+Z）">
               ↶ 復原
@@ -438,7 +511,7 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
             <canvas ref={fabricElRef} />
           </div>
         </div>
-        <p className="muted small">形狀畫好後可以拖曳頂點、調整大小；在線上按兩下加點、在點上按兩下刪點，矩形上邊的小菱形左右拖曳變成平行四邊形。點到其他地方、換工具或按「完成」就定下來。</p>
+        <p className="muted small">形狀畫好後可以拖曳頂點、調整大小；在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；矩形上邊的小菱形左右拖曳變成平行四邊形。點到其他地方、換工具或按「完成」就定下來。</p>
       </div>
     </Modal>
   );
@@ -448,7 +521,8 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
 function infoOf(fc: Canvas): SelectionInfo | null {
   const o = fc.getActiveObject();
   if (!o) return null;
-  return o instanceof WbPoly ? { count: 1, poly: polyInfo(o) } : { count: 1 };
+  const fill = fillState([o]) ?? undefined;
+  return o instanceof WbPoly ? { count: 1, poly: polyInfo(o), fill } : { count: 1, fill };
 }
 
 /** 橡皮擦的游標：實際大小（螢幕像素）的圓圈，白、深兩圈在深淺底上都看得到；瀏覽器的游標最大 128px */

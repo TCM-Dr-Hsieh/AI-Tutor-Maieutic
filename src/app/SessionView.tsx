@@ -19,10 +19,11 @@ import { readSummary, writeSummary, type ConversationSummary } from "../session/
 import { chatCompletion, ensureActive, generateImage, type LlmConfig } from "../agent/openrouter";
 import { QUICK_PROMPTS } from "../agent/prompt";
 import { buildContext, buildSystemPrompt, type SessionPromptInput } from "../agent/sessionPrompt";
-import type { AgentMode, WhiteboardHost } from "../agent/tools";
+import { executeTool, type AgentMode, type WhiteboardHost } from "../agent/tools";
 import { compressImage, imageNaturalSize, prepareRaster, svgToPngDataUrl } from "../figure/browser";
 import type { FigureAi } from "../figure/FigureEditor";
-import { stripFigureMeta } from "../figure/svgFile";
+// 動畫圖轉成四格並排的靜態圖（SPEC §11.3），其他圖只拿掉 metadata
+import { stillFigureSvg } from "../figure/animate";
 import { t, tOr } from "../i18n";
 import { iterLectures, type PackJson } from "../pack/types";
 import { appendRecord, getDeviceId, type AssessmentRecord } from "../session/analytics";
@@ -442,6 +443,30 @@ export default function SessionView(props: SessionViewProps) {
   const resolveAsset = useCallback((path: string) => figureUrls.current[path], []);
   const getFigure = useCallback((path: string) => attRef.current?.figures[path], []);
 
+  // 開發模式的測試入口：不呼叫模型，直接用白板工具（例如 draw_figure 的動畫）改這一刷的白板
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const dev = ((window as unknown as { __aiTutorDev?: Record<string, unknown> }).__aiTutorDev ??= {});
+    dev.boardTool = (name: string, args: Record<string, unknown>) => {
+      const b = boardRef.current;
+      if (!b) throw new Error("沒有開著的白板");
+      const host: WhiteboardHost = {
+        getMarkdown: () => b.getText(),
+        applyAgentEdit: (md, note, plan) => b.replaceAll(md, "agent", note, { plan }),
+        saveFigure: addFigure,
+        getFigure,
+        svgToPng: (svg) => svgToPngDataUrl(stillFigureSvg(svg)),
+        generateImage: async () => {
+          throw new Error("開發入口不產圖");
+        },
+      };
+      return executeTool(name, args, host, { mode: "teach", boardEdits: 0 });
+    };
+    return () => {
+      delete dev.boardTool;
+    };
+  }, [addFigure, getFigure]);
+
   const subjectHint = tOr(`subject.${pack.subjectProfile}`, pack.subjectProfile);
   /** 自然科學的學習包提供化學工具與化學模組 */
   const chem = pack.subjectProfile === "science";
@@ -527,13 +552,13 @@ export default function SessionView(props: SessionViewProps) {
     };
     return {
       getMarkdown: () => guard().getText(),
-      applyAgentEdit: (md, note) => guard().replaceAll(md, "agent", note),
+      applyAgentEdit: (md, note, plan) => guard().replaceAll(md, "agent", note, { plan }),
       saveFigure: (path, svg) => {
         guard();
         addFigure(path, svg);
       },
       getFigure: (path) => attRef.current?.figures[path],
-      svgToPng: (svg) => svgToPngDataUrl(stripFigureMeta(svg)),
+      svgToPng: (svg) => svgToPngDataUrl(stillFigureSvg(svg)),
       generateImage: async (prompt, ref) => {
         const url = await generateImage(llm, imageModel, prompt, ref ? [ref] : []);
         const png = await compressImage(url);
@@ -934,7 +959,7 @@ export default function SessionView(props: SessionViewProps) {
             const svg = figures[path] ?? attRef.current!.figures[path];
             const meta = svg ? readFigureMeta(svg) : null;
             if (!svg || meta?.origin === "lecture") continue;
-            figs.push({ path, caption: meta?.caption ?? "", kind: figureKind(meta), description: describeFigure(meta), png: await svgToPngDataUrl(stripFigureMeta(svg)) });
+            figs.push({ path, caption: meta?.caption ?? "", kind: figureKind(meta), description: describeFigure(meta), png: await svgToPngDataUrl(stillFigureSvg(svg)) });
           }
           const model = roleModel(conn.settings, "review");
           const canSeeImages = (await modelCapabilities(conn.llm, model))?.images ?? true;

@@ -17,7 +17,8 @@ import { readSummary, writeSummary, type ConversationSummary } from "../session/
 import { ensureActive, type LlmConfig } from "../agent/openrouter";
 import type { WhiteboardHost } from "../agent/tools";
 import { prepareRaster, svgToPngDataUrl } from "../figure/browser";
-import { stripFigureMeta } from "../figure/svgFile";
+// 動畫圖轉成四格並排的靜態圖（SPEC §11.3），其他圖只拿掉 metadata
+import { stillFigureSvg } from "../figure/animate";
 import { t } from "../i18n";
 import { maxSteps, readLimit, roleModel, semanticConfig } from "../lib/settings";
 import { guardedEmbed } from "../session/indexJobs";
@@ -285,13 +286,13 @@ export default function MentorView(props: MentorViewProps) {
     };
     return {
       getMarkdown: () => guard().getText(),
-      applyAgentEdit: (md, note) => guard().replaceAll(md, "agent", note),
+      applyAgentEdit: (md, note, plan) => guard().replaceAll(md, "agent", note, { plan }),
       saveFigure: (path, svg) => {
         guard();
         addFigure(path, svg);
       },
       getFigure: (path) => attRef.current?.figures[path],
-      svgToPng: (svg) => svgToPngDataUrl(stripFigureMeta(svg)),
+      svgToPng: (svg) => svgToPngDataUrl(stillFigureSvg(svg)),
       generateImage: () => Promise.reject(new Error("學習總導師不產圖")),
       getLineSources: () => guard().currentBlame().map((b) => b.source),
       // 插入影片（SPEC §9.2）：學習包、別刷附件的影片複製進這個對話的 media/
@@ -371,7 +372,7 @@ export default function MentorView(props: MentorViewProps) {
       };
       const vfs = new Vfs(
         [
-          projectsMount({ store, projects: async () => projects, loadImage: packImage, svgToPng: (svg) => svgToPngDataUrl(stripFigureMeta(svg)), renderPdfPage: renderPdfPageForAi }),
+          projectsMount({ store, projects: async () => projects, loadImage: packImage, svgToPng: (svg) => svgToPngDataUrl(stillFigureSvg(svg)), renderPdfPage: renderPdfPageForAi }),
           thisMount({ store, dir, chat: () => attRef.current?.chat ?? [], assistant: "總導師", attachments: () => all, renderPdfPage: renderPdfPageForAi }),
         ],
         readLimit(conn.settings),

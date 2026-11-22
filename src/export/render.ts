@@ -2,30 +2,32 @@
  * 匯出用的畫圖（瀏覽器）：SVG → PNG，以及 mermaid、smiles、reaction 區塊 → SVG。
  */
 import { svgToPngDataUrl } from "../figure/browser";
+import { svgTextSize } from "../figure/svgSize";
+import { withoutStyleProps } from "../figure/cssStyle";
+import { attrValue, isSvgRoot, rootTag, splitQName, startTag, xmlEncode } from "../figure/svgTokens";
 import { posterFrame } from "../figure/videoFrames";
 import { renderMermaid, renderSmiles } from "../lib/markdown";
 import type { ExportRenderer } from "./markdown";
 
 /** 寬高寫成像素：mermaid 的 SVG 是 width="100%" 加 viewBox，畫到 canvas 前要換成實際大小。 */
 export function withPixelSize(svg: string): string {
-  const open = /<svg\b[^>]*>/.exec(svg)?.[0];
-  if (!open) return svg;
-  const num = (name: string) => {
-    const m = new RegExp(`\\s${name}=["']([\\d.]+)(px)?["']`).exec(open);
-    return m ? Number(m[1]) : null;
-  };
-  let w = num("width");
-  let h = num("height");
-  const vb = /viewBox=["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*["']/.exec(open);
-  if ((w === null || h === null) && vb) {
-    w = Number(vb[1]);
-    h = Number(vb[2]);
+  const root = rootTag(svg);
+  if (!root || !isSvgRoot(root)) return svg;
+  // 和 <img> 顯示的大小一樣（svgSize.ts：單位、只有寬或高時照 viewBox 的比例）；都看不出來時不動
+  const size = svgTextSize(svg, { width: NaN, height: NaN });
+  if (!(size.width > 0 && size.height > 0)) return svg;
+  // 重組根節點的開始標籤（第 27 輪審查：原本用正規表示式拿掉 width=，等號旁有空白時拿不掉，寫出重複的屬性）
+  const attrs = root.attrs.filter(([k]) => k !== "width" && k !== "height");
+  // mermaid 的 max-width 會限制大小：只拿掉這個宣告，其他樣式照舊（第 28 輪審查：原本整個 style 拿掉，fill 等也不見了）
+  const at = attrs.findIndex(([k]) => k === "style");
+  const style = at >= 0 ? withoutStyleProps(attrValue(attrs, "style")!, ["max-width"]) : null;
+  if (at >= 0 && style !== null) {
+    if (style) attrs[at] = ["style", xmlEncode(style)];
+    else attrs.splice(at, 1);
   }
-  if (w === null || h === null) return svg;
-  let tag = open.replace(/\s(width|height)=["'][^"']*["']/g, "").replace(/\sstyle=["'][^"']*max-width[^"']*["']/, "");
-  if (!/xmlns=/.test(tag)) tag = tag.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
-  tag = tag.replace("<svg", `<svg width="${Math.round(w)}" height="${Math.round(h)}"`);
-  return svg.replace(open, tag);
+  if (!splitQName(root.name)[0] && !attrs.some(([k]) => k === "xmlns")) attrs.unshift(["xmlns", "http://www.w3.org/2000/svg"]);
+  const tag = startTag(root.name, [["width", String(Math.round(size.width))], ["height", String(Math.round(size.height))], ...attrs], root.self);
+  return svg.slice(0, root.start) + tag + svg.slice(root.end);
 }
 
 function dataUrlBytes(url: string): Uint8Array {

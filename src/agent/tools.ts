@@ -4,9 +4,10 @@
 import { compile, format as mathFormat, evaluate, parse, simplify } from "mathjs";
 import katex from "katex";
 import "katex/contrib/mhchem";
-import { applyLineOps, parseLineNumber, splitLines } from "../lib/lineOps";
+import { applyLineOps, parseLineNumber, splitLines, type LineEditPlan } from "../lib/lineOps";
 import { FIGURE_DSL_GUIDE, renderFigure, type FigureSpec } from "../figure/dsl";
 import { FIGURE_LINE_RE, figureMarkdown, newFigurePath, readFigureMeta, stripFigureMeta, wrapFigure } from "../figure/svgFile";
+import { animationSettings, animationStrip, isAnimatedSpec, renderAnimatedFigure, stillFigureSvg } from "../figure/animate";
 import type { ToolDef } from "./openrouter";
 import type { CompoundHit } from "../chem/pubchem";
 import type { AttachmentAccess } from "../attach/agent";
@@ -41,8 +42,11 @@ export interface GeneratedImage {
 
 export interface WhiteboardHost {
   getMarkdown(): string;
-  /** 以 agent 身分寫入白板：一個 undo 步驟、一個 diff 點（來源 agent）。 */
-  applyAgentEdit(markdown: string, note: string): void;
+  /**
+   * 以 agent 身分寫入白板：一個 undo 步驟、一個 diff 點（來源 agent）。plan：照行號改的修改留下了哪幾行
+   * （白板照這個換，不另外比對：一樣的兩張圖刪了哪一張照修改本身；第 39 輪審查）
+   */
+  applyAgentEdit(markdown: string, note: string, plan?: LineEditPlan): void;
   saveFigure(path: string, svg: string): void;
   getFigure(path: string): string | undefined;
   /** SVG → PNG data URL（給多模態模型看）。做不到時回傳 null。 */
@@ -138,6 +142,8 @@ export interface TurnState extends ToolOptions {
   mode: AgentMode;
   boardEdits: number;
   drawCalls?: number;
+  /** 這一輪做了幾次動畫（draw_figure 有 animation，含重畫） */
+  animCalls?: number;
   redPenCalls?: number;
   /** 嚴格模式：這一輪沒通過審查的次數 */
   reviewRejects?: number;
@@ -154,6 +160,8 @@ const MAX_REVIEW_REJECTS = 3;
 const MAX_STEP_EDITS = 2;
 /** 每一輪最多呼叫幾次畫圖類工具（避免 agent 為了完美一直重畫，學生等太久） */
 const MAX_DRAW_CALLS = 4;
+/** 每一輪最多做幾次動畫（含重畫；做動畫比較花時間，SPEC §11.3） */
+export const MAX_ANIM_CALLS = 2;
 
 // ---------------------------------------------------------------------------
 // 工具定義
@@ -198,13 +206,22 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
         properties: {
           spec: {
             type: "object",
-            description: "繪圖 spec：{width?, height?, view?, axes?, axes3d?, elements:[...]}",
+            description: "繪圖 spec：{width?, height?, view?, axes?, axes3d?, animation?, elements:[...]}",
             properties: {
               width: { type: "number" },
               height: { type: "number" },
               view: { type: "object" },
               axes: { type: "object" },
               axes3d: { type: "object" },
+              animation: {
+                type: "object",
+                description: "動畫（只在學生明確要求「動畫／動態演示」時才加）：{duration: 秒數, loop?: true, params?: {名稱: 數字}}",
+                properties: {
+                  duration: { type: "number" },
+                  loop: { type: "boolean" },
+                  params: { type: "object" },
+                },
+              },
               elements: { type: "array", items: { type: "object" } },
             },
             required: ["elements"],
@@ -658,6 +675,16 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
       };
     }
   }
+  if (name === "draw_figure" && isAnimatedSpec(specArg(args.spec))) {
+    turn.animCalls = (turn.animCalls ?? 0) + 1;
+    if (turn.animCalls > MAX_ANIM_CALLS) {
+      return {
+        ok: false,
+        content: `錯誤：這一輪已經做了 ${MAX_ANIM_CALLS} 次動畫（含重畫）。請直接使用目前的版本，或改用靜態圖（不要加 animation）說明，然後 reply。`,
+        summary: "拒絕：本輪動畫次數已達上限",
+      };
+    }
+  }
   const modifies =
     name === "edit_whiteboard" ||
     name === "annotate_image" || // 會用新版本取代白板上的圖
@@ -683,6 +710,19 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
 }
 
 /**
+ * 暫存的白板上改了好幾次時，把每一次留下了哪幾行（LineEditPlan）合成「相對於一開始的白板」的：
+ * 第二次的第 k 行是第一次結果的第 k 行，再對回一開始的那一行。對不上（沒有記、改的不是上一次的結果）時不給，
+ * 白板改用比對（board.replaceAll）
+ */
+export function composePlans(before: string, prev: { md: string; plan?: LineEditPlan } | null, plan: LineEditPlan | undefined): LineEditPlan | undefined {
+  if (!plan) return undefined;
+  if (!prev) return plan.base === before ? plan : undefined;
+  if (!prev.plan || plan.base !== prev.md) return undefined;
+  const first = prev.plan.kept;
+  return { base: before, kept: plan.kept.map((k) => (k === null ? null : (first[k] ?? null))) };
+}
+
+/**
  * 嚴格模式的寫入：先在「暫存的白板」上執行工具，把要寫的內容（新版白板與新圖檔）交給內容審查員；
  * 通過才真的寫入，沒通過就退回審查意見讓家教重寫（最多重寫 2 次）。
  */
@@ -695,13 +735,13 @@ async function reviewedWrite(name: string, args: Record<string, unknown>, host: 
     };
   }
   const before = host.getMarkdown();
-  let proposed: { md: string; note: string } | null = null;
+  let proposed: { md: string; note: string; plan?: LineEditPlan } | null = null;
   const staged: Record<string, string> = {};
   const draft: WhiteboardHost = {
     ...host,
     getMarkdown: () => proposed?.md ?? before,
-    applyAgentEdit: (md, note) => {
-      proposed = { md, note };
+    applyAgentEdit: (md, note, plan) => {
+      proposed = { md, note, plan: composePlans(before, proposed, plan) };
     },
     saveFigure: (p, svg) => {
       staged[p] = svg;
@@ -710,7 +750,7 @@ async function reviewedWrite(name: string, args: Record<string, unknown>, host: 
   };
   const edits = turn.boardEdits;
   const out = await runTool(name, args, draft, turn);
-  const change = proposed as { md: string; note: string } | null;
+  const change = proposed as { md: string; note: string; plan?: LineEditPlan } | null;
   const saveStaged = () => Object.entries(staged).forEach(([p, svg]) => host.saveFigure(p, svg));
   if (!out.ok || !change || change.md === before) {
     // 沒有改白板（例如只畫好圖、還沒插入）：圖檔先存起來，之後插入白板時再審
@@ -730,7 +770,7 @@ async function reviewedWrite(name: string, args: Record<string, unknown>, host: 
   }
   if (verdict.pass) {
     saveStaged();
-    host.applyAgentEdit(change.md, change.note);
+    host.applyAgentEdit(change.md, change.note, change.plan);
     return { ...out, content: `${out.content}
 
 🛡 內容審查通過。${verdict.feedback && verdict.feedback !== "（沒有問題）" ? `\n審查員的建議（不必修改）：\n${verdict.feedback}` : ""}`, summary: `${out.summary}（已審查）` };
@@ -893,7 +933,7 @@ function editWhiteboard(args: Record<string, unknown>, host: WhiteboardHost, tur
   }
   if (result.text === before) return { ok: true, content: `內容沒有變化。\n\n${LATEST_BOARD_NOTE}`, summary: "白板無變化" };
   const note = String(args.summary ?? "AI 更新白板").slice(0, 120);
-  host.applyAgentEdit(result.text, note);
+  host.applyAgentEdit(result.text, note, { base: before, kept: result.kept });
   const warn = latexWarnings(before, result.text);
   const warnText = warn.length ? `\n\n⚠ 注意（白板已寫入，但下列公式需要修正，請用 replace 修好）：\n- ${warn.join("\n- ")}` : "";
   return {
@@ -928,8 +968,9 @@ export function placeFigure(
         modified: false,
       };
     }
+    const kept = lines.map((_, i) => (i === idx ? null : i));
     lines[idx] = mdLine;
-    host.applyAgentEdit(lines.join("\n"), `${noteVerb}（取代 ${replacePath}）`);
+    host.applyAgentEdit(lines.join("\n"), `${noteVerb}（取代 ${replacePath}）`, { base: board, kept });
     return { placed: `已取代白板第 ${idx + 1} 行的圖。`, modified: true };
   }
   if (insertBefore != null) {
@@ -939,32 +980,61 @@ export function placeFigure(
   return { placed: `圖檔已建立，尚未插入白板。要插入時用 edit_whiteboard 加入這一行：${mdLine}`, modified: false };
 }
 
-async function drawFigure(args: Record<string, unknown>, host: WhiteboardHost, mode: AgentMode): Promise<ToolOutcome> {
-  let spec = args.spec as FigureSpec | string | undefined;
+/** draw_figure 的 spec 參數（可能是 JSON 字串）；不是物件回傳 undefined */
+function specArg(raw: unknown): FigureSpec | undefined {
+  let spec = raw;
   if (typeof spec === "string") {
     try {
-      spec = JSON.parse(spec) as FigureSpec;
+      spec = JSON.parse(spec);
     } catch {
-      return { ok: false, content: "錯誤：spec 不是合法的 JSON 物件", summary: "畫圖失敗" };
+      return undefined;
     }
   }
-  if (!spec || typeof spec !== "object" || !Array.isArray(spec.elements)) {
+  return spec && typeof spec === "object" && !Array.isArray(spec) ? (spec as FigureSpec) : undefined;
+}
+
+async function drawFigure(args: Record<string, unknown>, host: WhiteboardHost, mode: AgentMode): Promise<ToolOutcome> {
+  if (typeof args.spec === "string" && !specArg(args.spec)) return { ok: false, content: "錯誤：spec 不是合法的 JSON 物件", summary: "畫圖失敗" };
+  const spec = specArg(args.spec);
+  if (!spec || !Array.isArray(spec.elements)) {
     return { ok: false, content: "錯誤：spec 必須是物件，且包含 elements 陣列", summary: "畫圖失敗" };
   }
   const caption = String(args.caption ?? "圖").slice(0, 80);
-  const r = renderFigure(spec);
-  const drawn = r.svg.split("\n").length > 6;
-  if (!drawn) return { ok: false, content: `錯誤：沒有畫出任何東西。\n${r.warnings.join("\n")}`, summary: "畫圖失敗" };
+  const animated = isAnimatedSpec(spec);
+  const r = animated ? renderAnimatedFigure(spec) : renderFigure(spec);
+  // 依實際有沒有畫出東西判斷（坐標軸或至少一個元素），不數 SVG 的行數：
+  // 空的群組也會多出幾行，重畫失敗時會被當成有圖、把原圖換成空白（第 4 輪審查）
+  if (!r.drawn) {
+    const why = animated ? "整輪播放都看不到任何東西（元素沒畫出來、show 的出現時間不在一輪之內，或透明度是 0）" : "元素都沒畫出來，或透明度是 0";
+    return { ok: false, content: `錯誤：沒有畫出任何東西（${why}），白板上的圖沒有改。\n${r.warnings.join("\n")}`, summary: "畫圖失敗" };
+  }
   const path = newFigurePath("fig");
   const svg = wrapFigure(r.svg, { format: "wb-figure", version: 1, origin: "dsl", caption, spec, createdBy: "agent", createdAt: new Date().toISOString() });
   host.saveFigure(path, svg);
-  const { placed, modified } = placeFigure(host, path, caption, args.insert_before_line, args.replace_path, `AI 畫圖：${caption}`, mode);
-  const png = await host.svgToPng(r.svg);
+  const { placed, modified } = placeFigure(host, path, caption, args.insert_before_line, args.replace_path, `AI ${animated ? "動畫" : "畫圖"}：${caption}`, mode);
+  // 四格並排照剛剛畫好、存下來的那一份取樣（第 22 輪：不重新畫）
+  const strip = animated ? animationStrip(r.svg) : null;
+  // 動畫：給 AI 看四個時間點並排的靜態圖（轉成點陣圖時抓到動畫的哪一格說不準）
+  const png = await host.svgToPng(strip ? strip.svg : r.svg);
   const warn = r.warnings.length ? `\n注意：\n- ${r.warnings.join("\n- ")}` : "";
+  const board = modified ? `\n\n${LATEST_BOARD_NOTE}` : "";
+  if (strip) {
+    const s = animationSettings(spec, []);
+    const at = strip.times.map((t) => `${Math.round(t * 100) / 100}`).join("、");
+    return {
+      ok: true,
+      modified,
+      content:
+        `動畫圖檔 ${path} 已建立（一輪 ${s.duration} 秒，${s.loop ? "重複播放" : "播完停在最後"}）。${placed}${warn}\n` +
+        `附上的是 t = ${at} 秒四個時間點的靜態圖（白板上會自動播放，學生可以暫停、重播）。請檢查每一格的位置、標籤是否正確；若有錯，用 draw_figure 並填 replace_path: "${path}" 重畫（重畫也算一次動畫）。${board}`,
+      images: png ? [{ label: `draw_figure 動畫的四個時間點（${path}）`, dataUrl: png }] : undefined,
+      summary: `動畫：${caption}`,
+    };
+  }
   return {
     ok: true,
     modified,
-    content: `圖檔 ${path} 已建立。${placed}${warn}\n請檢查附上的渲染結果是否正確；若有錯，用 draw_figure 並填 replace_path: "${path}" 重畫。${modified ? `\n\n${LATEST_BOARD_NOTE}` : ""}`,
+    content: `圖檔 ${path} 已建立。${placed}${warn}\n請檢查附上的渲染結果是否正確；若有錯，用 draw_figure 並填 replace_path: "${path}" 重畫。${board}`,
     images: png ? [{ label: `draw_figure 渲染結果（${path}）`, dataUrl: png }] : undefined,
     summary: `畫圖：${caption}`,
   };
@@ -1071,7 +1141,7 @@ function insertBlockLine(host: WhiteboardHost, mdLine: string, insertBefore: unk
   const content = `${prev && prev.trim() ? "\n" : ""}${mdLine}${next && next.trim() ? "\n" : ""}`;
   const r = applyLineOps(board, [{ op: "insert", line: at, content }]);
   if (!r.ok) return { ok: false, error: r.errors.join("；") };
-  host.applyAgentEdit(r.text, noteVerb);
+  host.applyAgentEdit(r.text, noteVerb, { base: board, kept: r.kept });
   return { ok: true, placed: `已插入白板（原第 ${String(insertBefore)} 行之前）。` };
 }
 
@@ -1271,9 +1341,12 @@ async function viewFigure(args: Record<string, unknown>, host: WhiteboardHost): 
   const svg = host.getFigure(path);
   if (!svg) return { ok: false, content: `錯誤：找不到圖檔 ${path}（題目附圖已經在題目中提供，不需要用這個工具查看）`, summary: "查看圖失敗" };
   const meta = readFigureMeta(svg);
-  const png = await host.svgToPng(stripFigureMeta(svg));
+  // 動畫：四個時間點並排的靜態圖
+  const png = await host.svgToPng(stillFigureSvg(svg));
   const who = meta?.createdBy === "agent" ? "AI" : "學生";
   let info = `圖檔 ${path}，由${who}建立（${meta?.origin ?? "未知來源"}）。`;
+  if (meta?.origin === "dsl" && meta.spec && isAnimatedSpec(meta.spec))
+    info += `\n這是動畫（一輪 ${animationSettings(meta.spec, []).duration} 秒），附圖是 t = 0、D/4、D/2、3D/4 四個時間點。`;
   if (meta?.origin === "dsl" && meta.spec) info += `\n繪圖 spec：\n${JSON.stringify(meta.spec)}`;
   if (meta?.origin === "ai-image" && meta.prompt) info += `\n產圖 prompt：${meta.prompt}`;
   if (meta?.origin === "chem" && meta.chem) info += `\n化學圖 JSON（修改後用 draw_chem 並填 replace_path 重畫）：\n${JSON.stringify(meta.chem)}`;

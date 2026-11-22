@@ -5,6 +5,7 @@
  *   attachments/<id>.json            文件轉好的文字（DocText）
  *   attachments/<id>-img-<n>.<副檔名> Word 內嵌的圖片
  */
+import { base64ToBytes, bytesToBase64 } from "../lib/base64";
 import { joinPath, readText, writeBlob, writeText, type FileStore } from "../storage/fs";
 import { enqueueSave } from "../storage/saveQueue";
 import { uid } from "../session/attempts";
@@ -24,18 +25,7 @@ export type PrepareImage = (file: IncomingFile) => Promise<{ bytes: Uint8Array; 
 
 const MIME_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg", "image/bmp": "bmp", "image/x-emf": "emf", "image/x-wmf": "wmf" };
 
-export function base64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
-}
+export { base64ToBytes, bytesToBase64 };
 
 export function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
   return `data:${mime};base64,${bytesToBase64(bytes)}`;

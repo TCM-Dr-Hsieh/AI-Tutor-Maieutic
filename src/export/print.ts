@@ -11,6 +11,7 @@ import type { CollectedAttempt } from "./run";
 import { applyRedPen, printHtml } from "./redPen";
 import { onlineOpen, rangeText, type VideoRef } from "../figure/video";
 import { posterFrame } from "../figure/videoFrames";
+import { isAnimatedFigure, stillFigureSvg } from "../figure/animate";
 
 export interface PrintOptions {
   pack: Pick<PackJson, "title">;
@@ -128,8 +129,10 @@ export async function buildPrintRoot(o: PrintOptions): Promise<{ root: HTMLEleme
   const sections = o.items
     .map((it, i) => {
       const resolve = (path: string) => {
-        const svg = it.attempt.figures[path];
-        if (!svg) return undefined;
+        const raw = it.attempt.figures[path];
+        if (!raw) return undefined;
+        // 動畫（SPEC §11.3）：紙上不會動，改成四個時間點並排，下面註明「請在 App 或 Obsidian 觀看」
+        const svg = isAnimatedFigure(raw) ? stillFigureSvg(raw, { note: true }) : raw;
         const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
         urls.push(url);
         return url;

@@ -1,4 +1,5 @@
 /** 瀏覽器端的圖片工具：SVG → PNG、壓縮 AI 產圖。 */
+import { fitCanvas, svgTextSize } from "./svgSize";
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -9,13 +10,13 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+/** 畫布的大小：和 <img> 顯示的一樣（svgSize.ts），都看不出來時 480×360 */
 function svgSize(svg: string): { w: number; h: number } {
-  const w = Number(/<svg[^>]*\swidth="([\d.]+)"/.exec(svg)?.[1] ?? 480);
-  const h = Number(/<svg[^>]*\sheight="([\d.]+)"/.exec(svg)?.[1] ?? 360);
-  return { w, h };
+  const { width, height } = svgTextSize(svg, { width: 480, height: 360 });
+  return { w: width, h: height };
 }
 
-/** SVG 字串 → PNG data URL（白底）。scale 讓模型看得清楚細節。 */
+/** SVG 字串 → PNG data URL（白底）。scale 讓模型看得清楚細節；畫布照比例縮到上限以內（fitCanvas）。 */
 export async function svgToPngDataUrl(svg: string, scale = 1.5): Promise<string | null> {
   try {
     const { w, h } = svgSize(svg);
@@ -23,8 +24,9 @@ export async function svgToPngDataUrl(svg: string, scale = 1.5): Promise<string 
     try {
       const img = await loadImage(url);
       const canvas = document.createElement("canvas");
-      canvas.width = Math.round(w * scale);
-      canvas.height = Math.round(h * scale);
+      const size = fitCanvas(w * scale, h * scale);
+      canvas.width = size.width;
+      canvas.height = size.height;
       const ctx = canvas.getContext("2d")!;
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -70,18 +72,9 @@ export interface CropRect {
   height: number;
 }
 
-/** 圖片的原始尺寸。SVG 沒有寫 width／height 時用 viewBox，再不行用 600×400。 */
+/** 圖片的原始尺寸。SVG 照 <img> 的規則（svgSize.ts：width／height、單位、viewBox），再不行用 600×400。 */
 export async function imageNaturalSize(dataUrl: string): Promise<{ width: number; height: number }> {
-  if (dataUrl.startsWith("data:image/svg+xml")) {
-    const text = svgTextOf(dataUrl);
-    const num = (re: RegExp) => Number(re.exec(text)?.[1] ?? NaN);
-    const w = num(/<svg\b[^>]*\swidth="([\d.]+)(?:px)?"/);
-    const h = num(/<svg\b[^>]*\sheight="([\d.]+)(?:px)?"/);
-    if (w > 0 && h > 0) return { width: w, height: h };
-    const vb = /<svg\b[^>]*\sviewBox="[\d.\s-]*?([\d.]+)[\s,]+([\d.]+)\s*"/.exec(text);
-    if (vb) return { width: Number(vb[1]), height: Number(vb[2]) };
-    return { width: 600, height: 400 };
-  }
+  if (dataUrl.startsWith("data:image/svg+xml")) return svgTextSize(svgTextOf(dataUrl), { width: 600, height: 400 });
   const img = await loadImage(dataUrl);
   return { width: img.naturalWidth, height: img.naturalHeight };
 }

@@ -17,6 +17,7 @@
  *   檔名去掉 Obsidian 連結不能用的 [ ] # ^ |
  */
 import { stripFigureMeta } from "../figure/svgFile";
+import { isAnimatedFigure } from "../figure/animate";
 import { hasTimeRange, linkSafeUrl, onlineOpen, rangeText, videoRefOf, type VideoRef } from "../figure/video";
 import { linkTextOf, markdownSpans, normalizeNewlines, type MarkdownSpan } from "../lib/markdown";
 import { codeBlocks } from "../pack/markdown";
@@ -204,6 +205,13 @@ export async function transformNote(
     const svg = figures[path];
     const base = path.replace(/^figures\//, "").replace(/\.svg$/i, "");
     let shown = done.get(path);
+    if (!shown && isAnimatedFigure(svg)) {
+      // 動畫（SPEC §11.3）：保留 SVG（Obsidian、瀏覽器裡會自己播放），轉成 PNG 就不會動了
+      shown = `images/${base}.svg`;
+      files.push({ path: shown, data: stripFigureMeta(svg) });
+      files.push({ path: `images/_source/${base}.svg`, data: svg });
+      done.set(path, shown);
+    }
     if (!shown) {
       shown = await addImage(base, stripFigureMeta(svg));
       files.push({ path: `images/_source/${base}.svg`, data: svg });

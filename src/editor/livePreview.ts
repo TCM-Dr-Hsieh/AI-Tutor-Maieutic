@@ -4,7 +4,7 @@
  * 但游標不在的區塊會直接顯示渲染結果：$數學式$、$$公式$$、圖檔、```mermaid、```smiles、表格。
  * 游標移進去（或點一下渲染結果）就會顯示原始碼。
  */
-import { Facet, RangeSetBuilder, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { Facet, RangeSet, RangeSetBuilder, RangeValue, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import { hydrate, renderInlineMarkdown, renderMarkdown, renderTex } from "../lib/markdown";
 
@@ -21,6 +21,7 @@ const focusTracker = EditorView.focusChangeEffect.of((_state, focusing) => focus
 import { FIGURE_LINE_RE } from "../figure/svgFile";
 import { parseVideoLine, videoLine } from "../figure/video";
 import { buildVideoBlock } from "./videoBlock";
+import { animationControls } from "../figure/animPlayer";
 
 export type BlockKind = "figure" | "video" | "mermaid" | "smiles" | "reaction" | "math" | "table" | "inline-math";
 
@@ -42,6 +43,8 @@ export interface PreviewHandlers {
   figureAction?(action: FigureAction, from: number, to: number, path: string, caption: string): void;
   /** 白板裡的影片（SPEC §9.2）：本機影片的播放網址 */
   media?(path: string): Promise<{ url: string; release(): void } | null>;
+  /** 動畫圖（SPEC §11.3）：可以內嵌的 <svg>（才能暫停、重播）；不是動畫回傳 null，照常用 <img> */
+  animatedFigure?(path: string): SVGSVGElement | null;
 }
 
 export const previewHandlers = Facet.define<PreviewHandlers, PreviewHandlers | null>({
@@ -69,61 +72,72 @@ const EDIT_LABEL: Record<BlockKind, string> = {
   "inline-math": "",
 };
 
+/**
+ * 畫面上這個區塊現在在文件裡的位置（posAtDOM）：上面打字後位置會變，但畫面不重建（eq 不比位置），
+ * 所以按鈕、點擊要在那時候才找位置；dom 是區塊裡的任何元素（畫好的內容可能搬到新的區塊：見 rendered）。
+ * 找不到、內容已經不一樣時 null（不動作）。
+ * 第 35 輪審查：原本 eq 也比位置，在圖上方打一個字就重建，暫停的動畫從頭播放（影片也是）
+ */
+function currentBlock(view: EditorView, dom: Element, b: Block): Block | null {
+  let pos: number;
+  try {
+    pos = view.posAtDOM(dom);
+  } catch {
+    return null;
+  }
+  const cur = blockAt(view.state, pos);
+  return cur && cur.kind === b.kind && cur.content === b.content && cur.extra === b.extra ? cur : null;
+}
+
+/**
+ * 每個編輯器裡畫好的區塊內容（區塊的編號 → 內容；編號見 blocksField）：CodeMirror 重建同一個區塊時（例如 AI 在圖
+ * 那一行的開頭插入段落：改到的範圍碰到區塊，它就重新畫），新的區塊把畫好的內容搬過去沿用，動畫、影片的播放狀態留著
+ * （Chrome 實測：搬移的 <svg> 時間、暫停都留著；重建時新的區塊先畫好，舊的才拿掉）。第 36 輪審查
+ */
+const rendered = new WeakMap<EditorView, Map<string, HTMLElement>>();
+
+/** 還在畫面上的、同一個區塊畫好的內容（拿來搬到新的區塊） */
+function takeRendered(view: EditorView, key: string): HTMLElement | null {
+  const el = rendered.get(view)?.get(key);
+  return el?.isConnected ? el : null;
+}
+
+/** 記下畫好的內容；回傳區塊拿掉時要做的事（內容已經搬到新的區塊時不做；release 是影片之類的清理） */
+function keepRendered(view: EditorView, key: string, wrap: HTMLElement, el: HTMLElement, release?: () => void): () => void {
+  let map = rendered.get(view);
+  if (!map) rendered.set(view, (map = new Map()));
+  map.set(key, el);
+  const owned = map;
+  return () => {
+    if (!wrap.contains(el)) return;
+    if (owned.get(key) === el) owned.delete(key);
+    release?.();
+  };
+}
+
+type WithDestroy = HTMLElement & { _destroy?: () => void };
+
 class BlockWidget extends WidgetType {
-  constructor(readonly block: Block) {
+  /** key：區塊的編號（blocksField：跟著這個區塊的文字走，內容改了才換；見 rendered） */
+  constructor(
+    readonly block: Block,
+    readonly key: string,
+  ) {
     super();
   }
+  /** 位置不比（見 currentBlock）：內容一樣就沿用畫面，動畫、影片的播放狀態留著 */
   eq(other: BlockWidget): boolean {
-    return other.block.kind === this.block.kind && other.block.content === this.block.content && other.block.extra === this.block.extra && other.block.from === this.block.from;
+    return other.key === this.key;
   }
   toDOM(view: EditorView): HTMLElement {
     const b = this.block;
     const handlers = view.state.facet(previewHandlers);
-    if (b.kind === "video") return videoDOM(view, b, handlers);
-    const wrap = document.createElement("div");
+    if (b.kind === "video") return videoDOM(view, b, handlers, this.key);
+    const wrap: WithDestroy = document.createElement("div");
     wrap.className = `cm-preview-block cm-preview-${b.kind}`;
-    const body = document.createElement("div");
-    body.className = "cm-preview-body md";
-    if (b.kind === "figure") {
-      const img = document.createElement("img");
-      const url = handlers?.resolveAsset(b.extra ?? "");
-      if (url) img.src = url;
-      else img.alt = `找不到圖檔：${b.extra}`;
-      img.alt = b.content || "圖";
-      img.draggable = false;
-      body.appendChild(img);
-      if (b.content) {
-        const cap = document.createElement("div");
-        cap.className = "cm-figure-caption";
-        cap.innerHTML = renderInlineMarkdown(b.content);
-        body.appendChild(cap);
-      }
-    } else if (b.kind === "math") {
-      body.innerHTML = renderTex(b.content, true);
-    } else if (b.kind === "table") {
-      body.innerHTML = renderMarkdown(b.content, handlers?.resolveAsset);
-    } else {
-      const fence = b.kind;
-      body.innerHTML = renderMarkdown("```" + fence + "\n" + b.content + "\n```", handlers?.resolveAsset);
-      void hydrate(body);
-    }
+    const body = takeRendered(view, this.key) ?? renderBody(view, b, handlers);
     wrap.appendChild(body);
-    body.addEventListener("mousedown", (e) => e.preventDefault());
-    if (b.kind === "math" && handlers) {
-      // 點公式 → 直接開數學式視窗（平板上比改 LaTeX 原始碼方便；原始碼可用方向鍵移進來看）
-      body.title = "點一下編輯公式";
-      body.classList.add("clickable");
-      body.addEventListener("click", (e) => {
-        e.preventDefault();
-        handlers.edit(b.kind, b.from, b.to, b.content, b.extra);
-      });
-    } else {
-      // 其他區塊：點渲染結果 → 游標移到原始碼
-      body.addEventListener("click", () => {
-        view.dispatch({ selection: { anchor: Math.min(b.from, view.state.doc.length) } });
-        view.focus();
-      });
-    }
+    wrap._destroy = keepRendered(view, this.key, wrap, body);
     if (EDIT_LABEL[b.kind]) {
       const button = (text: string, title: string, run: () => void) => {
         const btn = document.createElement("button");
@@ -139,7 +153,15 @@ class BlockWidget extends WidgetType {
         });
         return btn;
       };
-      const edit = button(EDIT_LABEL[b.kind], EDIT_LABEL[b.kind].replace("✎ ", ""), () => handlers?.edit(b.kind, b.from, b.to, b.content, b.extra));
+      const withBlock = (run: (cur: Block) => void) => () => {
+        const cur = currentBlock(view, wrap, b);
+        if (cur) run(cur);
+      };
+      const edit = button(
+        EDIT_LABEL[b.kind],
+        EDIT_LABEL[b.kind].replace("✎ ", ""),
+        withBlock((cur) => handlers?.edit(cur.kind, cur.from, cur.to, cur.content, cur.extra)),
+      );
       const extra = b.kind === "figure" && handlers?.figureActions ? handlers.figureActions(b.extra ?? "") : [];
       if (extra.length) {
         // 圖片：一排按鈕（不適用的不顯示）
@@ -147,7 +169,13 @@ class BlockWidget extends WidgetType {
         bar.className = "cm-preview-actions";
         bar.appendChild(edit);
         for (const a of extra)
-          bar.appendChild(button(FIGURE_ACTION_LABEL[a].text, FIGURE_ACTION_LABEL[a].title, () => handlers?.figureAction?.(a, b.from, b.to, b.extra ?? "", b.content)));
+          bar.appendChild(
+            button(
+              FIGURE_ACTION_LABEL[a].text,
+              FIGURE_ACTION_LABEL[a].title,
+              withBlock((cur) => handlers?.figureAction?.(a, cur.from, cur.to, cur.extra ?? "", cur.content)),
+            ),
+          );
         wrap.appendChild(bar);
       } else wrap.appendChild(edit);
     }
@@ -157,35 +185,99 @@ class BlockWidget extends WidgetType {
     return true;
   }
   destroy(dom: HTMLElement): void {
-    (dom as HTMLElement & { _destroy?: () => void })._destroy?.();
+    (dom as WithDestroy)._destroy?.();
   }
   get estimatedHeight(): number {
     return this.block.kind === "figure" ? 320 : this.block.kind === "video" ? 300 : this.block.kind === "math" ? 60 : 160;
   }
 }
 
+/** 區塊畫出來的內容（圖、動畫、公式、表格、工具圖……）；點擊用現在的位置（內容可能搬到新的區塊） */
+function renderBody(view: EditorView, b: Block, handlers: PreviewHandlers | null): HTMLElement {
+  const body = document.createElement("div");
+  body.className = "cm-preview-body md";
+  /** 現在的位置（上面打字後會變） */
+  const here = () => currentBlock(view, body, b);
+  if (b.kind === "figure") {
+    const anim = handlers?.animatedFigure?.(b.extra ?? "") ?? null;
+    if (anim) {
+      // 動畫：內嵌 SVG，下面一排 ⏸ 暫停、⟲ 重播
+      anim.setAttribute("aria-label", b.content || "動畫");
+      body.appendChild(anim);
+      body.appendChild(animationControls(anim));
+    } else {
+      const img = document.createElement("img");
+      const url = handlers?.resolveAsset(b.extra ?? "");
+      if (url) img.src = url;
+      else img.alt = `找不到圖檔：${b.extra}`;
+      img.alt = b.content || "圖";
+      img.draggable = false;
+      body.appendChild(img);
+    }
+    if (b.content) {
+      const cap = document.createElement("div");
+      cap.className = "cm-figure-caption";
+      cap.innerHTML = renderInlineMarkdown(b.content);
+      body.appendChild(cap);
+    }
+  } else if (b.kind === "math") {
+    body.innerHTML = renderTex(b.content, true);
+  } else if (b.kind === "table") {
+    body.innerHTML = renderMarkdown(b.content, handlers?.resolveAsset);
+  } else {
+    const fence = b.kind;
+    body.innerHTML = renderMarkdown("```" + fence + "\n" + b.content + "\n```", handlers?.resolveAsset);
+    void hydrate(body);
+  }
+  body.addEventListener("mousedown", (e) => e.preventDefault());
+  if (b.kind === "math" && handlers) {
+    // 點公式 → 直接開數學式視窗（平板上比改 LaTeX 原始碼方便；原始碼可用方向鍵移進來看）
+    body.title = "點一下編輯公式";
+    body.classList.add("clickable");
+    body.addEventListener("click", (e) => {
+      e.preventDefault();
+      const cur = here();
+      if (cur) handlers.edit(cur.kind, cur.from, cur.to, cur.content, cur.extra);
+    });
+  } else {
+    // 其他區塊：點渲染結果 → 游標移到原始碼
+    body.addEventListener("click", () => {
+      const cur = here();
+      if (!cur) return;
+      view.dispatch({ selection: { anchor: cur.from } });
+      view.focus();
+    });
+  }
+  return body;
+}
+
 /**
  * 影片區塊（SPEC §9.2）：本機影片的播放器（設為開始／結束直接改這一行）、線上影片的卡片。
  * 點播放器不會把游標移進原始碼（才能操作播放器）；要改說明或範圍用「✎ 編輯影片」。
+ * 播放器和圖一樣：同一個區塊重建時搬過去沿用（rendered）
  */
-function videoDOM(view: EditorView, b: Block, handlers: PreviewHandlers | null): HTMLElement {
-  const wrap = document.createElement("div");
+function videoDOM(view: EditorView, b: Block, handlers: PreviewHandlers | null, key: string): HTMLElement {
+  const wrap: WithDestroy = document.createElement("div");
   wrap.className = "cm-preview-block cm-preview-video";
   const ref = parseVideoLine(b.extra ?? "");
   if (!ref) return wrap;
-  const block = buildVideoBlock(ref, {
-    media: handlers?.media,
-    setRange: ref.online
-      ? undefined
-      : (start, end) => {
-          // AI 正在使用白板（唯讀）時不改；這一行已經變了（例如別處剛改過）也不改
-          if (view.state.readOnly) return;
-          const line = view.state.doc.lineAt(Math.min(b.from, view.state.doc.length));
-          if (line.text !== b.extra) return;
-          view.dispatch({ changes: { from: line.from, to: line.to, insert: videoLine({ ...ref, start, end }) } });
-        },
-  });
-  wrap.appendChild(block.el);
+  let player = takeRendered(view, key) as (HTMLElement & { _release?: () => void }) | null;
+  if (!player) {
+    const block = buildVideoBlock(ref, {
+      media: handlers?.media,
+      setRange: ref.online
+        ? undefined
+        : (start, end) => {
+            // AI 正在使用白板（唯讀）時不改；這一行已經變了（例如別處剛改過、找不到現在的位置）也不改
+            const cur = currentBlock(view, block.el, b);
+            if (view.state.readOnly || !cur) return;
+            view.dispatch({ changes: { from: cur.from, to: cur.to, insert: videoLine({ ...ref, start, end }) } });
+          },
+    });
+    player = Object.assign(block.el, { _release: block.destroy });
+  }
+  wrap.appendChild(player);
+  wrap._destroy = keepRendered(view, key, wrap, player, player._release);
   if (handlers) {
     const edit = document.createElement("button");
     edit.type = "button";
@@ -195,23 +287,21 @@ function videoDOM(view: EditorView, b: Block, handlers: PreviewHandlers | null):
     edit.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      handlers.edit("video", b.from, b.to, b.content, b.extra);
+      const cur = currentBlock(view, wrap, b);
+      if (cur) handlers.edit("video", cur.from, cur.to, cur.content, cur.extra);
     });
     wrap.appendChild(edit);
   }
-  (wrap as HTMLElement & { _destroy?: () => void })._destroy = block.destroy;
   return wrap;
 }
 
 class InlineMathWidget extends WidgetType {
-  constructor(
-    readonly tex: string,
-    readonly pos: number,
-  ) {
+  constructor(readonly tex: string) {
     super();
   }
+  /** 位置不比（和 BlockWidget 一樣）：前面打字時不重新排版公式 */
   eq(other: InlineMathWidget): boolean {
-    return other.tex === this.tex && other.pos === this.pos;
+    return other.tex === this.tex;
   }
   toDOM(view: EditorView): HTMLElement {
     const span = document.createElement("span");
@@ -222,11 +312,19 @@ class InlineMathWidget extends WidgetType {
     span.addEventListener("mousedown", (e) => e.preventDefault());
     span.addEventListener("click", (e) => {
       e.preventDefault();
+      // 現在的位置（前面打字後會變）；那裡已經不是這個公式時不動作
+      let pos: number;
+      try {
+        pos = view.posAtDOM(span);
+      } catch {
+        return;
+      }
+      if (view.state.sliceDoc(pos, pos + this.tex.length + 2) !== `$${this.tex}$`) return;
       if (handlers) {
         // 句中公式：開數學式視窗，存檔時只取代這一段 $...$
-        handlers.edit("inline-math", this.pos, this.pos + this.tex.length + 2, this.tex);
+        handlers.edit("inline-math", pos, pos + this.tex.length + 2, this.tex);
       } else {
-        view.dispatch({ selection: { anchor: this.pos + 1 } });
+        view.dispatch({ selection: { anchor: pos + 1 } });
         view.focus();
       }
     });
@@ -316,19 +414,64 @@ function inlineMath(text: string, offset: number): Array<{ from: number; to: num
   return out;
 }
 
+/**
+ * 區塊的編號：記在 RangeSet 裡，跟著文件的修改移動（CodeMirror 照修改對應位置）。範圍剛好對上、內容一樣的沿用，
+ * 其他的（新的、內容改了的）給新的編號。所以別的區塊改了、刪了，這個區塊的編號都不變。
+ * 第 37 輪審查：第 36 輪照「第幾個一樣的區塊」編號，改了或刪了第一張一樣的圖，第二張就變成第一個，拿走第一張的播放器
+ */
+class BlockMark extends RangeValue {
+  // 和不包含頭尾的標記一樣：插在開頭、結尾的字不算進範圍（在那一行的開頭插入段落時，範圍跟著區塊往後移）
+  startSide = 1;
+  endSide = -1;
+  constructor(
+    readonly id: number,
+    readonly sig: string,
+  ) {
+    super();
+  }
+  eq(other: BlockMark): boolean {
+    return other.id === this.id;
+  }
+}
+
+let blockSeq = 0;
+const blockSig = (b: Block) => `${b.kind}\n${b.extra ?? ""}\n${b.content}`;
+
+/** 文件裡的區塊和編號；marks 是上一次的編號（已經照這次的修改對應過位置） */
+function identifyBlocks(state: EditorState, marks: RangeSet<BlockMark>): { blocks: Array<Block & { id: number }>; marks: RangeSet<BlockMark> } {
+  const blocks = scanBlocks(state).map((b) => {
+    const sig = blockSig(b);
+    let id: number | undefined;
+    marks.between(b.from, b.to, (from, to, m) => {
+      if (from !== b.from || to !== b.to || m.sig !== sig) return;
+      id = m.id;
+      return false;
+    });
+    return { ...b, id: id ?? ++blockSeq };
+  });
+  const builder = new RangeSetBuilder<BlockMark>();
+  for (const b of blocks) builder.add(b.from, b.to, new BlockMark(b.id, blockSig(b)));
+  return { blocks, marks: builder.finish() };
+}
+
+const blocksField = StateField.define<{ blocks: Array<Block & { id: number }>; marks: RangeSet<BlockMark> }>({
+  create: (state) => identifyBlocks(state, RangeSet.empty),
+  update: (v, tr) => (tr.docChanged ? identifyBlocks(tr.state, v.marks.map(tr.changes)) : v),
+});
+
 function buildDecorations(state: EditorState): DecorationSet {
   if (!state.facet(previewEnabled)) return Decoration.none;
   const sel = state.selection.main;
   const focused = state.field(focusField, false) ?? false;
   const touches = (from: number, to: number) => focused && sel.from <= to && sel.to >= from;
-  const blocks = scanBlocks(state);
+  const { blocks } = state.field(blocksField);
   const builder = new RangeSetBuilder<Decoration>();
   const covered: Array<[number, number]> = [];
   for (const b of blocks) covered.push([b.from, b.to]);
   const items: Array<{ from: number; to: number; deco: Decoration }> = [];
   for (const b of blocks) {
     if (touches(b.from, b.to)) continue;
-    items.push({ from: b.from, to: b.to, deco: Decoration.replace({ widget: new BlockWidget(b), block: true }) });
+    items.push({ from: b.from, to: b.to, deco: Decoration.replace({ widget: new BlockWidget(b, String(b.id)), block: true }) });
   }
   // 行內數學（不在區塊內、游標不在上面）
   for (let i = 1; i <= state.doc.lines; i++) {
@@ -338,7 +481,7 @@ function buildDecorations(state: EditorState): DecorationSet {
     for (const m of inlineMath(line.text, line.from)) {
       // 句中公式：游標在公式「裡面」才顯示原始碼（剛打完結尾的 $、或從視窗改完時，游標停在公式後面，直接顯示渲染結果）
       if (focused && sel.from < m.to && sel.to > m.from) continue;
-      items.push({ from: m.from, to: m.to, deco: Decoration.replace({ widget: new InlineMathWidget(m.tex, m.from) }) });
+      items.push({ from: m.from, to: m.to, deco: Decoration.replace({ widget: new InlineMathWidget(m.tex) }) });
     }
   }
   // 圍欄內部不能有行內數學：上面已用 covered 排除區塊，但未預覽的 code fence 也要排除
@@ -368,7 +511,8 @@ const previewField = StateField.define<DecorationSet>({
 });
 
 export function livePreview(handlers: PreviewHandlers): Extension {
-  return [previewHandlers.of(handlers), focusField, focusTracker, previewField];
+  // blocksField 要在 previewField 前面（previewField 讀這次的編號）
+  return [previewHandlers.of(handlers), focusField, focusTracker, blocksField, previewField];
 }
 
 /** 找出包含 pos 的區塊（給工具列「編輯游標所在的區塊」用）。 */

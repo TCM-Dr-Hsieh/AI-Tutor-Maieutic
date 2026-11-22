@@ -96,6 +96,11 @@ export interface UndoSnapshot {
    * 畫面上的快照（還沒寫進檔案）沒有這個欄位
    */
   rev?: number;
+  /**
+   * 復原紀錄每一步拿掉的行（[文字, 來源, seq, 復原這一步時放回的位置]，一步一個，和 history 的步數一樣）：重新打開後
+   * 復原、重做放回的行照這個找回原作者（第 43 輪審查）。沒有、對不上時放回的行照這段文字最近的作者
+   */
+  lines?: { undo: [string, string, number, number][][]; redo: [string, string, number, number][][] };
 }
 
 export interface Attempt {

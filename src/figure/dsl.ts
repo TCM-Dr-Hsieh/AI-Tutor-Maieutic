@@ -12,6 +12,13 @@
  */
 import { compile } from "mathjs";
 import { texHasError, texToSvg } from "./tex";
+import { endDirections, normalizePath, pathD as mixedPathD, type JoinKind, type MixedPath, type SegKind } from "./curves";
+import { resolveColor } from "./palette";
+import { textAdvance } from "./measure";
+import { parseGradients, type GradientMap } from "./gradient";
+import { svgPaints, type PaintContext } from "./visible";
+import { FIGURE_FONT } from "./font";
+import { isPaintValue, parseCssColor } from "./cssColor";
 import {
   compileFn,
   contourSegments,
@@ -34,20 +41,53 @@ export type Pt = Vec2 | string;
 export type Pt3 = Vec3 | string;
 export type Dir = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "nw" | "c";
 
+/**
+ * 漸層填色（只有 AI 用；SPEC §11.2）：2～5 個顏色平均分布。
+ * linear 的 angle 是度數（0 由左到右、90 由下到上）；radial 的 center 是圖形範圍內的位置（0～1，預設中間）
+ */
+export type Gradient = { type: "linear"; colors: string[]; angle?: number } | { type: "radial"; colors: string[]; center?: [number, number] };
+
 export interface Style {
+  /** 線（框線）的顏色；"none" 不畫框線（只留填色）。可以用色票名稱（palette.ts） */
   color?: string;
   width?: number;
   dashed?: boolean;
-  fill?: string;
+  /** 填色：顏色或漸層 */
+  fill?: string | Gradient;
+  /** 只有填色的透明度（0～1）；opacity 是整個元素 */
+  fillOpacity?: number;
   opacity?: number;
 }
 
-export type FigureElement =
+/**
+ * 混合環、混合線（和圖案視窗的混合環、混合線一樣，幾何在 curves.ts）：
+ * curve 是每一段的畫法（true：全部曲線；陣列：第 i 段是第 i 點到下一點），corners、smooth 是要設成尖角、圓順的點（序號）
+ */
+export interface MixedOpt {
+  curve?: boolean | boolean[];
+  corners?: number[];
+  smooth?: number[];
+}
+
+/**
+ * 動畫（只給 agent 用；SPEC §11.3）：元素的座標、長度、角度可以寫成時間 t（秒）的式子，
+ * 也可以指定什麼時候出現（show）、什麼時候閃一下（flash）。沒有 spec.animation 時這兩個欄位不起作用
+ */
+export interface ElementTiming {
+  /** [出現, 消失?]（秒）：沒給消失就一直顯示到最後 */
+  show?: number[];
+  /** 這些時間（秒）閃一下，提醒學生看這裡 */
+  flash?: number[];
+}
+
+export type FigureElement = (
   | { type: "point"; at: Pt; name?: string; label?: string; labelPos?: Dir; hidden?: boolean; style?: Style }
   | { type: "segment"; from: Pt; to: Pt; label?: string; labelPos?: Dir; arrow?: "none" | "end" | "start" | "both"; ticks?: number; style?: Style }
   | { type: "line"; through: [Pt, Pt]; label?: string; style?: Style }
   | { type: "ray"; from: Pt; through: Pt; style?: Style }
-  | { type: "polygon"; points: Pt[]; closed?: boolean; label?: string; style?: Style }
+  | ({ type: "polygon"; points: Pt[]; closed?: boolean; label?: string; style?: Style } & MixedOpt)
+  | ({ type: "polyline"; points: Pt[]; arrow?: "none" | "end" | "start" | "both"; arc?: boolean; label?: string; style?: Style } & MixedOpt)
+  | { type: "ellipse"; center: Pt; rx: number; ry: number; rotate?: number; style?: Style }
   | { type: "circle"; center: Pt; radius: number; style?: Style }
   | { type: "arc"; center: Pt; radius: number; start: number; end: number; style?: Style }
   | { type: "angle"; vertex: Pt; from: Pt; to: Pt; label?: string; right?: boolean; radius?: number; style?: Style }
@@ -64,7 +104,21 @@ export type FigureElement =
   | { type: "inequality"; exprs: string[]; label?: string; boundary?: boolean; style?: Style }
   | { type: "parametric"; x: string; y: string; t: [number, number]; label?: string; samples?: number; style?: Style }
   | { type: "surface"; expr: string; x: [number, number]; y: [number, number]; grid?: number; style?: Style }
-  | { type: "curve3d"; x: string; y: string; z: string; t: [number, number]; label?: string; samples?: number; style?: Style };
+  | { type: "curve3d"; x: string; y: string; z: string; t: [number, number]; label?: string; samples?: number; style?: Style }
+) &
+  ElementTiming;
+
+/** 動畫設定（SPEC §11.3）：有這個欄位時，數字欄位可以寫成 t 的式子（見 figure/animate.ts） */
+export interface AnimationOpt {
+  /** 一輪幾秒（1～30） */
+  duration: number;
+  /** 播完重來（預設 true）；false 時停在最後一格 */
+  loop?: boolean;
+  /** 式子裡可以用的常數，例如 {A: 2, w: 3} */
+  params?: Record<string, number>;
+  /** 每秒取樣幾格（預設 24；瀏覽器會在兩格之間平滑補間） */
+  fps?: number;
+}
 
 export interface AxisOpt {
   label?: string;
@@ -82,17 +136,47 @@ export interface FigureSpec {
   /** 3D 的觀看角度（度）：給了就用可旋轉的正投影 */
   view3d?: View3d;
   background?: string;
+  /** 動畫（只有 agent 用）：見 figure/animate.ts */
+  animation?: AnimationOpt;
   elements: FigureElement[];
 }
+
+export type FigureView = NonNullable<FigureSpec["view"]>;
 
 export interface RenderResult {
   svg: string;
   width: number;
   height: number;
   warnings: string[];
+  /** 實際用的範圍（沒給 view 時是自動算出來的）；動畫用來固定每一格的範圍 */
+  view: FigureView;
+  /** 看不看得到東西（坐標軸，或至少一個看得到的元素）；全部看不到時 draw_figure 回報失敗、不換掉原圖 */
+  drawn: boolean;
+  /** 畫出了坐標軸（2D、3D） */
+  axesDrawn: boolean;
+  /** 圖形或標籤看得到的元素序號（依實際輸出的填色、筆畫、透明度；visible.ts）；動畫再依 show、閃爍判斷每一格看不看得到 */
+  visibleElements: number[];
+  /** 圖形（data-el 那一組）看得到的元素序號 */
+  visibleBodies: number[];
+  /** 標籤（data-el-label 那一組）看得到的元素序號 */
+  visibleLabels: number[];
 }
 
-const FONT = `'Noto Sans TC','PingFang TC','Microsoft JhengHei','Heiti TC',sans-serif`;
+export interface RenderOptions {
+  /**
+   * 每個元素的圖形包一層 <g data-el="序號">、標籤包一層 <g data-el-label="序號">（動畫比對每一格用）。
+   * 沒給時輸出和以前完全一樣
+   */
+  groupElements?: boolean;
+  /** 函數、方程式、參數式等式子裡可以用的額外變數（動畫：t、time 與 params） */
+  scope?: Record<string, number>;
+  /** 只算範圍，不畫（svg 是空字串；動畫算固定範圍用） */
+  viewOnly?: boolean;
+}
+
+/** 圖上文字的字型（動畫的四格並排也用） */
+export { FIGURE_FONT };
+const FONT = FIGURE_FONT;
 const INK = "#1f2937";
 const PAD = 28;
 
@@ -132,9 +216,11 @@ function niceStep(range: number): number {
   return nice * pow;
 }
 
-export function renderFigure(specIn: FigureSpec): RenderResult {
+export function renderFigure(specIn: FigureSpec, opts: RenderOptions = {}): RenderResult {
   const warnings: string[] = [];
-  const spec: FigureSpec = { ...specIn, elements: Array.isArray(specIn?.elements) ? specIn.elements : [] };
+  /** 式子的額外變數（動畫的時間與常數）；元素自己的變數（x、y、參數式的 t）優先 */
+  const ex = opts.scope ?? {};
+  const spec: FigureSpec = resolveSpecColors({ ...specIn, elements: Array.isArray(specIn?.elements) ? specIn.elements : [] }, warnings);
   if (!Array.isArray(specIn?.elements)) warnings.push("spec.elements 必須是陣列");
   const W = clamp(spec.width ?? 480, 160, 1200);
   const H = clamp(spec.height ?? 360, 120, 1200);
@@ -150,7 +236,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
         const f = compileFn(el.expr.replace(/^\s*z\s*=\s*/, ""));
         const xr = range2(el.x, [-3, 3]);
         const yr = range2(el.y, [-3, 3]);
-        const r = surfaceQuads((x, y) => f({ x, y }), xr, yr, clamp(el.grid ?? 24, 6, 60));
+        const r = surfaceQuads((x, y) => f({ ...ex, x, y }), xr, yr, clamp(el.grid ?? 24, 6, 60));
         surfaces.set(idx, r);
         ext3 = Math.max(ext3, ...xr.map(Math.abs), ...yr.map(Math.abs));
         zExt = Math.max(zExt, Math.abs(r.zMin), Math.abs(r.zMax));
@@ -159,7 +245,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
         const fy = compileFn(el.y);
         const fz = compileFn(el.z);
         const [t0, t1] = range2(el.t, [0, 2 * Math.PI]);
-        const pieces = sampleCurve([(t) => fx({ t }), (t) => fy({ t }), (t) => fz({ t })], t0, t1, clamp(el.samples ?? 400, 20, 4000), Infinity);
+        const pieces = sampleCurve([(t) => fx({ ...ex, t }), (t) => fy({ ...ex, t }), (t) => fz({ ...ex, t })], t0, t1, clamp(el.samples ?? 400, 20, 4000), Infinity);
         curves3.set(idx, pieces);
         for (const piece of pieces) for (const q of piece) (ext3 = Math.max(ext3, Math.abs(q[0]), Math.abs(q[1]))), (zExt = Math.max(zExt, Math.abs(q[2])));
       }
@@ -203,8 +289,9 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
   let view = spec.view;
   if (!view || ![view.xMin, view.xMax, view.yMin, view.yMax].every((v) => typeof v === "number" && Number.isFinite(v)) || view.xMax <= view.xMin || view.yMax <= view.yMin) {
     if (spec.view) warnings.push("view 範圍不合法，改用自動範圍");
-    view = autoView(spec, named, proj3, surfaces, curves3);
+    view = autoView(spec, named, proj3, surfaces, curves3, ex);
   }
+  if (opts.viewOnly) return { svg: "", width: W, height: H, warnings, view, drawn: false, axesDrawn: false, visibleElements: [], visibleBodies: [], visibleLabels: [] };
   const aspect = view.aspect ?? "equal";
   let sx = (W - 2 * PAD) / (view.xMax - view.xMin);
   let sy = (H - 2 * PAD) / (view.yMax - view.yMin);
@@ -223,6 +310,26 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
 
   const body: string[] = [];
   const labels: string[] = [];
+  /** 漸層的定義（放進 <defs>） */
+  const gradients: string[] = [];
+  // 漸層的定義（判斷看不看得到用）：畫完一個元素才加進它的漸層，每個只解析一次
+  // （第 17 輪審查：原本每個元素都重新解析整張圖的定義，64 個漸層圓的 240 格動畫要 2.8 秒）
+  const gradMap: GradientMap = new Map();
+  let gradParsed = 0;
+  // 漸層的 id 依元素的序號（wb-grad-序號），先全部定義好：某一格沒畫出某個元素（例如半徑 0 的圓）時，
+  // 其他元素的 id 不會跟著換，動畫每一格的 <defs> 也一樣（第 2 輪審查）
+  const gradientOf = new Map<number, string>();
+  spec.elements.forEach((el, idx) => {
+    const f = (el as { style?: Style }).style?.fill;
+    if (f && typeof f === "object") gradientOf.set(idx, gradientPaint(f, `wb-grad-${idx}`, gradients));
+  });
+  /** 填色屬性：顏色或漸層，加上只有填色的透明度 */
+  const fillAttrs = (style: Style | undefined, idx: number): string => {
+    const f = style?.fill;
+    const paint = f == null ? "none" : typeof f === "string" ? f : (gradientOf.get(idx) ?? "none");
+    const fo = typeof style?.fillOpacity === "number" && Number.isFinite(style.fillOpacity) ? ` fill-opacity="${fmt(Math.min(1, Math.max(0, style.fillOpacity)))}"` : "";
+    return `fill="${esc(paint)}"${fo}`;
+  };
   /** 曲線末端的標籤：靠近右邊時放左邊、靠近上緣時放下面，避免被切掉 */
   const curveDir = (px: number, py: number): Dir => (px > W * 0.72 ? (py < H * 0.25 ? "sw" : "nw") : py < H * 0.18 ? "se" : "ne");
 
@@ -234,7 +341,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
   if (!rotated) body.push(...axes3dBody);
 
   // ---- 4. 元素 ----
-  spec.elements.forEach((el, idx) => {
+  const drawElement = (el: FigureElement, idx: number) => {
     const ctx = `elements[${idx}]（${(el as { type?: string }).type ?? "?"}）`;
     try {
       switch (el.type) {
@@ -257,6 +364,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
           const [bx, by] = P(b);
           body.push(lineSvg(ax, ay, bx, by, el.style));
           const color = el.style?.color ?? INK;
+          // 透明度在整個元素的那一組（見下面的 elementOpacity）：箭頭、等長記號和線身一起淡出，重疊的地方不會比較深
           if (el.arrow === "end" || el.arrow === "both") body.push(arrowHead(ax, ay, bx, by, color));
           if (el.arrow === "start" || el.arrow === "both") body.push(arrowHead(bx, by, ax, ay, color));
           if (el.type === "segment" && el.ticks) body.push(tickMarks(ax, ay, bx, by, el.ticks, color));
@@ -288,17 +396,36 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
           return;
         }
         case "polygon":
+        case "polyline":
         case "polygon3d": {
           const pts = (el.points ?? []).map((p, i) =>
-            el.type === "polygon" ? resolve(p as Pt, `${ctx}.points[${i}]`) : resolve3(p as Pt3, `${ctx}.points[${i}]`),
+            el.type === "polygon3d" ? resolve3(p as Pt3, `${ctx}.points[${i}]`) : resolve(p as Pt, `${ctx}.points[${i}]`),
           );
           if (pts.some((p) => !p) || pts.length < 2) return;
-          const d = (pts as Vec2[]).map((p, i) => `${i ? "L" : "M"}${fmt(X(p[0]))},${fmt(Y(p[1]))}`).join(" ");
-          const closed = el.type === "polygon3d" || el.closed !== false;
-          body.push(`<path d="${d}${closed ? " Z" : ""}" ${strokeAttrs(el.style)} fill="${esc(el.style?.fill ?? "none")}"${opacityAttr(el.style)}/>`);
+          const closed = el.type === "polygon3d" || (el.type === "polygon" && el.closed !== false);
+          // 混合環、混合線：每一段直線或曲線、每個點尖角或圓順（和圖案視窗一樣，curves.ts）
+          const path = mixedPathOf(
+            el.type === "polygon3d" ? {} : el,
+            (pts as Vec2[]).map((p) => ({ x: X(p[0]), y: Y(p[1]) })),
+            closed,
+            el.type === "polyline" && el.arc === true,
+          );
+          const fill = closed ? fillAttrs(el.style, idx) : `fill="none"`;
+          body.push(`<path d="${mixedPathD(path)}" ${strokeAttrs(el.style)} ${fill}/>`);
+          const arrow = el.type === "polyline" ? el.arrow : undefined;
+          if (!closed && (arrow === "end" || arrow === "start" || arrow === "both")) {
+            const dirs = endDirections(path);
+            const color = strokeColor(el.style);
+            const head = (tip: { x: number; y: number }, dir: { x: number; y: number }) => arrowHead(tip.x - dir.x * 10, tip.y - dir.y * 10, tip.x, tip.y, color);
+            if (arrow === "end" || arrow === "both") body.push(head(path.points[path.points.length - 1], dirs.end));
+            if (arrow === "start" || arrow === "both") body.push(head(path.points[0], dirs.start));
+          }
           if (el.type === "polygon" && el.label) {
             const c = centroid(pts as Vec2[]);
             labels.push(placeLabel(el.label, X(c[0]), Y(c[1]), "c", 14, el.style?.color));
+          } else if (el.type === "polyline" && el.label) {
+            const [lx, ly] = P(pts[pts.length - 1] as Vec2);
+            labels.push(placeLabel(el.label, lx, ly, curveDir(lx, ly), 14, el.style?.color));
           }
           return;
         }
@@ -306,7 +433,27 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
           const c = resolve(el.center, ctx);
           if (!c || !(el.radius > 0)) return;
           const [cx, cy] = P(c);
-          body.push(`<ellipse cx="${fmt(cx)}" cy="${fmt(cy)}" rx="${fmt(el.radius * sx)}" ry="${fmt(el.radius * sy)}" ${strokeAttrs(el.style)} fill="${esc(el.style?.fill ?? "none")}"${opacityAttr(el.style)}/>`);
+          body.push(`<ellipse cx="${fmt(cx)}" cy="${fmt(cy)}" rx="${fmt(el.radius * sx)}" ry="${fmt(el.radius * sy)}" ${strokeAttrs(el.style)} ${fillAttrs(el.style, idx)}/>`);
+          return;
+        }
+        case "ellipse": {
+          const c = resolve(el.center, ctx);
+          if (!c || !(el.rx > 0) || !(el.ry > 0)) return void (c && warnings.push(`${ctx}：rx、ry 要是正數`));
+          const [cx, cy] = P(c);
+          if (el.rotate == null) {
+            body.push(`<ellipse cx="${fmt(cx)}" cy="${fmt(cy)}" rx="${fmt(el.rx * sx)}" ry="${fmt(el.ry * sy)}" ${strokeAttrs(el.style)} ${fillAttrs(el.style, idx)}/>`);
+            return;
+          }
+          // 旋轉（度，逆時針）：在數學座標上取樣成路徑（兩軸比例不同時也正確；動畫時每一格的結構一樣）
+          const rot = ((Number(el.rotate) || 0) * Math.PI) / 180;
+          const n = 96;
+          const d = Array.from({ length: n }, (_, i) => {
+            const a = (2 * Math.PI * i) / n;
+            const ux = el.rx * Math.cos(a);
+            const uy = el.ry * Math.sin(a);
+            return `${i ? "L" : "M"}${fmt(X(c[0] + ux * Math.cos(rot) - uy * Math.sin(rot)))},${fmt(Y(c[1] + ux * Math.sin(rot) + uy * Math.cos(rot)))}`;
+          });
+          body.push(`<path d="${d.join(" ")} Z" ${strokeAttrs(el.style)} ${fillAttrs(el.style, idx)}/>`);
           return;
         }
         case "arc": {
@@ -335,7 +482,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
           let fn: (x: number) => number;
           try {
             const code = compile(el.expr.replace(/^\s*y\s*=\s*/, ""));
-            fn = (x: number) => Number(code.evaluate({ x }));
+            fn = (x: number) => Number(code.evaluate({ ...ex, x }));
           } catch (e) {
             warnings.push(`${ctx}：函數 ${el.expr} 無法解析（${(e as Error).message}）。請用 mathjs 語法，例如 2*x^2-3*x+1、sqrt(x)、sin(x)`);
             return;
@@ -379,7 +526,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
           // 只畫看得到的部分（跑出 x 範圍的地方斷開）
           const margin = (v.xMax - v.xMin) * 0.02;
           const gx = (y: number) => {
-            const x = g({ y });
+            const x = g({ ...ex, y });
             return x >= v.xMin - margin && x <= v.xMax + margin ? x : NaN;
           };
           const pieces = sampleCurve([gx, (y) => y], d0, d1, 400, (v.xMax - v.xMin) * 2);
@@ -391,7 +538,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
         }
         case "implicit": {
           const F = compileFn(equationToZero(el.expr));
-          const lines = joinSegments(contourSegments((x, y) => F({ x, y }), v, 140));
+          const lines = joinSegments(contourSegments((x, y) => F({ ...ex, x, y }), v, 140));
           if (!lines.length) return void warnings.push(`${ctx}：${el.expr} 在範圍內沒有可畫的部分`);
           body.push(`<path d="${lines.map((l) => polyD(l, P)).join(" ")}" ${strokeAttrs({ width: 2, ...el.style })} fill="none" clip-path="url(#plot-clip)"/>`);
           if (el.label) {
@@ -406,9 +553,9 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
           if (!conds.length) return void warnings.push(`${ctx}：exprs 至少要有一條不等式`);
           const gs = conds.map((c) => {
             const g = compileFn(c.g);
-            return (x: number, y: number) => g({ x, y });
+            return (x: number, y: number) => g({ ...ex, x, y });
           });
-          const color = el.style?.fill ?? el.style?.color ?? "#2563eb";
+          const color = solidFill(el.style) ?? el.style?.color ?? "#2563eb";
           // 邊界線用 style.color（沒給就用藍色），不要跟著淺色的填色而看不清楚
           const lineColor = el.style?.color ?? "#2563eb";
           const { rects, polys } = regionCells(gs, v, 110);
@@ -442,7 +589,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
           const fy = compileFn(el.y);
           const [t0, t1] = range2(el.t, [0, 2 * Math.PI]);
           const span = Math.max(v.xMax - v.xMin, v.yMax - v.yMin);
-          const pieces = sampleCurve([(t) => fx({ t }), (t) => fy({ t })], t0, t1, clamp(el.samples ?? 400, 20, 4000), span);
+          const pieces = sampleCurve([(t) => fx({ ...ex, t }), (t) => fy({ ...ex, t })], t0, t1, clamp(el.samples ?? 400, 20, 4000), span);
           if (!pieces.length) return void warnings.push(`${ctx}：參數式在 t 的範圍內沒有可畫的點`);
           body.push(`<path d="${pieces.map((pc) => polyD(pc as Vec2[], P)).join(" ")}" ${strokeAttrs({ width: 2, ...el.style })} fill="none" clip-path="url(#plot-clip)"/>`);
           const last = pieces[pieces.length - 1][pieces[pieces.length - 1].length - 1];
@@ -461,7 +608,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
               const [px, py] = P(proj3(p3));
               return `${i ? "L" : "M"}${fmt(px)},${fmt(py)}`;
             });
-            body.push(`<path d="${d.join(" ")} Z" fill="${esc(el.style?.fill ?? levelColor(q.level))}" stroke="${esc(el.style?.color ?? "#475569")}" stroke-width="${fmt(el.style?.width ?? 0.5)}" fill-opacity="${fmt(el.style?.opacity ?? 0.92)}"/>`);
+            body.push(`<path d="${d.join(" ")} Z" fill="${esc(solidFill(el.style) ?? levelColor(q.level))}" stroke="${esc(el.style?.color ?? "#475569")}" stroke-width="${fmt(el.style?.width ?? 0.5)}" fill-opacity="${fmt(el.style?.opacity ?? 0.92)}"/>`);
           }
           return;
         }
@@ -490,7 +637,7 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
           if (!a || !b) return;
           const [ax, ay] = P(a);
           const [bx, by] = P(b);
-          body.push(`<rect x="${fmt(Math.min(ax, bx))}" y="${fmt(Math.min(ay, by))}" width="${fmt(Math.abs(bx - ax))}" height="${fmt(Math.abs(by - ay))}" ${strokeAttrs(el.style)} fill="${esc(el.style?.fill ?? "none")}"${opacityAttr(el.style)}/>`);
+          body.push(`<rect x="${fmt(Math.min(ax, bx))}" y="${fmt(Math.min(ay, by))}" width="${fmt(Math.abs(bx - ax))}" height="${fmt(Math.abs(by - ay))}" ${strokeAttrs(el.style)} ${fillAttrs(el.style, idx)}/>`);
           return;
         }
         case "image": {
@@ -508,6 +655,55 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
     } catch (e) {
       warnings.push(`${ctx}：${(e as Error).message}`);
     }
+  };
+  // 看不看得到東西：坐標軸，或至少一個畫出圖形、標籤而且不是完全透明的元素（給 draw_figure 判斷，不靠數 SVG 的行數）
+  // 坐標軸也照輸出的樣子判斷看不看得到（第 20 輪審查：原本有輸出就算，把視圖裁到別處時，三條軸和標籤整個在畫布外也算看得到）。
+  // 這時候 body、labels 裡只有坐標軸（元素還沒畫）；軸在圖形外面包的 <g> 裡，軸的標籤不在
+  const axesShow = (parts: string[], ctx: PaintContext) => parts.length > 0 && svgPaints(parts.join(""), { width: W, height: H }, ctx);
+  const axesDrawn = axesShow(body, { inherit: BODY_STYLE }) || axesShow(axes3dBody, { inherit: BODY_STYLE }) || axesShow(labels, {});
+  const visibleElements: number[] = [];
+  const visibleBodies: number[] = [];
+  const visibleLabels: number[] = [];
+  spec.elements.forEach((el, idx) => {
+    const b0 = body.length;
+    const l0 = labels.length;
+    drawElement(el, idx);
+    // style.opacity 是整個元素一起透明：圖形（線身、箭頭、等長記號、填色）一組、標籤一組，
+    // 重疊的地方不會因為各自透明一次而比較深，淡出時標籤也一起淡出（第 3 輪審查）
+    // 只包有內容的部分：沒畫出東西的元素不留空的群組（第 4 輪審查：空的群組讓「有沒有畫出東西」誤判，重畫失敗時把原圖換成空白）
+    const drewBody = body.length > b0;
+    const drewLabel = labels.length > l0;
+    const op = elementOpacity(el);
+    if (op != null && drewBody) {
+      body.splice(b0, 0, `<g opacity="${fmt(op)}">`);
+      body.push("</g>");
+    }
+    if (op != null && drewLabel) {
+      labels.splice(l0, 0, `<g opacity="${fmt(op)}">`);
+      labels.push("</g>");
+    }
+    // 看不看得到：依實際輸出的 SVG 算填色、筆畫、透明度（完全透明、無框線又不填色、標籤是 none 色都看不到；
+    // 第 5、6 輪審查）。標籤是文字，只算有沒有看得到的填色或筆畫
+    // 圖形要和畫布有重疊（整個移到畫布外的看不到；第 7 輪審查）
+    // 圖形在圖的 <g stroke-linecap="round" stroke-linejoin="round"> 裡；漸層定義在圖的 <defs>（第 16 輪審查：
+    // 跨在畫布邊上時照輸出的線頭、虛線、漸層透明度實際畫一次）
+    if (gradients.length > gradParsed) {
+      for (const [id, g] of parseGradients(gradients.slice(gradParsed).join(""))) gradMap.set(id, g);
+      gradParsed = gradients.length;
+    }
+    const grads = gradMap.size ? gradMap : undefined;
+    const bodyShows = drewBody && svgPaints(body.slice(b0).join(""), { width: W, height: H }, { gradients: grads, inherit: BODY_STYLE });
+    const labelShows = drewLabel && svgPaints(labels.slice(l0).join(""), { width: W, height: H }, { gradients: grads });
+    if (bodyShows) visibleBodies.push(idx);
+    if (labelShows) visibleLabels.push(idx);
+    if (bodyShows || labelShows) visibleElements.push(idx);
+    if (opts.groupElements) {
+      // 動畫：每個元素一組（沒畫出東西也留一組，每一格的結構才對得上）
+      body.splice(b0, 0, `<g data-el="${idx}">`);
+      body.push("</g>");
+      labels.splice(l0, 0, `<g data-el-label="${idx}">`);
+      labels.push("</g>");
+    }
   });
 
   if (rotated) body.push(...axes3dBody);
@@ -520,18 +716,29 @@ export function renderFigure(specIn: FigureSpec): RenderResult {
   const bg = spec.background ?? "#ffffff";
   const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="${esc(FONT)}">`,
-    `<defs><clipPath id="plot-clip"><rect x="0" y="0" width="${W}" height="${H}"/></clipPath></defs>`,
+    `<defs><clipPath id="plot-clip"><rect x="0" y="0" width="${W}" height="${H}"/></clipPath>${gradients.join("")}</defs>`,
     bg === "none" ? "" : `<rect x="0" y="0" width="${W}" height="${H}" fill="${esc(bg)}"/>`,
-    `<g stroke-linecap="round" stroke-linejoin="round">`,
+    `<g ${Object.entries(BODY_STYLE)
+      .map(([k, v]) => `${k}="${v}"`)
+      .join(" ")}>`,
     ...body,
     `</g>`,
     ...labels,
     `</svg>`,
   ].join("\n");
-  return { svg, width: W, height: H, warnings };
+  return { svg, width: W, height: H, warnings, view: v, drawn: axesDrawn || visibleElements.length > 0, axesDrawn, visibleElements, visibleBodies, visibleLabels };
 }
 
 // ---------------------------------------------------------------------------
+
+/** 圖形（不含標籤）外面包的屬性：線頭、轉角都是圓的（判斷看不看得到時也照這個，第 16 輪審查） */
+export const BODY_STYLE: Readonly<Record<string, string>> = { "stroke-linecap": "round", "stroke-linejoin": "round" };
+
+/** 動畫的每一格：某一組（el:序號 是圖形、lb:序號 是標籤）判斷看不看得到時要的 PaintContext */
+export function figurePaintContext(svg: string, key: string): PaintContext {
+  const defs = /<defs>[\s\S]*?<\/defs>/.exec(svg)?.[0] ?? "";
+  return { gradients: parseGradients(defs), inherit: key.startsWith("el:") ? BODY_STYLE : undefined };
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo));
@@ -558,6 +765,7 @@ function autoView(
   proj3: (p: Vec3) => Vec2,
   surfaces: Map<number, { quads: Quad[] }>,
   curves3: Map<number, number[][][]>,
+  ex: Record<string, number>,
 ): NonNullable<FigureSpec["view"]> {
   const xs: number[] = [];
   const ys: number[] = [];
@@ -598,8 +806,18 @@ function autoView(
         el.through?.forEach((p) => add(quiet(p)));
         break;
       case "polygon":
+      case "polyline":
         el.points?.forEach((p) => add(quiet(p)));
         break;
+      case "ellipse": {
+        const c = quiet(el.center);
+        const r = Math.max(Number(el.rx) || 0, Number(el.ry) || 0);
+        if (c) {
+          add([c[0] - r, c[1] - r]);
+          add([c[0] + r, c[1] + r]);
+        }
+        break;
+      }
       case "polygon3d":
         el.points?.forEach((p) => add(quiet3(p)));
         break;
@@ -621,7 +839,7 @@ function autoView(
         try {
           const g = compileFn(el.expr.replace(/^\s*x\s*=\s*/, ""));
           for (let i = 0; i <= 40; i++) {
-            const x = g({ y: a + ((b - a) * i) / 40 });
+            const x = g({ ...ex, y: a + ((b - a) * i) / 40 });
             if (Number.isFinite(x)) xs.push(x);
           }
         } catch {
@@ -636,8 +854,8 @@ function autoView(
           const [t0, t1] = range2(el.t, [0, 2 * Math.PI]);
           for (let i = 0; i <= 80; i++) {
             const t = t0 + ((t1 - t0) * i) / 80;
-            const x = fx({ t });
-            const y = fy({ t });
+            const x = fx({ ...ex, t });
+            const y = fy({ ...ex, t });
             if (Number.isFinite(x) && Number.isFinite(y)) add([x, y]);
           }
         } catch {
@@ -651,7 +869,7 @@ function autoView(
         try {
           const code = compile(el.expr.replace(/^\s*y\s*=\s*/, ""));
           for (let i = 0; i <= 40; i++) {
-            const y = Number(code.evaluate({ x: a + ((b - a) * i) / 40 }));
+            const y = Number(code.evaluate({ ...ex, x: a + ((b - a) * i) / 40 }));
             if (Number.isFinite(y)) ys.push(y);
           }
         } catch {
@@ -690,6 +908,90 @@ function autoView(
   return { xMin: xMin - m, xMax: xMax + m, yMin: yMin - m, yMax: yMax + m };
 }
 
+/** 單色的填色（漸層已在 resolveSpecColors 換成第一個顏色；不等式區域、曲面用） */
+function solidFill(style: Style | undefined): string | undefined {
+  return typeof style?.fill === "string" ? style.fill : undefined;
+}
+
+/** 線的顏色（框線、箭頭） */
+function strokeColor(style: Style | undefined): string {
+  const c = style?.color ?? INK;
+  return c === "none" ? INK : c;
+}
+
+/** 混合環、混合線的路徑（畫面座標） */
+function mixedPathOf(opt: MixedOpt, points: { x: number; y: number }[], closed: boolean, arc: boolean): MixedPath {
+  const n = points.length;
+  const count = n < 2 ? 0 : closed ? n : n - 1;
+  const segs: SegKind[] = Array.from({ length: count }, (_, i) => {
+    const c = opt.curve;
+    return (Array.isArray(c) ? !!c[i] : c === true) ? "curve" : "line";
+  });
+  const joins: JoinKind[] = Array.from({ length: n }, () => "auto");
+  const mark = (list: unknown, kind: JoinKind) => {
+    if (Array.isArray(list)) for (const i of list) if (Number.isInteger(i) && i >= 0 && i < n) joins[i] = kind;
+  };
+  mark(opt.corners, "corner");
+  mark(opt.smooth, "smooth");
+  return normalizePath({ points, closed, segs, joins, arc });
+}
+
+/** 漸層 → <linearGradient>／<radialGradient>（加進 defs），回傳 url(#id) */
+function gradientPaint(g: Gradient, id: string, defs: string[]): string {
+  const colors = (Array.isArray(g.colors) ? g.colors : []).filter((c) => typeof c === "string").slice(0, 8);
+  if (colors.length === 0) return "none";
+  // 每個顏色都完全透明：整個漸層看不到，直接不填色（判斷看不看得到時也一致；第 7 輪審查）
+  if (colors.every((c) => (parseCssColor(c)?.alpha ?? 1) === 0)) return "none";
+  if (colors.length === 1) return colors[0];
+  const stops = colors.map((c, i) => `<stop offset="${fmt((i / (colors.length - 1)) * 100)}%" stop-color="${esc(c)}"/>`).join("");
+  if (g.type === "radial") {
+    const [fx, fy] = Array.isArray(g.center) && g.center.length === 2 ? g.center.map((v) => Math.min(1, Math.max(0, Number(v) || 0))) : [0.5, 0.5];
+    // 數學座標 y 朝上：center 的 y 從下面算
+    defs.push(`<radialGradient id="${id}" cx="${fmt(fx)}" cy="${fmt(1 - fy)}" r="0.75">${stops}</radialGradient>`);
+  } else {
+    const a = (((Number(g.angle) || 0) % 360) * Math.PI) / 180;
+    const [dx, dy] = [Math.cos(a) / 2, -Math.sin(a) / 2]; // SVG 的 y 向下
+    defs.push(`<linearGradient id="${id}" x1="${fmt(0.5 - dx)}" y1="${fmt(0.5 - dy)}" x2="${fmt(0.5 + dx)}" y2="${fmt(0.5 + dy)}">${stops}</linearGradient>`);
+  }
+  return `url(#${id})`;
+}
+
+/** 可以用漸層填色的元素（其他元素給了漸層時改用第一個顏色） */
+const GRADIENT_TYPES = new Set(["polygon", "polygon3d", "circle", "ellipse", "rect"]);
+
+/** 色票名稱換成色碼（背景、每個元素的線色、填色、漸層的顏色）；不改原本的 spec */
+function resolveSpecColors(spec: FigureSpec, warnings: string[]): FigureSpec {
+  /** 色票名稱換成色碼；不認得的顏色提醒 AI，回傳 undefined（用預設：瀏覽器會忽略不認得的顏色，畫出來和想的不一樣；第 7 輪審查） */
+  const color = (c: string, where: string): string | undefined => {
+    const v = resolveColor(c);
+    if (isPaintValue(v)) return v;
+    warnings.push(`${where}：顏色「${c}」不認得，改用預設（可以用色碼如 #2563eb、色票名稱如 blue-5、CSS 顏色名稱，或 none）`);
+    return undefined;
+  };
+  const elements = spec.elements.map((el, i) => {
+    const style = (el as { style?: Style }).style;
+    if (!el || typeof el !== "object" || !style || typeof style !== "object") return el;
+    const s: Style = { ...style };
+    const at = `elements[${i}]（${el.type}）`;
+    if (typeof s.color === "string") s.color = color(s.color, `${at}.style.color`);
+    if (typeof s.fill === "string") s.fill = color(s.fill, `${at}.style.fill`);
+    else if (s.fill && typeof s.fill === "object") {
+      // 漸層的色標不能用 none（瀏覽器會畫成黑色）：none 當作 transparent，和公式的處理一樣（第 8 輪審查）
+      const colors = (Array.isArray(s.fill.colors) ? s.fill.colors : [])
+        .map((c) => color(String(c), `${at}.style.fill.colors`))
+        .filter((c): c is string => !!c)
+        .map((c) => (c.trim().toLowerCase() === "none" ? "transparent" : c));
+      if (GRADIENT_TYPES.has(el.type)) s.fill = { ...s.fill, colors };
+      else {
+        warnings.push(`elements[${i}]（${el.type}）：漸層只能用在封閉圖形（polygon、circle、ellipse、rect），這裡改用第一個顏色`);
+        s.fill = colors[0];
+      }
+    }
+    return { ...el, style: s } as FigureElement;
+  });
+  return { ...spec, background: typeof spec.background === "string" ? color(spec.background, "background") : spec.background, elements };
+}
+
 function strokeAttrs(style: Style | undefined): string {
   const color = style?.color ?? INK;
   const width = style?.width ?? 1.8;
@@ -697,12 +999,18 @@ function strokeAttrs(style: Style | undefined): string {
   return `stroke="${esc(color)}" stroke-width="${fmt(width)}"${dash}`;
 }
 
-function opacityAttr(style: Style | undefined): string {
-  return style?.opacity != null ? ` opacity="${fmt(style.opacity)}"` : "";
+/** 不等式區域、曲面的 style.opacity 是填色的透明度（各自處理），不套在整個元素上 */
+const OWN_OPACITY_TYPES = new Set(["inequality", "surface"]);
+
+/** 整個元素的透明度（style.opacity）；沒給、不是數字時回傳 null */
+function elementOpacity(el: FigureElement): number | null {
+  const o = (el as { style?: Style }).style?.opacity;
+  if (typeof o !== "number" || !Number.isFinite(o) || OWN_OPACITY_TYPES.has(el.type)) return null;
+  return Math.min(1, Math.max(0, o));
 }
 
 function lineSvg(ax: number, ay: number, bx: number, by: number, style?: Style): string {
-  return `<line x1="${fmt(ax)}" y1="${fmt(ay)}" x2="${fmt(bx)}" y2="${fmt(by)}" ${strokeAttrs(style)}${opacityAttr(style)}/>`;
+  return `<line x1="${fmt(ax)}" y1="${fmt(ay)}" x2="${fmt(bx)}" y2="${fmt(by)}" ${strokeAttrs(style)}/>`;
 }
 
 function arrowHead(ax: number, ay: number, bx: number, by: number, color: string, size = 10): string {
@@ -806,15 +1114,23 @@ function placeLabel(text: string, px: number, py: number, pos: Dir, size: number
 }
 
 /** 文字中 $...$ 以 LaTeX 渲染，其他是一般文字。(x, y) 是基線位置。 */
-function richText(text: string, x: number, y: number, size: number, anchor: "start" | "middle" | "end", color: string): string {
+function richText(text: string, x: number, y: number, size: number, anchor: "start" | "middle" | "end", colorIn: string): string {
+  // none 不是 CSS 顏色：公式裡用的 currentColor 會忽略 color="none"、退回黑色。改用 transparent，一般文字、公式都看不到（第 7 輪審查）
+  const color = colorIn.trim().toLowerCase() === "none" ? "transparent" : colorIn;
   const segments = splitTex(String(text));
   if (segments.length === 1 && !segments[0].tex) {
     return `<text x="${fmt(x)}" y="${fmt(y)}" font-size="${size}" text-anchor="${anchor}" fill="${esc(color)}">${esc(segments[0].text)}</text>`;
   }
-  // 混合：逐段量寬（一般文字以字數估算），再依 anchor 決定起點
+  // 混合：逐段量寬，再依 anchor 決定起點。
+  // 一般文字先照瀏覽器處理空白再量（第 14 輪審查：原本照原始文字量，「A $x$」後面加八個空白，
+  // 看不到的空白也算進總寬，靠右對齊時整組往左移 176 px）；
+  // 文字和空白的寬度照圖上的字型實際量（第 15 輪審查：原本一律 0.55 個字級，微軟正黑體的「MW $x$」公式排進了 W 裡）。
+  // 沒有瀏覽器可以量時照字元估、寧可寬（textAdvance）
   const ex = size / 2;
-  const pieces = segments.map((s) => {
-    if (!s.tex) return { kind: "text" as const, text: s.text, width: estimateTextWidth(s.text, size) };
+  const advance = (t: string) => textAdvance(t, size, FONT);
+  const space = advance(" ");
+  const pieces = mixedSegments(segments).map((s) => {
+    if (!s.tex) return { kind: "text" as const, text: s.text, width: advance(s.text) };
     const t = texToSvg(s.text);
     return { kind: "tex" as const, t, width: t.widthEx * ex };
   });
@@ -823,7 +1139,10 @@ function richText(text: string, x: number, y: number, size: number, anchor: "sta
   const out: string[] = [`<g fill="${esc(color)}" color="${esc(color)}">`];
   for (const p of pieces) {
     if (p.kind === "text") {
-      out.push(`<text x="${fmt(cx)}" y="${fmt(y)}" font-size="${size}" fill="${esc(color)}">${esc(p.text)}</text>`);
+      // 文字和公式之間的分隔空白：瀏覽器不畫 <text> 開頭、結尾的空白，改成把字往後挪一個空白的寬度
+      const core = p.text.replace(/^ +| +$/g, "");
+      const lead = p.text.startsWith(" ") ? space : 0;
+      if (core) out.push(`<text x="${fmt(cx + lead)}" y="${fmt(y)}" font-size="${size}" fill="${esc(color)}">${esc(core)}</text>`);
     } else {
       const h = p.t.heightEx * ex;
       const depth = p.t.depthEx * ex;
@@ -840,6 +1159,18 @@ function richText(text: string, x: number, y: number, size: number, anchor: "sta
   return out.join("");
 }
 
+/**
+ * 混合標籤（文字＋公式）的一般文字段照瀏覽器處理空白（第 14 輪審查）：換行、Tab 變空白，連續的空白合成一個，
+ * 整個標籤開頭、結尾的空白拿掉（只剩空白的段落也拿掉）；文字和公式之間的一個分隔空白留著。不換行空白（U+00A0）照留
+ */
+export function mixedSegments(segments: Array<{ tex: boolean; text: string }>): Array<{ tex: boolean; text: string }> {
+  const out = segments.map((s) => (s.tex ? s : { tex: false, text: s.text.replace(/[\t\n\r]/g, " ").replace(/ {2,}/g, " ") }));
+  const last = out.length - 1;
+  if (last >= 0 && !out[0].tex) out[0] = { tex: false, text: out[0].text.replace(/^ +/, "") };
+  if (last >= 0 && !out[last].tex) out[last] = { tex: false, text: out[last].text.replace(/ +$/, "") };
+  return out.filter((s) => s.tex || s.text);
+}
+
 export function splitTex(text: string): Array<{ tex: boolean; text: string }> {
   const out: Array<{ tex: boolean; text: string }> = [];
   const re = /\$([^$]+)\$/g;
@@ -852,12 +1183,6 @@ export function splitTex(text: string): Array<{ tex: boolean; text: string }> {
   }
   if (last < text.length || out.length === 0) out.push({ tex: false, text: text.slice(last) });
   return out;
-}
-
-function estimateTextWidth(text: string, size: number): number {
-  let w = 0;
-  for (const ch of text) w += /[⺀-￯]/.test(ch) ? size : size * 0.55;
-  return w;
 }
 
 function drawAxes2d(
@@ -951,7 +1276,12 @@ export const FIGURE_DSL_GUIDE = `繪圖 spec（JSON）規則：
   - {type:"point", at:[x,y], name:"A", label?:"A", labelPos?:"ne|n|nw|w|sw|s|se|e|c", hidden?:true}
   - {type:"segment", from:"A", to:"B", label?:"5", arrow?:"end|start|both", ticks?:1（等長記號）, style?}
   - {type:"line", through:["A","B"]}、{type:"ray", from:"A", through:"B"}
-  - {type:"polygon", points:["A","B","C"], closed?:true, style:{fill:"#dbeafe"}}
+  - {type:"polygon", points:["A","B","C"], closed?:true, style:{fill:"blue-1"}}
+  - 混合環（封閉）、混合線（開放）：每一段可以是直線或曲線，曲線一定通過每個點。curve:true 全部是曲線；curve:[true,false,…] 指定每一段（第 i 段是第 i 點到下一點）。
+    兩邊都是曲線的點預設圓順、直線接曲線的點預設尖角；corners:[序號…] 設成尖角（愛心的尖端、葉子的兩端）、smooth:[序號…] 設成圓順（跑道的直道轉彎道）。
+    {type:"polygon", points:[...], curve:true}：平滑的封閉曲線（細胞、器官輪廓、雲、透鏡）；{type:"polygon", points:[...], curve:[false,true,false,false]}：一邊彎的多邊形
+    {type:"polyline", points:[...], curve?:true, arrow?:"end|start|both", arc?:true（剛好 3 點時是通過 3 點的正圓弧）, label?}：曲線、折線、彎的箭頭（河流、軌跡）
+  - {type:"ellipse", center:[x,y], rx:3, ry:2, rotate?:30（度，逆時針）}
   - {type:"circle", center:"O", radius:3}、{type:"arc", center:"O", radius:2, start:0, end:90}（角度制、逆時針）
   - {type:"angle", vertex:"B", from:"A", to:"C", label:"$60^\\circ$", right?:true（直角記號）}
   - {type:"function", expr:"-(x+5)^2-20", domain:[-10,0], label:"$y=f(x)$"}（mathjs 語法：^ 次方、sqrt()、sin()）
@@ -963,5 +1293,14 @@ export const FIGURE_DSL_GUIDE = `繪圖 spec（JSON）規則：
   - 不等式區域（交集塗色；< > 的邊界畫虛線、≤ ≥ 畫實線）：{type:"inequality", exprs:["x+y<=4","y>=0","x>=0"], label?:"可行解"}（需要給 view）
   - 參數式：{type:"parametric", x:"cos(t)", y:"sin(t)", t:[0, 2*pi]}
   - 3D 曲面 z = f(x, y)：{type:"surface", expr:"x^2-y^2", x:[-2,2], y:[-2,2], grid?:24}；空間曲線：{type:"curve3d", x:"cos(t)", y:"sin(t)", z:"t/4", t:[0, 12]}。搭配 axes3d:true，可給 view3d:{azimuth:30, elevation:25}（度）調整觀看角度。
-- style: {color:"#2563eb", width:2, dashed:true, fill:"#fde68a", opacity:0.5}
-- 文字中 $...$ 會用 LaTeX 渲染，支援 \\ce{} 化學式；一般中文直接寫。`;
+- style: {color:"blue-6", width:2, dashed:true, fill:"yellow-2", fillOpacity:0.5（只有填色透明）, opacity:0.5（整個元素透明）}；color:"none" 不畫框線（只留填色）。
+- 顏色：任何色碼（#2563eb）都可以，也可以用色票：紅 red、橘 orange、黃 yellow、綠 green、青 teal、藍 blue、靛 indigo、紫 purple、粉 pink、灰 gray，各 7 階，寫成 "blue-1"（最淡）～"blue-7"（最深）或 "藍1"～"藍7"；另有 black、white。
+  - 配色：一張圖用 2～5 個色系；區域、背景用 1～3 階，線、重點、文字用 5～7 階；同一類東西用同一個色系；要表示一層比一層深（濃度、深度、層次）時沿著同一個色系的階數排，例如 blue-1、blue-3、blue-5。
+  - 漸層填色（只用在 polygon、circle、ellipse、rect）：fill:{type:"linear", angle:90（度：0 由左到右、90 由下到上）, colors:["blue-1","blue-6"]} 或 fill:{type:"radial", colors:["yellow-1","orange-5"], center?:[0.5,0.5]（0～1，圖形範圍內的位置）}，2～5 個顏色；適合溫度、濃度、光照、深淺的變化。
+- 文字中 $...$ 會用 LaTeX 渲染，支援 \\ce{} 化學式；一般中文直接寫。
+- 動畫：只在學生明確要求「動畫」「動態演示」，或同一個會動、會變的概念（運動、波動、變化過程）用文字和靜態圖解釋了兩三次學生還是不懂時才用；做動畫比較花時間，每一輪最多 2 次（含重畫）。
+  - spec 加上 animation: {duration: 一輪秒數（1～30）, loop?: true（false 時停在最後）, params?: {A:2, w:3}（式子裡的常數）}，並給 view 固定範圍。
+  - 座標、radius、arc 的 start/end、範圍裡的數字可以寫成時間 t（秒）的式子字串：{type:"point", at:["A*cos(w*t)", 0], name:"P"}、{type:"circle", center:"O", radius:"1+0.5*t"}、{type:"arc", center:"O", radius:1, start:0, end:"90*t"}。
+  - function、implicit、inequality、surface 的式子也可以用 t：{type:"function", expr:"sin(x - 2*t)"}（行進波）。parametric、curve3d 的 x、y、z 裡 t 是曲線自己的參數（動畫時間寫 time）；畫到目前為止的軌跡用 t:[0, "t"]。
+  - 依序出現：元素加 show:[出現秒數, 消失秒數?]；強調：flash:[秒數, ...]（閃兩下）。
+  - 回傳的是 t = 0、D/4、D/2、3D/4 四個時間點的靜態圖，請逐格檢查。`;

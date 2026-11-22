@@ -10,6 +10,8 @@ import type { UndoSnapshot } from "../session/types";
 import { hydrate, renderMarkdown } from "../lib/markdown";
 import { parseChemTex } from "../lib/chemEquation";
 import { figureMarkdown, newFigurePath, readFigureMeta } from "../figure/svgFile";
+import { figureAnimationSeconds, isAnimatedFigure } from "../figure/animate";
+import { inlineAnimation } from "../figure/animPlayer";
 import type { CompoundHit } from "../chem/pubchem";
 import FigureEditor, { type FigureAi } from "../figure/FigureEditor";
 import MathDialog, { type MathResult } from "./MathDialog";
@@ -35,7 +37,9 @@ type DialogState =
   | { type: "smiles"; range?: Range; initial?: string }
   | { type: "figure"; range?: Range; initialSvg?: string; caption?: string }
   | { type: "chemfig"; range?: Range; initialSvg?: string; caption?: string }
-  | { type: "video"; range?: Range; initial?: VideoRef; file?: File };
+  | { type: "video"; range?: Range; initial?: VideoRef; file?: File }
+  /** AI 做的動畫（SPEC §11.3）：不能用圖案視窗編輯，只顯示說明 */
+  | { type: "animation"; seconds: number | null };
 
 /** 紅筆（SPEC §10）：標記存在這一刷，白板只負責顯示 */
 export interface WhiteboardRedPen {
@@ -111,6 +115,10 @@ export default function Whiteboard(p: WhiteboardProps) {
           if (!propsRef.current.locked) imagesRef.current?.figureAction(action, from, to, path, caption);
         },
         media: (path) => propsRef.current.video?.media(path) ?? Promise.resolve(null),
+        animatedFigure: (path) => {
+          const svg = propsRef.current.getFigure(path);
+          return svg && isAnimatedFigure(svg) ? inlineAnimation(svg) : null;
+        },
       },
       redPen: { dismiss: (id) => propsRef.current.redPen?.onDismiss(id) },
       onChange: (c) => propsRef.current.onChange(c),
@@ -200,6 +208,8 @@ export default function Whiteboard(p: WhiteboardProps) {
     const range = { from, to };
     if (kind === "figure") {
       const svg = propsRef.current.getFigure(extra ?? "");
+      // AI 做的動畫：圖案視窗改不了（會變成靜態圖），請 AI 修改
+      if (isAnimatedFigure(svg)) return setDialog({ type: "animation", seconds: figureAnimationSeconds(svg) });
       // 化學圖用化學編輯視窗開啟，其他圖用圖案視窗
       const type = svg && readFigureMeta(svg)?.origin === "chem" ? "chemfig" : "figure";
       setDialog({ type, range, initialSvg: svg, caption: content });
@@ -429,6 +439,13 @@ export default function Whiteboard(p: WhiteboardProps) {
             onSave={(svg, caption) => saveFigure(svg, caption, dialog.range)}
           />
         </Suspense>
+      )}
+      {dialog?.type === "animation" && (
+        <Modal title="🎞 動畫" onClose={() => setDialog(null)} footer={<button type="button" className="btn primary" onClick={() => setDialog(null)}>知道了</button>}>
+          <p>這是 AI 做的動畫{dialog.seconds ? `（一輪 ${dialog.seconds} 秒）` : ""}，不能用圖案視窗編輯。</p>
+          <p>想改的話可以請 AI 修改，例如「慢一點」「加上速度的箭頭」「標出最高點」。</p>
+          <p className="muted small">圖下面的 ⏸ 可以暫停、⟲ 從頭播放。</p>
+        </Modal>
       )}
       <ImageFlows
         ref={imagesRef}

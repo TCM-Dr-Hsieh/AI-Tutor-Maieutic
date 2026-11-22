@@ -277,11 +277,11 @@ describe("手寫草稿", () => {
   it("editPointAt：在線上按兩下加點、在中間的點上按兩下刪點；兩端不刪；三角形、旋轉縮放模式不處理", () => {
     const line = new WbPoly([{ x: 0, y: 0 }, { x: 200, y: 0 }], { shapeKind: "line" });
     const c = line.getCenterPoint();
-    // 線的中間（畫布座標）
-    expect(editPointAt(line, { x: c.x, y: c.y })).toBe(true);
+    // 線上（畫布座標；正中間是切換直線／曲線的小方塊，按兩下不加點，所以點在旁邊一點）
+    expect(editPointAt(line, { x: c.x - 50, y: c.y })).toBe(true);
     expect(line.points).toHaveLength(3);
     // 在剛加的點上按兩下：刪掉
-    expect(editPointAt(line, { x: c.x, y: c.y })).toBe(true);
+    expect(editPointAt(line, { x: c.x - 50, y: c.y })).toBe(true);
     expect(line.points).toHaveLength(2);
     // 端點不刪（三個點的線，點數夠也不刪兩端）
     const three = new WbPoly([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 200, y: 0 }], { shapeKind: "line" });
@@ -305,8 +305,9 @@ describe("手寫草稿", () => {
     actions.removePoint();
     expect(polyInfo(o).points).toBe(2);
     actions.toggleArrow("end");
-    actions.setCurve("smooth");
-    expect(polyInfo(o)).toMatchObject({ arrowEnd: true, curve: "smooth", kind: "line" });
+    // 只有兩點的線改成曲線：中間自動加一個彎的點（混合線，mixed-shapes.md）
+    actions.setAllSegs("curve");
+    expect(polyInfo(o)).toMatchObject({ arrowEnd: true, segs: "curve", kind: "line", points: 3 });
   });
 
   it("橡皮擦有自己的大小（小／中／大），游標是實際大小的圓圈", () => {
