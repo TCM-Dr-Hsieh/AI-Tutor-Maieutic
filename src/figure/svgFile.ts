@@ -43,6 +43,8 @@ export interface FigureMeta {
   promptHistory?: string[];
   /** editor：存檔時保留整張畫布（不裁掉空白邊） */
   fullCanvas?: boolean;
+  /** editor：畫布大小（畫布單位；沒寫的是預設的 860×560） */
+  canvas?: { width: number; height: number };
   createdBy: "student" | "agent";
   createdAt: string;
 }

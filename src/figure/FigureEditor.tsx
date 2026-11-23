@@ -72,8 +72,58 @@ export interface FigureEditorProps {
   onCancel(): void;
 }
 
-const W = 860;
-const H = 560;
+/** 畫布大小（畫布單位）：存成圖檔的大小（SPEC §11.2） */
+export interface CanvasSize {
+  width: number;
+  height: number;
+}
+/** 預設的畫布大小 */
+export const DEFAULT_CANVAS: CanvasSize = { width: 860, height: 560 };
+/** 📐 畫布大小的常用選項 */
+export const CANVAS_PRESETS: Array<{ label: string } & CanvasSize> = [
+  { label: "橫式", width: 860, height: 560 },
+  { label: "直式", width: 560, height: 860 },
+  { label: "正方形", width: 700, height: 700 },
+  { label: "16:9", width: 960, height: 540 },
+];
+/** 自訂的寬、高範圍 */
+export const CANVAS_MIN = 200;
+export const CANVAS_MAX = 2000;
+
+/** 自訂的寬或高：取整數、限制在 200～2000（不是數字時用預設值） */
+export function clampSide(n: number, fallback: number): number {
+  return Number.isFinite(n) ? Math.round(Math.min(CANVAS_MAX, Math.max(CANVAS_MIN, n))) : fallback;
+}
+
+/** 圖檔記下的畫布大小（舊圖、不是圖案視窗畫的：預設大小） */
+function canvasSizeOf(meta: FigureMeta | null): CanvasSize {
+  const c = meta?.origin === "editor" ? meta.canvas : undefined;
+  return c ? { width: clampSide(c.width, DEFAULT_CANVAS.width), height: clampSide(c.height, DEFAULT_CANVAS.height) } : DEFAULT_CANVAS;
+}
+
+/** 縮放：－、＋ 依序跳這幾段；Ctrl+滾輪、兩指縮放可以停在中間 */
+export const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.25, 1.5, 2, 2.5, 3, 4];
+export const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 4;
+/** 放大後畫布元素最長的一邊（螢幕像素）：太大會吃光記憶體，大畫布能放大的倍數跟著變小 */
+const MAX_VIEW_SIDE = 4000;
+/** 畫布元素超過這麼多實際像素時不用高解析度（retina），照螢幕像素畫 */
+const RETINA_MAX_PIXELS = 8_000_000;
+
+/** 這個畫布大小最多能放大幾倍 */
+export function zoomLimit(size: CanvasSize): number {
+  return Math.min(MAX_ZOOM, MAX_VIEW_SIDE / Math.max(size.width, size.height));
+}
+
+export function clampZoom(z: number, size: CanvasSize): number {
+  return Math.min(zoomLimit(size), Math.max(MIN_ZOOM, z));
+}
+
+/** ＋（dir = 1）、－（dir = -1）：下一段（現在停在兩段中間時，跳到那個方向最近的一段） */
+export function stepZoom(z: number, dir: 1 | -1, size: CanvasSize): number {
+  const next = dir > 0 ? ZOOM_STEPS.find((s) => s > z + 1e-3) : [...ZOOM_STEPS].reverse().find((s) => s < z - 1e-3);
+  return clampZoom(next ?? z, size);
+}
 
 /**
  * 編輯時的輔助方格（SPEC §11.2）：關／疏／中／密，間距（畫布像素）約是畫布寬的 1/10、1/20、1/40。
@@ -95,15 +145,15 @@ export function loadGridMode(): GridMode {
 }
 
 /** 方格層的背景大小（百分比，跟著畫布縮放）；關閉時回傳 null */
-export function gridBackgroundSize(mode: GridMode): string | null {
+export function gridBackgroundSize(mode: GridMode, canvas: CanvasSize = DEFAULT_CANVAS): string | null {
   if (mode === "off") return null;
   const s = GRID_STEP[mode];
-  return `${(s / W) * 100}% ${(s / H) * 100}%`;
+  return `${(s / canvas.width) * 100}% ${(s / canvas.height) * 100}%`;
 }
 
-function paintGrid(el: HTMLDivElement | null, mode: GridMode): void {
+function paintGrid(el: HTMLDivElement | null, mode: GridMode, canvas: CanvasSize): void {
   if (!el) return;
-  const size = gridBackgroundSize(mode);
+  const size = gridBackgroundSize(mode, canvas);
   el.style.display = size ? "block" : "none";
   if (size) el.style.backgroundSize = size;
 }
@@ -138,13 +188,37 @@ function visibleImagePng(img: FabricImage): string {
 /** 存檔時內容外面留的空白（畫布單位） */
 const TRIM_MARGIN = 16;
 
+/**
+ * 照 100% 畫出整張畫布（畫布單位一個單位一個像素）：存檔、裁空白邊用，和目前放大幾倍無關
+ * （放大時畫布元素是放大後的大小，直接畫會變成放大後的圖、也很吃記憶體）
+ */
+export function sceneCanvasElement(canvas: Canvas, size: CanvasSize): HTMLCanvasElement {
+  const z = canvas.getZoom();
+  // 多要半個像素：放大倍數不是整數時，（畫布寬 × 倍數）÷ 倍數 會算成 859.9999，畫布元素的寬只取整數部分，
+  // 最右邊（最下面）一排像素就沒了，貼邊的東西裁空白邊時被當成空白（2026-11-23 複查）。取整數後剛好是畫布的大小
+  return canvas.toCanvasElement(1 / z, { width: (size.width + 0.5) * z, height: (size.height + 0.5) * z });
+}
+
 /** 畫布上內容的範圍（加上留白）；空白的畫布回傳 null */
-function trimmedBox(canvas: Canvas) {
-  const el = canvas.toCanvasElement(1);
+function trimmedBox(canvas: Canvas, size: CanvasSize) {
+  const el = sceneCanvasElement(canvas, size);
   const ctx = el.getContext("2d");
   if (!ctx || !el.width || !el.height) return null;
   const { data } = ctx.getImageData(0, 0, el.width, el.height);
-  return contentBox(data, el.width, el.height, { scale: el.width / W, margin: TRIM_MARGIN });
+  return contentBox(data, el.width, el.height, { scale: el.width / size.width, margin: TRIM_MARGIN });
+}
+
+/** 整張畫布的 SVG 選項（寬高、範圍都是畫布單位，和目前放大幾倍無關） */
+function fullSvgOptions(size: CanvasSize) {
+  return { width: String(size.width), height: String(size.height), viewBox: { x: 0, y: 0, width: size.width, height: size.height } };
+}
+
+/** 有多少物件超出畫布（整個或一部分；存檔時看不到超出的部分） */
+export function objectsOutside(canvas: Canvas, size: CanvasSize): number {
+  return canvas.getObjects().filter((o) => {
+    const r = o.getBoundingRect();
+    return r.left < -0.5 || r.top < -0.5 || r.left + r.width > size.width + 0.5 || r.top + r.height > size.height + 0.5;
+  }).length;
 }
 
 function selectionInfo(canvas: Canvas): SelectionInfo | null {
@@ -181,8 +255,17 @@ export default function FigureEditor(props: FigureEditorProps) {
   const [grid, setGrid] = useState<GridMode>(loadGridMode);
   const gridRef = useRef(grid);
   gridRef.current = grid;
+  /** 打開時的圖檔資料（畫布大小、保留整張畫布） */
+  const [initialMeta] = useState(() => (props.initialSvg ? readFigureMeta(props.initialSvg) : null));
+  /** 畫布大小（畫布單位）：存成圖檔的大小。sizeRef 是現在的值（事件處理時馬上要用），size 給畫面顯示 */
+  const [size, setSize] = useState<CanvasSize>(() => canvasSizeOf(initialMeta));
+  const sizeRef = useRef<CanvasSize>(size);
   // 輔助方格：關閉時隱藏，其他依間距設定背景大小（畫布建立時也套用一次，見初始化）
-  useEffect(() => paintGrid(gridElRef.current, grid), [grid]);
+  useEffect(() => paintGrid(gridElRef.current, grid, size), [grid, size]);
+  /** 縮放："fit" 是符合視窗（整張畫布放得下、最大 100%），數字是固定的倍數；zoomShown 是實際的倍數（顯示用） */
+  const zoomModeRef = useRef<"fit" | number>("fit");
+  const [zoomFit, setZoomFit] = useState(true);
+  const [zoomShown, setZoomShown] = useState(1);
   const canvasElRef = useRef<HTMLCanvasElement>(null);
   const canvasRef = useRef<Canvas | null>(null);
   const [tool, setTool] = useState<Tool>("pen");
@@ -194,7 +277,12 @@ export default function FigureEditor(props: FigureEditorProps) {
   const [outline, setOutline] = useState(true);
   const [caption, setCaption] = useState(props.initialCaption ?? "");
   /** 存檔時保留整張畫布（預設裁掉空白邊） */
-  const [keepFull, setKeepFull] = useState(() => !!(props.initialSvg && readFigureMeta(props.initialSvg)?.fullCanvas));
+  const [keepFull, setKeepFull] = useState(() => !!initialMeta?.fullCanvas);
+  /** 現在的「保留整張畫布」（記復原步驟時馬上要用） */
+  const keepFullRef = useRef(keepFull);
+  keepFullRef.current = keepFull;
+  /** 改大小那一步之前的「保留整張畫布」（記在那一步裡：復原那一步時回到它） */
+  const keepFullBeforeResize = useRef<boolean | null>(null);
   /** 正在裁切的圖片 */
   const [cropping, setCropping] = useState<{ img: FabricImage; src: string; size: { width: number; height: number }; initial?: CropRect } | null>(null);
   const [sides, setSides] = useState(5);
@@ -202,7 +290,7 @@ export default function FigureEditor(props: FigureEditorProps) {
   sidesRef.current = sides;
   const [sel, setSel] = useState<SelectionInfo | null>(null);
   const [canPaste, setCanPaste] = useState(!!clipboard);
-  const [panel, setPanel] = useState<null | "latex" | "axes2d" | "axes3d" | "function" | "science" | "ai" | "beautify" | "refine">(null);
+  const [panel, setPanel] = useState<null | "latex" | "axes2d" | "axes3d" | "function" | "science" | "ai" | "beautify" | "refine" | "size">(null);
   /** 選取中的圖片（插入的、AI 產的；可以「🪄 微調這張圖」，SPEC §11、§11.4） */
   const [selectedImage, setSelectedImage] = useState<FabricImage | null>(null);
   /**
@@ -230,34 +318,301 @@ export default function FigureEditor(props: FigureEditorProps) {
   toolRef.current = tool;
   styleRef.current = { color, width, fillColor, fillAlpha, outline };
 
+  // ---- 畫布大小、縮放（SPEC §11.2）----
+  /** 符合視窗的倍數：整張畫布放得下，最大 100%（不放大）；還沒排版（量不到大小）時 100% */
+  const fitZoom = (s: CanvasSize): number => {
+    const host = hostRef.current;
+    if (!host) return 1;
+    const cs = getComputedStyle(host);
+    const availW = host.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    const availH = host.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
+    if (!(availW > 0) || !(availH > 0)) return 1;
+    return Math.max(0.1, Math.min(1, availW / s.width, availH / s.height));
+  };
+  /**
+   * 照現在的畫布大小、縮放設定排好畫布：畫布元素是放大後的大小（Fabric 的縮放：放大後線條照樣清楚），超出視窗時用捲軸移動。
+   * anchor：縮放後這個畫布上的點仍在螢幕的同一個位置（Ctrl+滾輪、兩指縮放以手指為中心，按鈕以畫面中間為中心）
+   */
+  const applyView = (anchor?: { clientX: number; clientY: number; scene: { x: number; y: number } }) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const s = sizeRef.current;
+    const mode = zoomModeRef.current;
+    const z = mode === "fit" ? fitZoom(s) : clampZoom(mode, s);
+    const cssW = s.width * z;
+    const cssH = s.height * z;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.enableRetinaScaling = cssW * cssH * dpr * dpr <= RETINA_MAX_PIXELS;
+    canvas.setDimensions({ width: cssW, height: cssH });
+    canvas.setZoom(z);
+    setZoomShown(z);
+    const host = hostRef.current;
+    if (anchor && host) {
+      const r = canvas.upperCanvasEl.getBoundingClientRect();
+      host.scrollLeft += r.left + anchor.scene.x * z - anchor.clientX;
+      host.scrollTop += r.top + anchor.scene.y * z - anchor.clientY;
+    }
+  };
+  /** 螢幕上這一點對到畫布上的哪一點 */
+  const sceneAt = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current!;
+    const r = canvas.upperCanvasEl.getBoundingClientRect();
+    const z = canvas.getZoom();
+    return { clientX, clientY, scene: { x: (clientX - r.left) / z, y: (clientY - r.top) / z } };
+  };
+  /** 畫面中間（縮放按鈕的中心） */
+  const viewCenterAnchor = () => {
+    const r = hostRef.current?.getBoundingClientRect();
+    return r && r.width ? sceneAt(r.left + r.width / 2, r.top + r.height / 2) : undefined;
+  };
+  const zoomTo = (z: "fit" | number, anchor?: ReturnType<typeof sceneAt>) => {
+    zoomModeRef.current = z === "fit" ? "fit" : clampZoom(z, sizeRef.current);
+    setZoomFit(z === "fit");
+    applyView(anchor);
+  };
+  const zoomStep = (dir: 1 | -1) => {
+    const canvas = canvasRef.current;
+    if (canvas) zoomTo(stepZoom(canvas.getZoom(), dir, sizeRef.current), viewCenterAnchor());
+  };
+  /** 新放上去的東西放在看得到的地方：畫面中間（限制在畫布裡） */
+  const placeCenter = (): { x: number; y: number } => {
+    const s = sizeRef.current;
+    const a = viewCenterAnchor();
+    if (!a) return { x: s.width / 2, y: s.height / 2 };
+    return { x: Math.min(s.width, Math.max(0, a.scene.x)), y: Math.min(s.height, Math.max(0, a.scene.y)) };
+  };
+  /** 換畫布大小（復原、重做、📐 畫布大小）：畫布、方格、縮放跟著換 */
+  const applySize = (next: CanvasSize) => {
+    sizeRef.current = next;
+    setSize(next);
+    applyView();
+  };
+  /**
+   * 復原步驟記下的內容：圖形加上畫布大小、那時候的「保留整張畫布」；改大小那一步另外記下改之前的勾選
+   */
+  const historyJson = (canvas: Canvas) =>
+    JSON.stringify({
+      ...canvas.toObject(["wbData"]),
+      wbSize: sizeRef.current,
+      wbKeepFull: keepFullRef.current,
+      ...(keepFullBeforeResize.current === null ? {} : { wbKeepFullBefore: keepFullBeforeResize.current }),
+    });
+  /** 復原步驟裡記的勾選 */
+  const keepFullIn = (json: string, key: "wbKeepFull" | "wbKeepFullBefore"): boolean | undefined => {
+    const v = (JSON.parse(json) as Record<string, unknown>)[key];
+    return typeof v === "boolean" ? v : undefined;
+  };
+  /**
+   * 載入一個復原步驟（不記成新的步驟）。畫布大小變了（復原、重做改大小那一步）：「保留整張畫布」換成 keepFull
+   * （復原：改大小之前的勾選；重做：改大小之後的。2026-11-23 複查：改大小時自動勾選的復原後要回去，手動先勾、先取消的也要回到那時候）。
+   * 其他步驟不動它：手動勾選不算復原步驟
+   */
+  const loadHistory = async (canvas: Canvas, json: string, keepFull?: boolean) => {
+    const { wbSize, ...scene } = JSON.parse(json) as Record<string, unknown> & { wbSize?: CanvasSize };
+    delete scene.wbKeepFull;
+    delete scene.wbKeepFullBefore;
+    await canvas.loadFromJSON(scene);
+    canvas.forEachObject(prepareObject);
+    const s = wbSize ?? DEFAULT_CANVAS;
+    if (s.width !== sizeRef.current.width || s.height !== sizeRef.current.height) {
+      applySize(s);
+      if (keepFull !== undefined) {
+        keepFullRef.current = keepFull;
+        setKeepFull(keepFull);
+      }
+    }
+    canvas.requestRenderAll();
+  };
+
   // ---- 初始化 ----
   useEffect(() => {
     const el = canvasElRef.current!;
-    const canvas = new Canvas(el, { width: W, height: H, backgroundColor: "#ffffff", preserveObjectStacking: true, enableRetinaScaling: true });
+    const s0 = sizeRef.current;
+    const canvas = new Canvas(el, { width: s0.width, height: s0.height, backgroundColor: "#ffffff", preserveObjectStacking: true, enableRetinaScaling: true });
     canvasRef.current = canvas;
     // 輔助方格：放在 Fabric 外框裡、下層畫布（圖形）與上層畫布（選取框、把手）之間，不接收滑鼠；匯出只用下層畫布，不會有方格
     const gridEl = document.createElement("div");
     gridEl.className = "fe-grid";
     canvas.wrapperEl.insertBefore(gridEl, canvas.upperCanvasEl);
     gridElRef.current = gridEl;
-    paintGrid(gridEl, gridRef.current);
+    paintGrid(gridEl, gridRef.current, s0);
     // 開發模式的測試入口：自動化測試可以檢查畫布上的物件
     if (import.meta.env.DEV) {
       const dev = ((window as unknown as { __aiTutorDev?: Record<string, unknown> }).__aiTutorDev ??= {});
       dev.figureCanvas = canvas;
     }
-    const fit = () => {
-      const avail = hostRef.current?.clientWidth ?? W;
-      const scale = Math.min(1, avail / W);
-      canvas.setDimensions({ width: `${W * scale}px`, height: `${H * scale}px` }, { cssOnly: true });
-    };
-    fit();
-    const ro = new ResizeObserver(fit);
+    applyView();
+    // 視窗大小變了：符合視窗時重新排（固定倍數時不變）
+    const ro = new ResizeObserver(() => zoomModeRef.current === "fit" && applyView());
     if (hostRef.current) ro.observe(hostRef.current);
+
+    // ---- 縮放：Ctrl+滾輪（觸控板兩指縮放也是）、觸控螢幕兩指縮放 ----
+    const host = hostRef.current!;
+    /** 連續的滾輪、手指移動一個畫面只排一次（每次排都要重配畫布的記憶體） */
+    let pending: { z: number; anchor: ReturnType<typeof sceneAt> } | null = null;
+    const schedule = (z: number, anchor: ReturnType<typeof sceneAt>) => {
+      const first = !pending;
+      pending = { z, anchor };
+      if (!first) return;
+      const run = () => {
+        const p = pending;
+        pending = null;
+        if (p && canvasRef.current === canvas) zoomTo(p.z, p.anchor);
+      };
+      if (window.requestAnimationFrame) window.requestAnimationFrame(run);
+      else setTimeout(run, 16);
+    };
+    /** 還沒排的縮放算進去之後的倍數（連續的滾輪事件接著上一次的結果算） */
+    const currentZoom = () => pending?.z ?? canvas.getZoom();
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return; // 一般的滾輪：捲動畫面
+      e.preventDefault(); // 不要整個 App 縮放
+      const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 100 : e.deltaY;
+      const anchor = pending?.anchor.clientX === e.clientX && pending.anchor.clientY === e.clientY ? pending.anchor : sceneAt(e.clientX, e.clientY);
+      schedule(clampZoom(currentZoom() * Math.exp(-dy * 0.002), sizeRef.current), anchor);
+    };
+    host.addEventListener("wheel", onWheel, { passive: false });
+
+    /**
+     * 兩指縮放（觸控螢幕）：第二根手指放上去就是縮放、移動畫面，之後的手指移動不交給 Fabric；
+     * 第一根手指先開始畫的東西（筆跡、形狀、文字、移動）在手指都放開後撤回，不留復原步驟。
+     * 只撤回手指做的：Fabric 處理交給它的手指事件時記下的變更（新增的物件、移動前的樣子、記下的復原步驟）。
+     * 縮放時別的地方放上去的東西（載入完的圖片、AI 的結果）照樣留著
+     * （2026-11-23 複查：原本整個回到放下手指之前，縮放時載入完的圖片也被拿掉、重做也找不回）
+     */
+    type Gesture = {
+      tool: Tool;
+      /** 放下第一根手指時的復原、重做紀錄：只有手指改了東西時整個換回去（重做紀錄、滿 60 筆時被擠掉的那一筆都照舊） */
+      undo: string[];
+      redo: string[];
+      /** 手指記下的復原步驟、新增的物件、移動（每個物件移動前在畫布上的位置；多選時是每一個成員） */
+      fingerEntries: Set<string>;
+      fingerAdded: FabricObject[];
+      fingerMoves: Array<{ target: FabricObject; matrix: ReturnType<FabricObject["calcTransformMatrix"]> }>;
+      /** 這段時間別的地方記下的復原步驟（圖片載入完放上去等） */
+      otherChanges: number;
+    };
+    let gesture: Gesture | null = null;
+    /** Fabric 正在處理交給它的手指事件：這時候的變更是手指做的（事件傳到 window 時 Fabric 已經處理完） */
+    let fingerDispatch = false;
+    const afterDispatch = (e: TouchEvent) => {
+      fingerDispatch = false;
+      // 沒有變成兩指縮放、手指都放開了：這次的手勢結束
+      if (!pinch && e.touches.length === 0) gesture = null;
+    };
+    let pinch: { dist: number; zoom: number; anchor: ReturnType<typeof sceneAt> } | null = null;
+    const touchPair = (t: TouchList) => {
+      const a = t[0];
+      const b = t[1];
+      return { dist: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)), x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        if (!pinch) {
+          gesture = { tool: toolRef.current, undo: undoStack.current.slice(), redo: redoStack.current.slice(), fingerEntries: new Set(), fingerAdded: [], fingerMoves: [], otherChanges: 0 };
+          fingerDispatch = true;
+        }
+        return;
+      }
+      e.stopPropagation();
+      e.preventDefault();
+      const p = touchPair(e.touches);
+      pinch = { dist: p.dist, zoom: currentZoom(), anchor: sceneAt(p.x, p.y) };
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (!pinch) {
+        fingerDispatch = true;
+        return;
+      }
+      e.stopPropagation();
+      e.preventDefault();
+      if (e.touches.length < 2) return;
+      const p = touchPair(e.touches);
+      // 兩指中間的那一點跟著手指走：縮放和移動一起
+      schedule(clampZoom((pinch.zoom * p.dist) / pinch.dist, sizeRef.current), { clientX: p.x, clientY: p.y, scene: pinch.anchor.scene });
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!pinch) {
+        fingerDispatch = true;
+        return;
+      }
+      if (e.touches.length > 0) {
+        // 還有手指在畫面上：繼續是縮放（剩一根手指時也不交給 Fabric）
+        e.stopPropagation();
+        if (e.touches.length >= 2) {
+          const p = touchPair(e.touches);
+          pinch = { dist: p.dist, zoom: currentZoom(), anchor: sceneAt(p.x, p.y) };
+        }
+        return;
+      }
+      // 手指都放開：讓 Fabric 收到放開（結束它那邊的狀態，這時候記下的也算手指的），再撤回第一根手指做的
+      pinch = null;
+      fingerDispatch = true;
+      const g = gesture;
+      setTimeout(() => void revertGesture(g), 0);
+    };
+    const revertGesture = async (g: Gesture | null) => {
+      if (!g || canvasRef.current !== canvas) return;
+      setTool(g.tool);
+      if (!g.fingerEntries.size && !g.fingerAdded.length && !g.fingerMoves.length) return; // 手指沒有改到東西
+      if (!g.otherChanges) {
+        // 只有手指改了東西：復原、重做紀錄整個換回放下手指之前，畫布回到那時候
+        undoStack.current = g.undo;
+        redoStack.current = g.redo;
+        restoring.current = true;
+        try {
+          await loadHistory(canvas, g.undo[g.undo.length - 1]);
+        } finally {
+          restoring.current = false;
+        }
+      } else {
+        // 縮放時別的地方也放了東西：只拿掉手指加的、把手指移動的放回原位，其他的留著。
+        // 先拆開多選（圖片載入完改選新圖時多選已經拆開，成員停在拖曳後的位置），再把每一個物件放回原本在畫布上的位置
+        restoring.current = true;
+        try {
+          canvas.discardActiveObject();
+          for (const m of g.fingerMoves) {
+            util.applyTransformToObject(m.target, m.matrix);
+            m.target.setCoords();
+          }
+          for (const o of g.fingerAdded) canvas.remove(o);
+        } finally {
+          restoring.current = false;
+        }
+        // 復原紀錄：這段時間記下的步驟（裡面可能有手指還沒畫完的形狀、拖到一半的位置）合成一步，就是現在的樣子；
+        // 按一次復原回到放下手指之前（縮放時放上去的東西一起拿掉）。重做紀錄照新的動作清掉（2026-11-23 複查）
+        undoStack.current = [...g.undo, historyJson(canvas)];
+        if (undoStack.current.length > 60) undoStack.current.shift();
+        redoStack.current = [];
+        canvas.requestRenderAll();
+      }
+      setSel(null);
+      setHistoryInfo({ canUndo: undoStack.current.length > 1, canRedo: redoStack.current.length > 0 });
+    };
+    host.addEventListener("touchstart", onTouchStart, { capture: true, passive: false });
+    host.addEventListener("touchmove", onTouchMove, { capture: true, passive: false });
+    host.addEventListener("touchend", onTouchEnd, { capture: true });
+    host.addEventListener("touchcancel", onTouchEnd, { capture: true });
+    for (const t of ["touchstart", "touchmove", "touchend", "touchcancel"] as const) window.addEventListener(t, afterDispatch);
+    // 手指新增的物件、開始移動的物件（移動前的樣子）
+    canvas.on("object:added", (opt) => {
+      if (gesture && fingerDispatch && !restoring.current) gesture.fingerAdded.push(opt.target);
+    });
+    canvas.on("before:transform", (opt) => {
+      if (!gesture || !fingerDispatch) return;
+      // 多選：記下每一個成員在畫布上的位置（之後多選可能被拆開，只記多選本身會放不回去；2026-11-23 複查）
+      const t = opt.transform.target;
+      for (const o of t instanceof ActiveSelection ? t.getObjects() : [t]) gesture.fingerMoves.push({ target: o, matrix: o.calcTransformMatrix() });
+    });
 
     const snapshot = () => {
       if (restoring.current) return;
-      undoStack.current.push(JSON.stringify(canvas.toObject(["wbData"])));
+      const json = historyJson(canvas);
+      undoStack.current.push(json);
+      if (gesture) {
+        if (fingerDispatch) gesture.fingerEntries.add(json);
+        else gesture.otherChanges++;
+      }
       if (undoStack.current.length > 60) undoStack.current.shift();
       redoStack.current = [];
       setHistoryInfo({ canUndo: undoStack.current.length > 1, canRedo: false });
@@ -278,8 +633,9 @@ export default function FigureEditor(props: FigureEditorProps) {
           // agent 畫的圖或 AI 產圖：整張當成一個可移動、縮放的底圖
           const svg = stripFigureMeta(props.initialSvg);
           const img = await FabricImage.fromURL(svgDataUrl(svg));
-          const scale = Math.min(1, (W - 40) / (img.width || W), (H - 40) / (img.height || H));
-          img.set({ left: W / 2, top: H / 2, originX: "center", originY: "center", scaleX: scale, scaleY: scale });
+          const { width: w, height: h } = sizeRef.current;
+          const scale = Math.min(1, (w - 40) / (img.width || w), (h - 40) / (img.height || h));
+          img.set({ left: w / 2, top: h / 2, originX: "center", originY: "center", scaleX: scale, scaleY: scale });
           canvas.add(img);
         }
         canvas.backgroundColor = "#ffffff";
@@ -288,7 +644,7 @@ export default function FigureEditor(props: FigureEditorProps) {
         setError(`載入圖檔失敗：${(e as Error).message}`);
       } finally {
         restoring.current = false;
-        undoStack.current = [JSON.stringify(canvas.toObject(["wbData"]))];
+        undoStack.current = [historyJson(canvas)];
         setHistoryInfo({ canUndo: false, canRedo: false });
       }
     })();
@@ -323,6 +679,9 @@ export default function FigureEditor(props: FigureEditorProps) {
         return;
       }
       if (!obj) return;
+      // 拉形狀時的預覽：不記進復原步驟、不存進圖檔（拉的時候剛好有圖片放上畫布，那一步不會帶著預覽；
+      // 復原再重做也不會多出一個 1×1 的形狀。2026-11-23 複查）。拉完時才變成真的形狀
+      obj.excludeFromExport = true;
       restoring.current = true; // 拖曳過程不要記 undo
       canvas.add(obj);
       restoring.current = false;
@@ -349,7 +708,8 @@ export default function FigureEditor(props: FigureEditorProps) {
       restoring.current = false;
       const tiny = obj instanceof Line ? Math.hypot((obj.x2 ?? 0) - (obj.x1 ?? 0), (obj.y2 ?? 0) - (obj.y1 ?? 0)) < 4 : (obj.width ?? 0) < 3 && (obj.height ?? 0) < 3;
       if (tiny) return;
-      obj.set({ selectable: true, evented: true });
+      // 矩形、圓直接用預覽當成畫好的形狀：從這裡開始要存進圖檔
+      obj.set({ selectable: true, evented: true, excludeFromExport: false });
       let created: FabricObject = obj;
       const t = toolRef.current;
       const s = styleRef.current;
@@ -469,6 +829,12 @@ export default function FigureEditor(props: FigureEditorProps) {
     window.addEventListener("keydown", onKey);
     return () => {
       ro.disconnect();
+      host.removeEventListener("wheel", onWheel);
+      host.removeEventListener("touchstart", onTouchStart, { capture: true });
+      host.removeEventListener("touchmove", onTouchMove, { capture: true });
+      host.removeEventListener("touchend", onTouchEnd, { capture: true });
+      host.removeEventListener("touchcancel", onTouchEnd, { capture: true });
+      for (const t of ["touchstart", "touchmove", "touchend", "touchcancel"] as const) window.removeEventListener(t, afterDispatch);
       window.removeEventListener("paste", onPaste);
       window.removeEventListener("keydown", onKey);
       aiAbort.current?.abort(); // 關掉視窗：還沒完成的 AI 產圖／美化一併取消
@@ -542,11 +908,11 @@ export default function FigureEditor(props: FigureEditorProps) {
   const undo = async () => {
     const canvas = canvasRef.current;
     if (!canvas || undoStack.current.length < 2) return;
-    redoStack.current.push(undoStack.current.pop()!);
+    const undone = undoStack.current.pop()!;
+    redoStack.current.push(undone);
     restoring.current = true;
-    await canvas.loadFromJSON(JSON.parse(undoStack.current[undoStack.current.length - 1]));
-    canvas.forEachObject(prepareObject);
-    canvas.requestRenderAll();
+    // 復原改大小那一步：「保留整張畫布」回到改之前
+    await loadHistory(canvas, undoStack.current[undoStack.current.length - 1], keepFullIn(undone, "wbKeepFullBefore"));
     restoring.current = false;
     setSel(null);
     setHistoryInfo({ canUndo: undoStack.current.length > 1, canRedo: true });
@@ -558,9 +924,8 @@ export default function FigureEditor(props: FigureEditorProps) {
     const next = redoStack.current.pop()!;
     undoStack.current.push(next);
     restoring.current = true;
-    await canvas.loadFromJSON(JSON.parse(next));
-    canvas.forEachObject(prepareObject);
-    canvas.requestRenderAll();
+    // 重做改大小那一步：「保留整張畫布」照改之後
+    await loadHistory(canvas, next, keepFullIn(next, "wbKeepFull"));
     restoring.current = false;
     setSel(null);
     setHistoryInfo({ canUndo: true, canRedo: redoStack.current.length > 0 });
@@ -682,11 +1047,14 @@ export default function FigureEditor(props: FigureEditorProps) {
     const img = await FabricImage.fromURL(url);
     if (opts.signal?.aborted || canvasRef.current !== canvas) return false;
     const frac = opts.maxFrac ?? 0.9;
-    const scale = Math.min(1, (W * frac) / (img.width || W), (H * frac) / (img.height || H));
+    const { width: w, height: h } = sizeRef.current;
+    const scale = Math.min(1, (w * frac) / (img.width || w), (h * frac) / (img.height || h));
     const prev = opts.replace;
+    // 新放的放在畫面中間（放大後捲到別處時，放在看得到的地方）
+    const at = prev ? null : placeCenter();
     img.set({
-      left: prev ? prev.left : W / 2,
-      top: prev ? prev.top : H / 2,
+      left: prev ? prev.left : at!.x,
+      top: prev ? prev.top : at!.y,
       originX: prev ? prev.originX : "center",
       originY: prev ? prev.originY : "center",
       scaleX: scale,
@@ -711,8 +1079,10 @@ export default function FigureEditor(props: FigureEditorProps) {
       setError("畫布是空的，沒有東西可以存。");
       return;
     }
-    // 預設裁掉空白邊：只存內容的範圍（加一點留白）；畫布本身照舊，按兩下重新編輯時內容不變
-    const box = (keepFull ? null : trimmedBox(canvas)) ?? { x: 0, y: 0, width: W, height: H };
+    // 預設裁掉空白邊：只存內容的範圍（加一點留白）；畫布本身照舊，按兩下重新編輯時內容不變。
+    // 寬高、範圍都是畫布單位：和目前放大幾倍無關
+    const s = sizeRef.current;
+    const box = (keepFull ? null : trimmedBox(canvas, s)) ?? { x: 0, y: 0, width: s.width, height: s.height };
     const svg = canvas.toSVG({ suppressPreamble: true, width: String(box.width), height: String(box.height), viewBox: box } as never);
     const meta: FigureMeta = {
       format: "wb-figure",
@@ -720,11 +1090,32 @@ export default function FigureEditor(props: FigureEditorProps) {
       origin: "editor",
       caption: caption.trim() || "圖",
       ...(keepFull ? { fullCanvas: true } : {}),
+      canvas: { width: s.width, height: s.height },
       fabric: canvas.toObject(["wbData"]),
       createdBy: "student",
       createdAt: new Date().toISOString(),
     };
     props.onSave(wrapFigure(svg, meta), meta.caption!);
+  };
+
+  /**
+   * 📐 畫布大小：已經畫好的東西位置、大小都不動（從左上角算）；超出畫布的照樣留著，存檔時看不到，提示有幾個。
+   * 改了就勾選「保留整張畫布」（要的是固定大小；可以再取消）。算一個復原步驟
+   */
+  const resizeCanvas = (next: CanvasSize) => {
+    const canvas = canvasRef.current;
+    setPanel(null);
+    if (!canvas) return;
+    const s = { width: clampSide(next.width, sizeRef.current.width), height: clampSide(next.height, sizeRef.current.height) };
+    if (s.width === sizeRef.current.width && s.height === sizeRef.current.height) return;
+    applySize(s);
+    keepFullBeforeResize.current = keepFullRef.current; // 這一步記下改之前的勾選（復原時回到它）
+    keepFullRef.current = true; // 和勾選之後
+    setKeepFull(true);
+    const outside = objectsOutside(canvas, s);
+    setError(outside ? `有 ${outside} 個物件超出畫布，存檔時看不到超出的部分；可以把它們移回畫布裡。` : null);
+    canvas.fire("object:modified", {} as never); // 一個復原步驟（記下新的大小）
+    keepFullBeforeResize.current = null;
   };
 
   // ---- 裁切圖片（原圖保留在圖片物件裡，之後可以再調整）----
@@ -827,7 +1218,8 @@ export default function FigureEditor(props: FigureEditorProps) {
       if (mode === "beautify") {
         const canvas = canvasRef.current!;
         canvas.discardActiveObject();
-        const svg = canvas.toSVG();
+        // 整張畫布照 100% 送出（和目前放大幾倍無關）
+        const svg = canvas.toSVG(fullSvgOptions(sizeRef.current) as never);
         reference = (await svgToPngDataUrl(svg, 1)) ?? undefined;
       }
       if (signal.aborted) return;
@@ -1057,6 +1449,23 @@ export default function FigureEditor(props: FigureEditorProps) {
             ▦ 方格：{GRID_LABEL[grid]}
           </button>
         </div>
+        <div className="fe-group">
+          <button type="button" className="fe-tool" onClick={() => setPanel("size")} title="畫布大小：存成圖檔的大小">
+            📐 {size.width}×{size.height}
+          </button>
+          <button type="button" className="fe-tool" onClick={() => zoomStep(-1)} disabled={zoomShown <= MIN_ZOOM + 1e-3} title="縮小（Ctrl＋滾輪；觸控螢幕兩指縮放）" aria-label="縮小">
+            －
+          </button>
+          <button type="button" className="fe-tool fe-zoom-value" onClick={() => zoomTo(1, viewCenterAnchor())} title="目前的顯示比例（按一下回到 100%）">
+            {Math.round(zoomShown * 100)}%
+          </button>
+          <button type="button" className="fe-tool" onClick={() => zoomStep(1)} disabled={zoomShown >= zoomLimit(size) - 1e-3} title="放大（Ctrl＋滾輪；觸控螢幕兩指縮放）" aria-label="放大">
+            ＋
+          </button>
+          <button type="button" className={`fe-tool ${zoomFit ? "on" : ""}`} onClick={() => zoomTo("fit")} title="整張畫布放進視窗（最大 100%）">
+            符合視窗
+          </button>
+        </div>
       </div>
 
       <SelectionBar
@@ -1072,8 +1481,11 @@ export default function FigureEditor(props: FigureEditorProps) {
         onCrop={startCrop}
         poly={polyActions}
       />
-      <div className="fe-canvas-host" ref={hostRef}>
-        <canvas ref={canvasElRef} />
+      {/* 畫布區：佔滿視窗剩下的高度；放大後在 host 裡捲動，「AI 產圖中」蓋住看得到的範圍 */}
+      <div className="fe-stage">
+        <div className="fe-canvas-host" ref={hostRef}>
+          <canvas ref={canvasElRef} />
+        </div>
         {busy && <div className="fe-busy">{busy}</div>}
       </div>
       <p className="fe-hint">提示：雙擊公式、坐標軸、科學繪圖可以重新設定；線與多邊形在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；可以直接貼上（Ctrl/⌘+V）圖片。</p>
@@ -1084,6 +1496,7 @@ export default function FigureEditor(props: FigureEditorProps) {
         </div>
       )}
 
+      {panel === "size" && <CanvasSizePanel size={size} onCancel={closePanel} onOk={resizeCanvas} />}
       {panel === "latex" && (
         <LatexPanel key={`latex-${panelSeq}`} initial={editing?.wbData?.kind === "latex" ? editing.wbData.tex : ""} onCancel={closePanel} onOk={(tex, size) => void insertLatex(tex, size)} />
       )}
@@ -1156,6 +1569,50 @@ export default function FigureEditor(props: FigureEditorProps) {
 }
 
 // ---------------------------------------------------------------------------
+
+/** 📐 畫布大小：常用的大小，或自訂寬高（200～2000） */
+function CanvasSizePanel(props: { size: CanvasSize; onOk(size: CanvasSize): void; onCancel(): void }) {
+  const [w, setW] = useState(String(props.size.width));
+  const [h, setH] = useState(String(props.size.height));
+  const next = { width: clampSide(Number(w), props.size.width), height: clampSide(Number(h), props.size.height) };
+  return (
+    <div className="fe-panel" role="dialog" aria-label="畫布大小">
+      <h4>📐 畫布大小</h4>
+      <div className="fe-row chips">
+        {CANVAS_PRESETS.map((p) => (
+          <button
+            key={p.label}
+            type="button"
+            className={`chip ${next.width === p.width && next.height === p.height ? "on" : ""}`}
+            onClick={() => {
+              setW(String(p.width));
+              setH(String(p.height));
+            }}
+          >
+            {p.label} {p.width}×{p.height}
+          </button>
+        ))}
+      </div>
+      <div className="fe-row">
+        <label>
+          寬 <input type="number" min={CANVAS_MIN} max={CANVAS_MAX} step={10} value={w} onChange={(e) => setW(e.target.value)} aria-label="寬" />
+        </label>
+        <span>×</span>
+        <label>
+          高 <input type="number" min={CANVAS_MIN} max={CANVAS_MAX} step={10} value={h} onChange={(e) => setH(e.target.value)} aria-label="高" />
+        </label>
+        <span className="muted small">
+          （{CANVAS_MIN}～{CANVAS_MAX}）
+        </span>
+      </div>
+      <p className="muted small">已經畫好的東西位置、大小都不動（從左上角算），超出畫布的部分存檔時看不到。改了會勾選「保留整張畫布」，存成的圖就是這個大小。</p>
+      <div className="fe-row end">
+        <button type="button" className="btn" onClick={props.onCancel}>取消</button>
+        <button type="button" className="btn primary" onClick={() => props.onOk(next)}>套用</button>
+      </div>
+    </div>
+  );
+}
 
 function LatexPanel(props: { initial: string; onOk(tex: string, size: number): void; onCancel(): void }) {
   const [tex, setTex] = useState(props.initial || "");

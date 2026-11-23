@@ -33,10 +33,9 @@ export function inlineAnimation(svgText: string): SVGSVGElement | null {
   prefixIds(root, `wbanim${++seq}_`);
   const svg = document.importNode(root, true) as unknown as SVGSVGElement;
   svg.classList.add("cm-anim-svg");
-  // 和 <img> 一樣：不超過原本大小、欄寬、640px，高度不超過 460px（依比例）
+  // 和 <img> 一樣：照原本的大小，只限制不超過欄寬（依比例）
   const { width: w, height: h } = svgIntrinsicSize({ width: svg.getAttribute("width"), height: svg.getAttribute("height"), viewBox: svg.getAttribute("viewBox") }, { width: 480, height: 360 });
-  const max = Math.min(w, 640, (460 * w) / h);
-  svg.style.width = `min(100%, ${Math.round(max)}px)`;
+  svg.style.width = `min(100%, ${Math.round(w)}px)`;
   svg.style.height = "auto";
   svg.style.aspectRatio = `${w} / ${h}`;
   svg.setAttribute("role", "img");

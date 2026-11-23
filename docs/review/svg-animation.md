@@ -129,7 +129,7 @@ npm run build
   - `DOMParser` 解析（先拿掉 metadata）；不是 SVG、有 parsererror 時回傳 null。
   - 清理：拿掉 `script`、`foreignObject`、`iframe`、`object`、`embed`、`a`、`style`、`metadata`、`use` 等元素與非 SVG 命名空間的元素；拿掉 `on*` 屬性；`href`／`xlink:href` 只留 `#id` 與 `data:image/(png|jpeg|gif|webp)`；屬性值裡有 `url(` 指到外面或 `javascript:` 的拿掉；動畫元素的 `attributeName` 是 href、on…、style 的整個拿掉。
   - id 加上每張圖不同的前綴（`wbanim<序號>-`），`href="#…"` 與 `url(#…)` 跟著改。
-  - 大小和 `<img>` 一樣：寬度 `min(100%, min(原寬, 640, 460×寬/高))`，`aspect-ratio` 依原比例。
+  - 大小和 `<img>` 一樣：寬度 `min(100%, min(原寬, 640, 460×寬/高))`，`aspect-ratio` 依原比例。（2026-11-23 起拿掉 640、460 的上限：寬度 `min(100%, 原寬)`，見 SPEC §11.2「畫布大小」）
 - `animationControls`：「⏸ 暫停／▶ 播放」（`pauseAnimations`／`unpauseAnimations`）、「⟲ 重播」（`setCurrentTime(0)`＋`unpauseAnimations`）。按鈕的 `mousedown` 取消預設、`click` 不往上傳（不會把游標移進原始碼）。
 - 閱讀模式照舊用 `<img>`（SMIL 在 `<img>` 裡會自己播，已在瀏覽器確認）。
 - `openEditor`：動畫圖按「✎ 編輯圖」改成開「🎞 動畫」說明視窗（「這是 AI 做的動畫（一輪 N 秒），不能用圖案視窗編輯」「想改的話可以請 AI 修改」），不開圖案視窗（圖案視窗會把它變成靜態圖）。

@@ -379,6 +379,13 @@ describe("白板內嵌播放（animPlayer）", () => {
     expect(svg.style.aspectRatio).toBe("200 / 100");
   });
 
+  it("大的動畫照原本的大小，只限制不超過欄寬（2026-11-23 拿掉最寬 640、最高 460 的上限）", () => {
+    const big = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900"><circle cx="600" cy="450" r="100"><animate attributeName="r" from="100" to="200" dur="2s" repeatCount="indefinite"/></circle></svg>`;
+    const svg = inlineAnimation(big)!;
+    expect(svg.style.width).toBe("min(100%, 1200px)");
+    expect(svg.style.aspectRatio).toBe("1200 / 900");
+  });
+
   it("不是 SVG 回傳 null；metadata 不會留在白板上", () => {
     expect(inlineAnimation("<html><body>x</body></html>")).toBeNull();
     expect(inlineAnimation("<svg")).toBeNull();
