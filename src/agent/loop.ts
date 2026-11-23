@@ -516,6 +516,7 @@ function toolOptions(opts: RunOptions): ToolOptions {
     imageGen: opts.imageGen !== false,
     extra: opts.host.extraTools?.defs,
     attachments: !!opts.host.attachments,
+    python: !!opts.host.python,
     video: !!opts.host.videoFile,
     viewVideo: !!opts.host.viewVideo,
     vfs: !!opts.host.vfs,

@@ -24,6 +24,10 @@ export interface Settings {
   readLimit: number;
   /** 上下文壓縮門檻（token，SPEC §12.8）：有效門檻 = min(這個值, 模型上下文長度 × 80%) */
   contextLimit: number;
+  /** Python 資料分析（SPEC §12.9）：每次執行的時間上限（秒） */
+  pythonTimeout: number;
+  /** Python 資料分析：每輪對話最多執行幾次 */
+  pythonMaxRuns: number;
   /** 語音輸入（SPEC §12.6）：browser = 瀏覽器內建（免費、即時）；asr = 錄音後送 AI 語音辨識模型 */
   speechMode: "browser" | "asr";
   asrModel: string;
@@ -83,6 +87,8 @@ export const DEFAULT_SETTINGS: Settings = {
   mentorModel: "",
   readLimit: 8000,
   contextLimit: 128000,
+  pythonTimeout: 60,
+  pythonMaxRuns: 8,
   speechMode: "browser",
   asrModel: "qwen/qwen3-asr-1.7b",
   videoInput: "frames",
@@ -214,6 +220,20 @@ export const READ_LIMIT_RANGE = { min: 2000, max: 100000 } as const;
 export function readLimit(s: Settings): number {
   const n = Number(s.readLimit);
   return Number.isFinite(n) ? Math.min(READ_LIMIT_RANGE.max, Math.max(READ_LIMIT_RANGE.min, Math.round(n))) : DEFAULT_SETTINGS.readLimit;
+}
+
+/** Python 每次執行的時間上限（秒）：範圍 10～600（SPEC §12.9） */
+export const PYTHON_TIMEOUT_RANGE = { min: 10, max: 600 } as const;
+export function pythonTimeout(s: Settings): number {
+  const n = Number(s.pythonTimeout);
+  return Number.isFinite(n) ? Math.min(PYTHON_TIMEOUT_RANGE.max, Math.max(PYTHON_TIMEOUT_RANGE.min, Math.round(n))) : DEFAULT_SETTINGS.pythonTimeout;
+}
+
+/** Python 每輪對話最多執行幾次：範圍 1～30（SPEC §12.9） */
+export const PYTHON_RUNS_RANGE = { min: 1, max: 30 } as const;
+export function pythonMaxRuns(s: Settings): number {
+  const n = Number(s.pythonMaxRuns);
+  return Number.isFinite(n) ? Math.min(PYTHON_RUNS_RANGE.max, Math.max(PYTHON_RUNS_RANGE.min, Math.round(n))) : DEFAULT_SETTINGS.pythonMaxRuns;
 }
 
 /** 上下文壓縮門檻（token）：範圍 16k～2M（SPEC §12.8） */

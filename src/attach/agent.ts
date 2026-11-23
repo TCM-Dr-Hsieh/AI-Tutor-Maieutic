@@ -186,7 +186,9 @@ export function attachmentFiles(store: FileStore, dir: string, all: Attachment[]
       const r = await access.view(a.id, o.page, o.image);
       return r.image ? { label: r.text, dataUrl: r.image.dataUrl } : r.text;
     };
-    if (a.kind === "image") return { path, title: attachmentLabel(a), view };
+    // 原檔（Python 資料分析用）
+    const bytes = () => readAttachmentBytes(store, dir, a.path);
+    if (a.kind === "image") return { path, title: attachmentLabel(a), view, bytes };
     if (a.kind === "video") return { path, title: attachmentLabel(a), video: { kind: "file", store: joinPath(dir, a.path), duration: a.duration } };
     return {
       path,
@@ -198,6 +200,7 @@ export function attachmentFiles(store: FileStore, dir: string, all: Attachment[]
         return `${docText(doc)}${imgs}`;
       },
       view: a.kind === "pdf" || (a.images ?? 0) > 0 ? view : undefined,
+      bytes,
       unsearchable: a.kind === "pdf" && a.blankPages?.length ? `${path} 第 ${a.blankPages.join("、")} 頁` : undefined,
     };
   });

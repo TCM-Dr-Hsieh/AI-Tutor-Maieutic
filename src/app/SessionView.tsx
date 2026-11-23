@@ -73,7 +73,11 @@ import { modelCapabilities } from "../agent/openrouter";
 import { describeFigure, figureKind } from "../figure/figureSummary";
 import { agentImageGenerator, makeFigureAi, type ImageSetting } from "./figureAi";
 import type { LectureImageSource } from "../components/ImageFlows";
-import { maxSteps, readLimit, roleModel, semanticConfig } from "../lib/settings";
+import { maxSteps, pythonMaxRuns, pythonTimeout, readLimit, roleModel, semanticConfig } from "../lib/settings";
+import { createPythonAccess, outputsMount } from "../python/access";
+import { cacheAvailable as pythonAvailable } from "../python/cache";
+import { PythonEngine } from "../python/runtime";
+import { downloadOutput } from "../python/download";
 import { guardedEmbed } from "../session/indexJobs";
 import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
 import { attemptDir, openAttempt, saveAttempt, SaveConflictError, uid } from "../session/attempts";
@@ -85,7 +89,7 @@ import { Vfs } from "../agent/vfs";
 import { courseMount, thisMount } from "../session/vfsMounts";
 import { videoCounts } from "../session/videoText";
 import { readScratchpad, scratchpadAccess } from "../session/scratchpad";
-import { stoppedMessage, STOPPED_HISTORY_REPLY } from "../session/stopped";
+import { interruptedMessage, outputsField, STOPPED_HISTORY_REPLY } from "../session/stopped";
 import { allAttachments, removeAttachments, retryPendingRemovals } from "../attach/store";
 import type { PendingFile } from "./ChatAttachments";
 import { imagesAsDataUrls, loadOverrides, loadSessionMaterial, saveSessionGuidance, type SessionMaterial } from "../session/material";
@@ -187,6 +191,8 @@ export default function SessionView(props: SessionViewProps) {
   /** 已經排進佇列的存檔筆數（切走前等到最後一筆：第 66 輪審查） */
   const saveCount = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  /** 這一刷的 Python（SPEC §12.9）：變數在這一刷裡一直留著，換刷、關掉時結束 */
+  const pythonRef = useRef<PythonEngine | null>(null);
   const busyRef = useRef(false);
   const figureUrls = useRef<Record<string, string>>({});
   const propsRef = useRef(props);
@@ -202,6 +208,14 @@ export default function SessionView(props: SessionViewProps) {
   const currentImage = () => imageSetting.current;
   /** 這一刷的資料夾（附件存在 attachments/） */
   const dir = attemptDir(projectId, session, attempt.id);
+  // 換刷、關掉這一刷：結束這一刷的 Python（變數清空）
+  useEffect(
+    () => () => {
+      pythonRef.current?.dispose();
+      pythonRef.current = null;
+    },
+    [dir],
+  );
   const attachUi = useMemo(() => attachmentUi(store, dir), [store, dir]);
   // 較早的對話摘要（SPEC §12.8 第 2 階段）：對話中顯示「已摘要」的位置與內容
   const [summary, setSummary] = useState<ConversationSummary | null>(null);
@@ -880,6 +894,8 @@ export default function SessionView(props: SessionViewProps) {
     let startQuizAfter = false;
     /** 這一輪的步驟（停止時保留已經完成的部分） */
     const turnTrace: AgentTraceItem[] = [];
+    /** 這一輪 Python 產生的檔案（outputs/ 裡的相對路徑） */
+    const turnOutputs: string[] = [];
     try {
       const input = { ...promptInput(m), lectures: await promptLectures() };
       const ctx = buildContext(input);
@@ -972,10 +988,24 @@ export default function SessionView(props: SessionViewProps) {
         [
           courseMount(store, projectId, pack, "/course", packImage),
           thisMount({ store, dir, chat: () => attRef.current?.chat ?? [], assistant: "家教", attachments: () => all, renderPdfPage: renderPdfPageForAi }),
+          outputsMount(store, dir),
         ],
         limit,
       );
       host.vfs = vfs;
+      // Python 資料分析（SPEC §12.9）：檔案從虛擬檔案系統帶入，產生的檔案存在這一刷的 outputs/（這一輪的列在回覆下面，可以下載）
+      if (pythonAvailable())
+        host.python = createPythonAccess({
+          store,
+          dir,
+          engine: (pythonRef.current ??= new PythonEngine()),
+          vfs: () => vfs,
+          settings: () => ({ timeout: pythonTimeout(conn.settings), maxRuns: pythonMaxRuns(conn.settings), readLimit: limit }),
+          onStatus: (s) => setBusyLabel(s ?? undefined),
+          signal: () => conn.llm.signal,
+          svgToPng: (svg) => svgToPngDataUrl(svg),
+          onOutputs: (paths) => turnOutputs.push(...paths),
+        });
       // 語意搜尋（SPEC §12.8）：設定中開啟、而且這個學習包的索引建立過才提供；剛存的附件先在背景算向量
       const sem = semanticConfig(conn.settings);
       if (sem) {
@@ -1041,12 +1071,11 @@ export default function SessionView(props: SessionViewProps) {
           setLiveTrace((cur) => [...cur, item]);
         },
       });
-      updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, redPen: turnReview, ...(review.checked || review.errors ? { review } : {}) }]);
+      updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, redPen: turnReview, ...(review.checked || review.errors ? { review } : {}), ...outputsField(turnOutputs) }]);
       startQuizAfter = pendingQuiz;
     } catch (e) {
-      const err = e as Error;
-      const stopped = err.name === "AbortError";
-      updateChat((c) => [...c, stopped ? stoppedMessage(turnTrace) : { id: uid(), role: "assistant", text: t("chat.error", { message: err.message }), time: new Date().toISOString(), error: true }]);
+      // 停止、出錯時，Python 已經存好的檔案照樣附上（才有下載按鈕）
+      updateChat((c) => [...c, interruptedMessage(e as Error, turnTrace, outputsField(turnOutputs))]);
     } finally {
       end();
     }
@@ -1260,6 +1289,7 @@ export default function SessionView(props: SessionViewProps) {
         summary={summary}
         busy={busy}
         busyLabel={busyLabel}
+        onDownloadOutput={(rel) => void downloadOutput(store, dir, rel).catch((e) => setBanner((e as Error).message))}
         liveTrace={liveTrace}
         hasKey={ai.hasKey}
         actions={actions}

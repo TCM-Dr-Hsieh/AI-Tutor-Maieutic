@@ -193,6 +193,13 @@ const BOARD_MODULE = `
 - 只記重點，不要抄講義或對話；整理（rewrite）時刪掉已經處理完的項目。不需要每一輪都寫。
 - 學生看不到塗鴉牆，不要在回覆裡提到它。
 
+═══ Python 資料分析 ═══
+- 有 run_python 時，可以在 App 內建的 Python 分析資料：學生附上的表格（Excel、CSV）、實驗數據的統計與圖表、整理文件（Word、PDF 的文字與表格）、進階數學（SymPy 的積分、極限、微分方程）。一般的驗算照舊用 calculate（比較快）。
+- 檔案用 files 帶入（例如 ["/this/attachments/數據.xlsx"]），在 Python 裡是 /data/this/attachments/數據.xlsx。先看資料長什麼樣（df.head()、df.dtypes）再分析；只 print 需要的部分。
+- 表格、圖要放上白板時：在 Python 裡用 wb.table(df, "標題")、wb.figure(title="標題") 存成結果，再用 insert_result 依編號放上白板，不要自己抄表格裡的數字。圖會附給你看，請檢查。
+- 教學原則照舊：學生的作業是自己算（例如自己求平均、自己畫圖）時，先引導他做，Python 只拿來檢查他算得對不對，不要直接算給他。學生要分析自己的資料（實驗、專題）時可以幫他算，並解釋每個數字的意思。
+- 出錯時看錯誤訊息修正程式再試；每一輪執行的次數有上限。做不到的事（需要網路、清單外的套件、處理影片），在 reply 老實說明，可以建議改用 Claude Code 或 Codex。
+
 ═══ 工具使用 ═══
 - 工具參數是 JSON：字串裡的 LaTeX 反斜線一定要寫成兩個（例如 "$\\\\frac{1}{2}$"），換行用 \\n。
 - 每一輪一定要用 reply 結束；reply 是學生唯一看得到的訊息。

@@ -6,7 +6,10 @@ import katex from "katex";
 import "katex/contrib/mhchem";
 import { applyLineOps, parseLineNumber, splitLines, type LineEditPlan } from "../lib/lineOps";
 import { FIGURE_DSL_GUIDE, renderFigure, type FigureSpec } from "../figure/dsl";
-import { FIGURE_LINE_RE, figureMarkdown, newFigurePath, readFigureMeta, stripFigureMeta, wrapFigure } from "../figure/svgFile";
+import { FIGURE_LINE_RE, figureMarkdown, newFigurePath, readFigureMeta, stripFigureMeta, wrapFigure, type FigureMeta } from "../figure/svgFile";
+import type { PythonAccess } from "../python/types";
+import { markdownTable } from "../python/table";
+import { RESULT_ID_RE } from "../python/types";
 import { animationSettings, animationStrip, isAnimatedSpec, renderAnimatedFigure, stillFigureSvg } from "../figure/animate";
 import type { ToolDef } from "./openrouter";
 import type { CompoundHit } from "../chem/pubchem";
@@ -90,6 +93,8 @@ export interface WhiteboardHost {
   semanticSearch?(args: Record<string, unknown>): Promise<ToolOutcome>;
   /** AI 塗鴉牆（SPEC §12.8）：只給 AI 看 */
   scratchpad?: { update(mode: string, text: string): Promise<ToolOutcome> };
+  /** Python 資料分析（SPEC §12.9）：run_python、insert_result */
+  python?: PythonAccess;
 }
 
 export interface ToolOutcome {
@@ -136,6 +141,8 @@ export interface ToolOptions {
   semantic?: boolean;
   /** AI 塗鴉牆（update_scratchpad） */
   scratchpad?: boolean;
+  /** Python 資料分析（run_python；寫入模式另有 insert_result） */
+  python?: boolean;
 }
 
 export interface TurnState extends ToolOptions {
@@ -149,11 +156,13 @@ export interface TurnState extends ToolOptions {
   reviewRejects?: number;
   /** 這一輪的模型能直接看影片 */
   modelVideo?: boolean;
+  /** 這一輪執行了幾次 Python（SPEC §12.9） */
+  pythonRuns?: number;
 }
 
 /** 嚴格模式審查的模式與工具（從講義插入的圖是原始教材，不審查） */
 const REVIEW_MODES: readonly AgentMode[] = ["teach", "step", "reveal", "chat"];
-const REVIEW_TOOLS = new Set(["edit_whiteboard", "draw_figure", "draw_chem", "generate_image", "annotate_image", "edit_image"]);
+const REVIEW_TOOLS = new Set(["edit_whiteboard", "draw_figure", "draw_chem", "generate_image", "annotate_image", "edit_image", "insert_result"]);
 /** 第一次＋重寫 2 次，還是不通過就不寫入 */
 const MAX_REVIEW_REJECTS = 3;
 
@@ -526,6 +535,46 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
       },
     },
   },
+  run_python: {
+    type: "function",
+    function: {
+      name: "run_python",
+      description:
+        "在 App 內建的 Python（Pyodide，Python 3.14）裡執行程式：分析表格（統計、分組、迴歸、檢定）、整理文件（Excel、Word、PDF、文字）、進階數學（SymPy：積分、極限、微分方程）、畫圖表（matplotlib）。在使用者的電腦上執行，不能連網。" +
+        "可以 import：numpy、pandas、matplotlib、scipy、statsmodels、scikit-learn、sympy、seaborn、openpyxl（Excel）、xlrd（.xls）、python-docx（import docx）、pypdf、pdfplumber（PDF 的文字與表格）、pdfminer、lxml、bs4、yaml、regex、networkx、tabulate、jieba（中文斷詞）、opencc（簡繁轉換）；其他套件不能用。第一次用到某些套件時 App 會自動下載。" +
+        "files：這次要用的檔案（虛擬檔案系統的路徑，例如 /this/attachments/成績.xlsx），放在 Python 的 /data/<同一個路徑>（附件是原檔）。" +
+        "存檔寫在目前目錄（/outputs），使用者可以下載；每次執行產生的檔案存在 /this/outputs/run-<n>/（回傳時列出路徑），之後要用就照列出的路徑用 files 帶入。" +
+        "把表格放上白板：wb.table(df, '標題')（最多 200 列）；圖：畫好後 wb.figure(title='標題')（沒存的圖執行完也會自動存）。每份結果有編號，之後用 insert_result 放上白板，數字不要自己抄。" +
+        "變數在同一個對話裡一直留著（像筆記本）；reset: true 先清空。print 的內容會回給你（太長會截斷：只印需要的）。最後一行是運算式時會顯示它的值。",
+      parameters: {
+        type: "object",
+        properties: {
+          code: { type: "string", description: "Python 程式" },
+          files: { type: "array", items: { type: "string" }, description: "這次要用的檔案（虛擬檔案系統的路徑）" },
+          reset: { type: "boolean", description: "先清空變數（預設 false）" },
+        },
+        required: ["code"],
+      },
+    },
+  },
+  insert_result: {
+    type: "function",
+    function: {
+      name: "insert_result",
+      description:
+        "把 run_python 產生的結果（表格、圖，依編號 #3-k7q2m9 這種樣子）放上白板：表格是 Markdown 表格，圖存成白板圖檔。數字由程式直接寫入，不要自己抄表格裡的數字。表格前後的說明另外用 edit_whiteboard 寫。",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "結果編號：run_python 回傳的 # 後面那一串（例如 3-k7q2m9），整串照抄" },
+          insert_before_line: { type: "integer", description: "插在原始第幾行之前（文末用 總行數+1）" },
+          caption: { type: "string", description: "圖說（圖；省略時用結果的標題）；表格：寫在表格上方的粗體標題（省略時不加）" },
+          replace_path: { type: "string", description: "圖：取代白板上這張圖（figures/xxx.svg），例如重畫圖表時；不用 insert_before_line" },
+        },
+        required: ["id"],
+      },
+    },
+  },
   reply: {
     type: "function",
     function: {
@@ -547,7 +596,12 @@ const VFS_TOOLS = ["list", "read", "search", "view"];
 
 export function toolsForMode(mode: AgentMode, opts: ToolOptions = {}): ToolDef[] {
   const readOnly = READ_ONLY_MODES.includes(mode);
-  const attach = [...(opts.attachments && !readOnly ? [TOOL_DEFS.insert_chat_image] : []), ...(opts.video && !readOnly ? [TOOL_DEFS.insert_video] : [])];
+  const attach = [
+    ...(opts.attachments && !readOnly ? [TOOL_DEFS.insert_chat_image] : []),
+    ...(opts.video && !readOnly ? [TOOL_DEFS.insert_video] : []),
+    // Python：分析資料所有模式都能用；把結果放上白板要能寫白板（SPEC §12.9）
+    ...(opts.python ? [TOOL_DEFS.run_python, ...(readOnly ? [] : [TOOL_DEFS.insert_result])] : []),
+  ];
   // 讀資料的工具（虛擬檔案系統）與塗鴉牆：不改白板，所有模式都能用（SPEC §12.8）
   const info = [
     ...(opts.vfs ? VFS_TOOLS.map((n) => TOOL_DEFS[n]) : []),
@@ -660,6 +714,10 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
                 ? "這個模式不能修改白板，不能把圖片放上白板。"
                 : name === "insert_video" && READ_ONLY_MODES.includes(turn.mode)
                 ? "這個模式不能修改白板，不能插入影片；可以在 reply 裡告訴學生影片的哪一講、第幾支、幾分幾秒。"
+                : name === "insert_result" && READ_ONLY_MODES.includes(turn.mode)
+                ? "這個模式不能修改白板，不能把結果放上白板；可以在 reply 裡說明分析的結果。"
+                : name === "run_python" || name === "insert_result"
+                ? "這裡不能使用 Python。"
                 : name === "generate_image" || name === "edit_image"
                 ? "目前沒有產圖模型（免費模式），不能產圖。請改用 draw_figure 畫精確的示意圖，或用文字說明。"
                 : `沒有這個工具：${name}`;
@@ -685,8 +743,20 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
       };
     }
   }
+  if (name === "run_python") {
+    turn.pythonRuns = (turn.pythonRuns ?? 0) + 1;
+    const max = host.python?.maxRuns() ?? 0;
+    if (turn.pythonRuns > max) {
+      return {
+        ok: false,
+        content: `錯誤：這一輪已經執行了 ${max} 次 Python（設定的上限）。請用目前的結果回答，或告訴使用者還差哪些步驟、下一輪再繼續；使用者也可以到設定調高「每輪最多執行次數」。`,
+        summary: "拒絕：本輪 Python 次數已達上限",
+      };
+    }
+  }
   const modifies =
     name === "edit_whiteboard" ||
+    name === "insert_result" ||
     name === "annotate_image" || // 會用新版本取代白板上的圖
     name === "edit_image" ||
     name === "insert_lecture_image" ||
@@ -838,6 +908,12 @@ async function runTool(name: string, args: Record<string, unknown>, host: Whiteb
         return await lookupTool(args, host);
       case "calculate":
         return await calculate(args);
+      case "run_python": {
+        if (!host.python) return { ok: false, content: "錯誤：目前不能使用 Python", summary: "Python 無法使用" };
+        return await host.python.run(args);
+      }
+      case "insert_result":
+        return countEdit(await insertResult(args, host, turn.mode), turn);
       case "red_pen_review": {
         if (!host.redPenReview) return { ok: false, content: "錯誤：目前不能使用紅筆批改", summary: "紅筆批改無法使用" };
         turn.redPenCalls = (turn.redPenCalls ?? 0) + 1;
@@ -1135,6 +1211,47 @@ async function editImage(args: Record<string, unknown>, host: WhiteboardHost, mo
   };
 }
 
+/** insert_result：把 Python 的結果（表格、圖）依編號放上白板（SPEC §12.9） */
+async function insertResult(args: Record<string, unknown>, host: WhiteboardHost, mode: AgentMode): Promise<ToolOutcome> {
+  if (!host.python) return { ok: false, content: "錯誤：目前不能使用 Python", summary: "Python 無法使用" };
+  const id = String(args.id ?? "").trim().replace(/^#/, "");
+  if (!RESULT_ID_RE.test(id)) return { ok: false, content: "錯誤：id 要是結果編號（run_python 回傳的 # 後面那一串，例如 3-k7q2m9）", summary: "insert_result 參數錯誤" };
+  let rec: Awaited<ReturnType<typeof host.python.result>>;
+  try {
+    rec = await host.python.result(id);
+  } catch (e) {
+    return { ok: false, content: `錯誤：讀不到 Python 的結果（${(e as Error).message}），請稍後再試。`, summary: `結果 #${id} 讀不到` };
+  }
+  if (!rec) return { ok: false, content: `錯誤：找不到結果 #${id}。結果編號是 run_python 回傳的 #編號（用 wb.table、wb.figure 存的）；檔案不見了的話請重新執行。`, summary: `找不到結果 #${id}` };
+  const caption = typeof args.caption === "string" ? args.caption.trim() : "";
+  if (rec.kind === "table") {
+    if (args.insert_before_line == null) return { ok: false, content: "錯誤：表格要給 insert_before_line（插在第幾行之前）", summary: "insert_result 參數錯誤" };
+    // 表格由 App 依儲存格的文字產生（儲存格是純文字，不會變成圖片、連結等語法；SPEC §12.9）
+    const header = rec.header ?? [];
+    const cells = rec.cells ?? [];
+    const md = `${caption ? `**${caption.replace(/\n/g, " ")}**\n\n` : ""}${markdownTable(header, cells)}`;
+    const r = insertBlockLine(host, md, args.insert_before_line, `插入 Python 結果 #${id}（表格）`);
+    if (!r.ok) return { ok: false, content: `錯誤：${r.error}`, summary: "插入表格失敗" };
+    return { ok: true, content: `已把結果 #${id}（表格「${rec.title}」，${cells.length} 列 × ${header.length} 欄）放上白板。${r.placed}\n\n${LATEST_BOARD_NOTE}`, summary: `插入 Python 表格 #${id}`, modified: true };
+  }
+  if (!rec.svg) return { ok: false, content: `錯誤：結果 #${id} 的圖讀不到`, summary: `結果 #${id} 讀不到` };
+  if (args.insert_before_line == null && !args.replace_path) return { ok: false, content: "錯誤：圖要給 insert_before_line（插在第幾行之前）或 replace_path（取代白板上的圖）", summary: "insert_result 參數錯誤" };
+  const figCaption = caption || rec.title || "圖";
+  const path = newFigurePath("fig");
+  const meta: FigureMeta = {
+    format: "wb-figure",
+    version: 1,
+    origin: "python",
+    caption: figCaption,
+    python: { code: rec.code, files: rec.files, result: rec.id, title: rec.title },
+    createdBy: "agent",
+    createdAt: new Date().toISOString(),
+  };
+  host.saveFigure(path, wrapFigure(rec.svg, meta));
+  const { placed, modified } = placeFigure(host, path, figCaption, args.insert_before_line, args.replace_path, `插入 Python 結果 #${id}（圖）`, mode);
+  return { ok: modified, content: `結果 #${id}（圖「${rec.title}」）存成 ${path}。${placed}${modified ? `\n\n${LATEST_BOARD_NOTE}` : ""}`, summary: modified ? `插入 Python 圖 #${id}` : "插入圖失敗", modified };
+}
+
 /** 插入獨立一行（圖、影片）：前後留空行，Markdown 才會把它當成獨立段落 */
 function insertBlockLine(host: WhiteboardHost, mdLine: string, insertBefore: unknown, noteVerb: string): { ok: true; placed: string } | { ok: false; error: string } {
   const board = host.getMarkdown();
@@ -1353,6 +1470,8 @@ async function viewFigure(args: Record<string, unknown>, host: WhiteboardHost): 
     info += `\n這是動畫（一輪 ${animationSettings(meta.spec, []).duration} 秒），附圖是 t = 0、D/4、D/2、3D/4 四個時間點。`;
   if (meta?.origin === "dsl" && meta.spec) info += `\n繪圖 spec：\n${JSON.stringify(meta.spec)}`;
   if (meta?.origin === "ai-image" && meta.prompt) info += `\n產圖 prompt：${meta.prompt}`;
+  if (meta?.origin === "python" && meta.python)
+    info += `\nPython 資料分析的圖（結果 #${meta.python.result}「${meta.python.title}」）。產生它的程式（要改圖時改程式重新執行，再用 insert_result 的 replace_path 取代這張圖）：\n${meta.python.code}`;
   if (meta?.origin === "chem" && meta.chem) info += `\n化學圖 JSON（修改後用 draw_chem 並填 replace_path 重畫）：\n${JSON.stringify(meta.chem)}`;
   return { ok: true, content: info, images: png ? [{ label: `圖檔 ${path}`, dataUrl: png }] : undefined, summary: `查看圖 ${path}` };
 }

@@ -52,6 +52,8 @@ export interface ChatPanelProps {
   onClose?(): void;
   /** 紅筆卡片：跳到白板上的那個標記 */
   onJumpMark?(id: string): void;
+  /** 下載 Python 產生的檔案（相對於對話的 outputs/，SPEC §12.9） */
+  onDownloadOutput?(path: string): void;
   /** 對話上方的狀態列（例如「口試中」） */
   banner?: ReactNode;
   /** 標題旁的小標示（例如「🛡 嚴格模式」「🆓 免費模式」） */
@@ -304,6 +306,16 @@ export default function ChatPanel(p: ChatPanelProps) {
                   <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
                   {m.redPen && <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />}
                   {m.profile && <ProfileChip updates={m.profile} />}
+                  {m.outputs && m.outputs.length > 0 && p.onDownloadOutput && (
+                    <div className="py-outputs">
+                      <span className="muted small">🐍 產生的檔案：</span>
+                      {m.outputs.map((o) => (
+                        <button key={o} type="button" className="chip" onClick={() => p.onDownloadOutput?.(o)} title="下載這個檔案">
+                          ⬇ {o.replace(/^run-[^/]+\//, "")}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {m.trace && <Trace items={m.trace} />}
                 </div>
               )}

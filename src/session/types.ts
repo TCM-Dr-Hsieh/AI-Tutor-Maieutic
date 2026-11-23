@@ -41,6 +41,8 @@ export interface ChatMessage {
   trace?: AgentTraceItem[];
   /** agent 這一輪實際完成的動作摘要（下一輪給 agent 當記憶） */
   actions?: string[];
+  /** Python 這一輪產生的檔案（對話資料夾 outputs/ 裡的相對路徑；可以下載，SPEC §12.9） */
+  outputs?: string[];
   error?: boolean;
   /** 這一則是評分結果：在對話裡顯示成卡片（同一份也寫進評分紀錄） */
   assessment?: AssessmentRecord;

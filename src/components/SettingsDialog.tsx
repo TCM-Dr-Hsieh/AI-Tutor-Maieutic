@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import SemanticSettings from "./SemanticSettings";
 import Modal from "./Modal";
-import { aiAccessChanged, BREAK_RANGE, breakConfig, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, isFreeSetup, MAX_STEPS_RANGE, maxSteps, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
+import { aiAccessChanged, BREAK_RANGE, breakConfig, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, isFreeSetup, MAX_STEPS_RANGE, maxSteps, PYTHON_RUNS_RANGE, PYTHON_TIMEOUT_RANGE, pythonMaxRuns, pythonTimeout, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
+import PythonSettings from "../python/PythonSettings";
 import ConfirmDialog from "../app/ConfirmDialog";
 import { t } from "../i18n";
 import { isTauri } from "../lib/secrets";
@@ -96,7 +97,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
   const setBaseUrl = (url: string) => setS((x) => ({ ...x, baseUrl: url, aiConsent: url === props.settings.baseUrl ? hasAiConsent(props.settings) : false }));
   // 免費模式：家教 agent 用的是免費模型（對話視窗顯示「🆓 免費模式」）
   const save = () => {
-    const next = { ...s, freeMode: isFreeSetup(s), readLimit: readLimit(s), contextLimit: contextLimit(s), maxSteps: maxSteps(s), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined };
+    const next = { ...s, freeMode: isFreeSetup(s), readLimit: readLimit(s), contextLimit: contextLimit(s), maxSteps: maxSteps(s), pythonTimeout: pythonTimeout(s), pythonMaxRuns: pythonMaxRuns(s), consentBaseUrl: s.aiConsent ? s.baseUrl : undefined };
     // AI 工作中改了金鑰、網址或同意：先問，確認後停止 AI 再儲存
     if (props.aiBusy && aiAccessChanged(props.settings, next)) setConfirmStop(next);
     else props.onSave(next);
@@ -325,6 +326,16 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
             </label>
           )}
         </fieldset>
+        <PythonSettings
+          timeout={s.pythonTimeout ?? DEFAULT_SETTINGS.pythonTimeout}
+          maxRuns={s.pythonMaxRuns ?? DEFAULT_SETTINGS.pythonMaxRuns}
+          timeoutRange={PYTHON_TIMEOUT_RANGE}
+          runsRange={PYTHON_RUNS_RANGE}
+          onTimeout={(v) => up("pythonTimeout", v)}
+          onMaxRuns={(v) => up("pythonMaxRuns", v)}
+          onBlurTimeout={() => up("pythonTimeout", pythonTimeout(s))}
+          onBlurRuns={() => up("pythonMaxRuns", pythonMaxRuns(s))}
+        />
         <fieldset className="speech-group">
           <legend>⏰ 休息提醒</legend>
           <label className="inline-check">

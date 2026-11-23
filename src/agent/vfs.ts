@@ -36,6 +36,11 @@ export interface VFile {
   index?: { dir: string; pack?: boolean };
   /** 這個檔案代表一支影片（影片附件；學習包影片的字幕檔） */
   video?: VFileVideo;
+  /**
+   * 原檔的內容（Python 資料分析用，SPEC §12.9）：附件是附上的原檔（例如 Excel 的 .xlsx），Python 產生的檔案是那個檔案本身。
+   * 沒有時 Python 拿到的是 text（整理過的文字）
+   */
+  bytes?: () => Promise<Uint8Array>;
 }
 
 export interface VDir {

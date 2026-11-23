@@ -20,7 +20,11 @@ import { prepareRaster, svgToPngDataUrl } from "../figure/browser";
 // 動畫圖轉成四格並排的靜態圖（SPEC §11.3），其他圖只拿掉 metadata
 import { stillFigureSvg } from "../figure/animate";
 import { t } from "../i18n";
-import { maxSteps, readLimit, roleModel, semanticConfig } from "../lib/settings";
+import { maxSteps, pythonMaxRuns, pythonTimeout, readLimit, roleModel, semanticConfig } from "../lib/settings";
+import { createPythonAccess, outputsMount } from "../python/access";
+import { cacheAvailable as pythonAvailable } from "../python/cache";
+import { PythonEngine } from "../python/runtime";
+import { downloadOutput } from "../python/download";
 import { guardedEmbed } from "../session/indexJobs";
 import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
 import { SaveConflictError, uid } from "../session/attempts";
@@ -30,7 +34,7 @@ import { ConsentDeclinedError, type AiAccess } from "../app/ai";
 import ChatPanel, { type QuickAction } from "../app/ChatPanel";
 import PaneDivider from "../app/PaneDivider";
 import type { SessionHandle } from "../app/SessionView";
-import { stoppedMessage, STOPPED_HISTORY_REPLY } from "../session/stopped";
+import { interruptedMessage, outputsField, STOPPED_HISTORY_REPLY } from "../session/stopped";
 import { loadAllProjects, projectsOverview } from "./data";
 import { guideToc } from "./guide";
 import { GUIDE } from "./guideText";
@@ -109,12 +113,24 @@ export default function MentorView(props: MentorViewProps) {
   const saveCount = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
+  /** 進行中的工作（Python 下載、載入）顯示在對話的狀態列 */
+  const [busyLabel, setBusyLabel] = useState<string | undefined>(undefined);
+  /** 這個對話的 Python（SPEC §12.9）：變數在這個對話裡一直留著，換對話、關掉時結束 */
+  const pythonRef = useRef<PythonEngine | null>(null);
   const autoRan = useRef(false);
   const figureUrls = useRef<Record<string, string>>({});
   const propsRef = useRef(props);
   propsRef.current = props;
   /** 這個對話的資料夾（附件存在 attachments/） */
   const dir = conversationDir(conversation.id);
+  // 換對話、關掉：結束這個對話的 Python（變數清空）
+  useEffect(
+    () => () => {
+      pythonRef.current?.dispose();
+      pythonRef.current = null;
+    },
+    [dir],
+  );
 
   // 較早的對話摘要（SPEC §12.8 第 2 階段）：對話中顯示「已摘要」的位置與內容
   const [summary, setSummary] = useState<ConversationSummary | null>(null);
@@ -346,6 +362,8 @@ export default function MentorView(props: MentorViewProps) {
     setChatOpen(true);
     const updates: ProfileUpdate[] = [];
     const turnTrace: AgentTraceItem[] = [];
+    /** 這一輪 Python 產生的檔案（outputs/ 裡的相對路徑） */
+    const turnOutputs: string[] = [];
     try {
       const conn = await ai.connect(controller.signal, t("mentor.purpose"));
       setBanner(null);
@@ -392,10 +410,24 @@ export default function MentorView(props: MentorViewProps) {
         [
           projectsMount({ store, projects: async () => projects, loadImage: packImage, svgToPng: (svg) => svgToPngDataUrl(stillFigureSvg(svg)), renderPdfPage: renderPdfPageForAi }),
           thisMount({ store, dir, chat: () => attRef.current?.chat ?? [], assistant: "總導師", attachments: () => all, renderPdfPage: renderPdfPageForAi }),
+          outputsMount(store, dir),
         ],
         readLimit(conn.settings),
       );
       host.vfs = vfs;
+      // Python 資料分析（SPEC §12.9）：檔案從虛擬檔案系統帶入，產生的檔案存在這個對話的 outputs/（這一輪的列在回覆下面，可以下載）
+      if (pythonAvailable())
+        host.python = createPythonAccess({
+          store,
+          dir,
+          engine: (pythonRef.current ??= new PythonEngine()),
+          vfs: () => vfs,
+          settings: () => ({ timeout: pythonTimeout(conn.settings), maxRuns: pythonMaxRuns(conn.settings), readLimit: readLimit(conn.settings) }),
+          onStatus: (s) => setBusyLabel(s ?? undefined),
+          signal: () => conn.llm.signal,
+          svgToPng: (svg) => svgToPngDataUrl(svg),
+          onOutputs: (paths) => turnOutputs.push(...paths),
+        });
       // 語意搜尋（SPEC §12.8）：至少一個專案的索引建立過才提供；沒建立的專案不搜（結果裡註明）
       const sem = semanticConfig(conn.settings);
       if (sem) {
@@ -458,18 +490,12 @@ export default function MentorView(props: MentorViewProps) {
           setLiveTrace((cur) => [...cur, item]);
         },
       });
-      updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, ...(updates.length ? { profile: updates } : {}) }]);
+      updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, ...(updates.length ? { profile: updates } : {}), ...outputsField(turnOutputs) }]);
     } catch (e) {
       const err = e as Error;
       if (e instanceof ConsentDeclinedError) return;
-      const stopped = err.name === "AbortError";
-      // 已經寫進畫像的內容照樣顯示（畫像檔已經改了）
-      updateChat((c) => [
-        ...c,
-        stopped
-          ? { ...stoppedMessage(turnTrace), ...(updates.length ? { profile: updates } : {}) }
-          : { id: uid(), role: "assistant", text: t("chat.error", { message: err.message }), time: new Date().toISOString(), error: true, ...(updates.length ? { profile: updates } : {}) },
-      ]);
+      // 已經寫進畫像的內容（畫像檔已經改了）、Python 已經存好的檔案（才有下載按鈕）照樣顯示
+      updateChat((c) => [...c, interruptedMessage(err, turnTrace, { ...(updates.length ? { profile: updates } : {}), ...outputsField(turnOutputs) })]);
     } finally {
       setBusyState(false);
       setLiveTrace([]);
@@ -556,6 +582,8 @@ export default function MentorView(props: MentorViewProps) {
         messages={chat}
         summary={summary}
         busy={busy}
+        busyLabel={busyLabel}
+        onDownloadOutput={(rel) => void downloadOutput(store, dir, rel).catch(() => undefined)}
         liveTrace={liveTrace}
         hasKey={props.ai.hasKey}
         actions={actions}

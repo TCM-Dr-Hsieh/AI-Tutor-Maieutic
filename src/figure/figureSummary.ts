@@ -21,6 +21,8 @@ export function figureKind(meta: FigureMeta | null): string {
     }
     case "import":
       return "匯入的圖片";
+    case "python":
+      return "Python 資料分析的圖表";
     default:
       return "圖";
   }
@@ -31,6 +33,7 @@ export function describeFigure(meta: FigureMeta | null): string {
   if (!meta) return "";
   if (meta.origin === "dsl" && meta.spec) return `繪圖 spec：${JSON.stringify(meta.spec)}`;
   if (meta.origin === "chem" && meta.chem) return `化學圖 JSON：${JSON.stringify(meta.chem)}`;
+  if (meta.origin === "python" && meta.python) return `產生這張圖的 Python 程式（用到的檔案：${meta.python.files.join("、") || "沒有"}）：\n${meta.python.code}`;
   if (meta.origin === "ai-image") return `產圖 prompt：${meta.prompt ?? ""}\n標籤：${(meta.labels ?? []).map((l) => `「${l.text}」指向 [${(l.pointTo ?? l.at).join(", ")}]`).join("；") || "（沒有）"}`;
   if (meta.origin === "editor") {
     const ai = aiImagesInDrawing(meta);

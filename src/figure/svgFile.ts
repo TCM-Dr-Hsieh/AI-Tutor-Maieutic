@@ -7,13 +7,14 @@
  * - origin = "ai-image"：AI 產圖，metadata 存產圖 prompt。
  * - origin = "chem"：化學圖（反應式、機構、投影式），metadata 存化學圖 JSON（docs/chem.md §2），可以重新開啟編輯。
  * - origin = "import"／"lecture"：匯入的圖、講義的圖；<image> 放整張原圖，裁切範圍存在 crop（SPEC §11）。
+ * - origin = "python"：Python 資料分析的圖（matplotlib 的 SVG），metadata 記下產生它的程式與用到的檔案（SPEC §12.9）。
  *
  * Fabric 場景裡的圖片（data URL）在 SVG 本體已經有一份，metadata 只存指紋，讀回時再從 SVG 本體找回來，避免檔案變兩倍大。
  */
 import type { FigureSpec } from "./dsl";
 import type { ChemSpec } from "../chem/spec";
 
-export type FigureOrigin = "dsl" | "editor" | "ai-image" | "chem" | "import" | "lecture";
+export type FigureOrigin = "dsl" | "editor" | "ai-image" | "chem" | "import" | "lecture" | "python";
 
 export interface FigureMeta {
   format: "wb-figure";
@@ -43,6 +44,8 @@ export interface FigureMeta {
   promptHistory?: string[];
   /** editor：存檔時保留整張畫布（不裁掉空白邊） */
   fullCanvas?: boolean;
+  /** python：產生這張圖的程式、用到的檔案、結果編號與標題（記下怎麼來的） */
+  python?: { code: string; files: string[]; result: string; title: string };
   /** editor：畫布大小（畫布單位；沒寫的是預設的 860×560） */
   canvas?: { width: number; height: number };
   createdBy: "student" | "agent";
