@@ -18,6 +18,7 @@ import { clearActiveNode, deleteActiveNode, editPointAt, makePolyActions, polyIn
 import { applyFill, applyFillAlpha, applyOutline, DEFAULT_FILL_ALPHA, fillState, shapeStyle } from "./fill";
 import FillControls from "./FillControls";
 import SciencePanel from "./SciencePanel";
+import DslPanel from "./DslPanel";
 import { renderFigure, type FigureSpec } from "./dsl";
 import { texToSvg } from "./tex";
 import { readFigureMeta, stripFigureMeta, wrapFigure, type FigureMeta } from "./svgFile";
@@ -211,6 +212,11 @@ export default function FigureEditor(props: FigureEditorProps) {
   const [refineTarget, setRefineTarget] = useState<FabricImage | null>(null);
   /** 「🪄 微調這張圖」每按一次就是一次新的開啟（替另一張圖開，面板從空白開始） */
   const [refineOpening, setRefineOpening] = useState(0);
+  /**
+   * ∑ 公式、坐標軸、科學繪圖的面板每開一次加一，當面板的 key：換編另一個物件、換成別種坐標軸時是新的面板
+   * （2026-11-23 複查：雙擊甲再直接雙擊乙，面板留著甲的設定，存檔把甲的軸長、名稱蓋到乙上；2D 換 3D 預覽留在 2D）
+   */
+  const [panelSeq, setPanelSeq] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [historyInfo, setHistoryInfo] = useState({ canUndo: false, canRedo: false });
@@ -408,10 +414,9 @@ export default function FigureEditor(props: FigureEditorProps) {
       const target = opt.target as (FabricObject & { wbData?: WbData }) | undefined;
       const data = target?.wbData;
       if (!target || !data) return;
-      editingRef.current = target;
-      if (data.kind === "latex") setPanel("latex");
+      if (data.kind === "latex") openPanel("latex", target);
       // 舊的「函數圖」也用科學繪圖開啟
-      if (data.kind === "dsl") setPanel(data.preset === "function" || data.preset === "science" ? "science" : data.preset);
+      if (data.kind === "dsl") openPanel(data.preset === "function" || data.preset === "science" ? "science" : data.preset, target);
     });
 
     // 貼上圖片
@@ -765,6 +770,15 @@ export default function FigureEditor(props: FigureEditorProps) {
     editingRef.current = null;
   };
   /**
+   * 開 ∑ 公式、坐標軸、科學繪圖的面板：target 是雙擊要重新編輯的物件；從工具列開是新增（不改正在編輯的那一個，
+   * 原本編輯甲的時候按工具列的按鈕，存檔會取代甲）。每次都是新的面板（panelSeq）
+   */
+  const openPanel = (p: "latex" | "axes2d" | "axes3d" | "science", target: FabricObject | null = null) => {
+    editingRef.current = target;
+    setPanel(p);
+    setPanelSeq((n) => n + 1);
+  };
+  /**
    * AI 做完時只關它自己開始時的那一次面板：等的時候開了別的面板（例如 ∑ 公式、正在改的坐標軸），或關掉之後又開了同一種面板
    * 寫下一次的需求，面板和草稿都留著（第 66 輪後第 4、5 次複查）。正在改的物件（editingRef）是那些面板的，不動。
    * panelOpening：面板每換一次（開、關、換成別的）就加一；在畫面更新的同一步加（layout effect），之後回來的 AI 不會看到舊的號碼
@@ -772,22 +786,28 @@ export default function FigureEditor(props: FigureEditorProps) {
   const panelOpening = useRef(0);
   useLayoutEffect(() => {
     panelOpening.current += 1;
-  }, [panel, refineOpening]);
+  }, [panel, refineOpening, panelSeq]);
   const closeAiPanel = (opening: number) => {
     if (panelOpening.current === opening) setPanel(null);
+  };
+  /** 放到畫布之後只關按下時的那一次面板（等的時候換編了別的物件，那個面板留著） */
+  const closePanelOf = (opening: number) => {
+    if (panelOpening.current === opening) closePanel();
   };
 
   const insertLatex = async (tex: string, size: number) => {
     const { svg } = texImageSvg(tex, size, color);
+    const mine = panelOpening.current;
     await addImageUrl(svgDataUrl(svg), { kind: "latex", tex }, { replace: editingRef.current, maxFrac: 1 });
-    closePanel();
+    closePanelOf(mine);
   };
 
   const insertDsl = async (spec: FigureSpec, preset: "axes2d" | "axes3d" | "function" | "science") => {
     const r = renderFigure({ ...spec, background: "none" });
     if (r.warnings.length) setError(r.warnings.join("；"));
+    const mine = panelOpening.current;
     await addImageUrl(svgDataUrl(r.svg), { kind: "dsl", spec, preset }, { replace: editingRef.current, maxFrac: 0.8 });
-    closePanel();
+    closePanelOf(mine);
   };
 
   const runAi = async (description: string, mode: "ai" | "beautify") => {
@@ -984,10 +1004,10 @@ export default function FigureEditor(props: FigureEditorProps) {
           {toolBtn("text", "T 文字", "點一下放文字")}
         </div>
         <div className="fe-group">
-          <button type="button" className="fe-tool" onClick={() => setPanel("latex")}>∑ 公式</button>
-          <button type="button" className="fe-tool" onClick={() => setPanel("axes2d")}>⊥ 坐標軸</button>
-          <button type="button" className="fe-tool" onClick={() => setPanel("axes3d")}>⟂ 3D 軸</button>
-          <button type="button" className="fe-tool" onClick={() => setPanel("science")} title="函數、方程式、不等式區域、參數式、3D 曲面與空間曲線">📈 科學繪圖</button>
+          <button type="button" className="fe-tool" onClick={() => openPanel("latex")}>∑ 公式</button>
+          <button type="button" className="fe-tool" onClick={() => openPanel("axes2d")}>⊥ 坐標軸</button>
+          <button type="button" className="fe-tool" onClick={() => openPanel("axes3d")}>⟂ 3D 軸</button>
+          <button type="button" className="fe-tool" onClick={() => openPanel("science")} title="函數、方程式、不等式區域、參數式、3D 曲面與空間曲線">📈 科學繪圖</button>
           <label className="fe-tool file">
             🖼 圖片
             <input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && void addImageFile(e.target.files[0])} hidden />
@@ -1065,10 +1085,11 @@ export default function FigureEditor(props: FigureEditorProps) {
       )}
 
       {panel === "latex" && (
-        <LatexPanel initial={editing?.wbData?.kind === "latex" ? editing.wbData.tex : ""} onCancel={closePanel} onOk={(tex, size) => void insertLatex(tex, size)} />
+        <LatexPanel key={`latex-${panelSeq}`} initial={editing?.wbData?.kind === "latex" ? editing.wbData.tex : ""} onCancel={closePanel} onOk={(tex, size) => void insertLatex(tex, size)} />
       )}
       {(panel === "axes2d" || panel === "axes3d" || panel === "function") && (
         <DslPanel
+          key={`${panel}-${panelSeq}`}
           preset={panel}
           initial={editing?.wbData?.kind === "dsl" ? editing.wbData.spec : undefined}
           onCancel={closePanel}
@@ -1077,6 +1098,7 @@ export default function FigureEditor(props: FigureEditorProps) {
       )}
       {panel === "science" && (
         <SciencePanel
+          key={`science-${panelSeq}`}
           initial={editing?.wbData?.kind === "dsl" ? editing.wbData.spec : undefined}
           onCancel={closePanel}
           onOk={(spec) => void insertDsl(spec, "science")}
@@ -1170,90 +1192,6 @@ function LatexPanel(props: { initial: string; onOk(tex: string, size: number): v
       <div className="fe-row end">
         <button type="button" className="btn" onClick={props.onCancel}>取消</button>
         <button type="button" className="btn primary" disabled={!tex.trim()} onClick={() => props.onOk(tex.trim(), size)}>放到畫布</button>
-      </div>
-    </div>
-  );
-}
-
-function num(v: string, d: number): number {
-  const n = Number(v);
-  return Number.isFinite(n) ? n : d;
-}
-
-function DslPanel(props: { preset: "axes2d" | "axes3d" | "function"; initial?: FigureSpec; onOk(spec: FigureSpec): void; onCancel(): void }) {
-  const init = props.initial;
-  const v = init?.view;
-  const fn = init?.elements.find((e) => e.type === "function") as { expr?: string } | undefined;
-  const ax = init?.axes;
-  const [xMin, setXMin] = useState(String(v?.xMin ?? -5));
-  const [xMax, setXMax] = useState(String(v?.xMax ?? 5));
-  const [yMin, setYMin] = useState(String(v?.yMin ?? -5));
-  const [yMax, setYMax] = useState(String(v?.yMax ?? 5));
-  const [xLabel, setXLabel] = useState(typeof ax?.x === "object" ? ax.x.label ?? "x" : "x");
-  const [yLabel, setYLabel] = useState(typeof ax?.y === "object" ? ax.y.label ?? "y" : "y");
-  const [grid, setGrid] = useState(Boolean(ax?.grid ?? true));
-  const [equal, setEqual] = useState((v?.aspect ?? "equal") === "equal");
-  const [expr, setExpr] = useState(fn?.expr ?? "x^2 - 2*x - 3");
-  const [len3, setLen3] = useState(String(typeof init?.axes3d === "object" ? init.axes3d.length ?? 4 : 4));
-  const [preview, setPreview] = useState("");
-  const [warn, setWarn] = useState("");
-
-  const build = (): FigureSpec => {
-    if (props.preset === "axes3d") return { width: 360, height: 300, axes3d: { length: num(len3, 4) }, elements: [] };
-    const view = { xMin: num(xMin, -5), xMax: num(xMax, 5), yMin: num(yMin, -5), yMax: num(yMax, 5), aspect: equal ? ("equal" as const) : ("fit" as const) };
-    const spec: FigureSpec = { width: 480, height: 360, view, axes: { x: { label: xLabel }, y: { label: yLabel }, grid }, elements: [] };
-    if (props.preset === "function") spec.elements.push({ type: "function", expr, label: `$y=${expr.replace(/\*/g, "")}$` });
-    return spec;
-  };
-  useEffect(() => {
-    try {
-      const r = renderFigure(build());
-      setPreview(r.svg);
-      setWarn(r.warnings.join("；"));
-    } catch (e) {
-      setWarn((e as Error).message);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [xMin, xMax, yMin, yMax, xLabel, yLabel, grid, equal, expr, len3]);
-
-  const title = props.preset === "axes2d" ? "2D 坐標軸" : props.preset === "axes3d" ? "3D 坐標軸" : "函數圖形";
-  return (
-    <div className="fe-panel">
-      <h4>{title}</h4>
-      {props.preset === "axes3d" ? (
-        <div className="fe-row">
-          <label>
-            軸長 <input className="short" value={len3} onChange={(e) => setLen3(e.target.value)} />
-          </label>
-        </div>
-      ) : (
-        <>
-          {props.preset === "function" && (
-            <div className="fe-row">
-              <label className="grow">
-                y = <input className="mono grow" value={expr} onChange={(e) => setExpr(e.target.value)} placeholder="例如 2*x+1、-(x+5)^2-20、sqrt(x)" />
-              </label>
-            </div>
-          )}
-          <div className="fe-row">
-            <label>x 從 <input className="short" value={xMin} onChange={(e) => setXMin(e.target.value)} /></label>
-            <label>到 <input className="short" value={xMax} onChange={(e) => setXMax(e.target.value)} /></label>
-            <label>y 從 <input className="short" value={yMin} onChange={(e) => setYMin(e.target.value)} /></label>
-            <label>到 <input className="short" value={yMax} onChange={(e) => setYMax(e.target.value)} /></label>
-          </div>
-          <div className="fe-row">
-            <label>x 軸名稱 <input className="short" value={xLabel} onChange={(e) => setXLabel(e.target.value)} /></label>
-            <label>y 軸名稱 <input className="short" value={yLabel} onChange={(e) => setYLabel(e.target.value)} /></label>
-            <label><input type="checkbox" checked={grid} onChange={(e) => setGrid(e.target.checked)} /> 格線</label>
-            <label><input type="checkbox" checked={equal} onChange={(e) => setEqual(e.target.checked)} /> x、y 等比例</label>
-          </div>
-        </>
-      )}
-      <div className="fe-preview" dangerouslySetInnerHTML={{ __html: preview }} />
-      {warn && <div className="fe-warn">{warn}</div>}
-      <div className="fe-row end">
-        <button type="button" className="btn" onClick={props.onCancel}>取消</button>
-        <button type="button" className="btn primary" onClick={() => props.onOk(build())}>放到畫布</button>
       </div>
     </div>
   );

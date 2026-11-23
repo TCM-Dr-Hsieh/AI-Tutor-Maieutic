@@ -2303,3 +2303,13 @@ body.resizing-v canvas {
   margin-top: 6px;
   color: var(--text, inherit);
 }
+/* 手寫視窗：坐標軸面板蓋在畫布上方（畫布外框會裁掉超出的部分，所以面板放在外面這一層） */
+.sketch-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sketch-body > .fe-panel {
+  top: 8px;
+}

@@ -8,9 +8,11 @@
  *   點一下節點設尖角／圓順；選取工具列可以增減點、加箭頭、全部直線／曲線、圓弧、旋轉縮放；矩形上邊的小菱形左右拖曳變成平行四邊形。
  * - 封閉圖形可以填色（顏色和線的顏色一樣，淡／中／深／實）、拿掉框線（figure/fill.ts，和圖案視窗一樣）。
  * - 橡皮擦有自己的大小（小／中／大），游標是實際大小的圓圈。
+ * - ⊥ 坐標軸、⟂ 3D 軸：和圖案視窗同一個面板（figure/DslPanel.tsx），預設不勾格線（這裡有方格背景）；
+ *   放上去後和形狀一樣可以拖曳、等比例縮放，點到其他地方、換工具或按「完成」就畫進點陣圖（2026-11-23 加入）。
  */
 import { useEffect, useRef, useState } from "react";
-import { Canvas, Ellipse, FabricObject, Line, Rect, type TPointerEventInfo } from "fabric";
+import { Canvas, controlsUtils, Ellipse, FabricImage, FabricObject, Line, Rect, type TPointerEventInfo } from "fabric";
 import Modal from "./Modal";
 import { addSlantControl, NODE_EVENT, WbPoly } from "../figure/shapes";
 import { ellipsePoints, initialCurve, isoTriangle, regularPolygon } from "../figure/curves";
@@ -18,6 +20,8 @@ import { clearActiveNode, deleteActiveNode, editPointAt, makePolyActions, polyIn
 import SelectionBar, { type SelectionInfo } from "../figure/SelectionBar";
 import { applyFill, applyFillAlpha, applyOutline, DEFAULT_FILL_ALPHA, fillState, shapeStyle } from "../figure/fill";
 import FillControls from "../figure/FillControls";
+import DslPanel from "../figure/DslPanel";
+import { renderFigure, type FigureSpec } from "../figure/dsl";
 
 /** 畫布大小（像素）：輸出就是這個大小 */
 const W = 1000;
@@ -74,6 +78,14 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
   const [grid, setGrid] = useState(false);
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const [busy, setBusy] = useState(false);
+  /** 開著的坐標軸面板 */
+  const [panel, setPanel] = useState<null | "axes2d" | "axes3d">(null);
+  const panelOpen = useRef(false);
+  panelOpen.current = panel !== null;
+  /** 正在載入的坐標軸：一個接一個放（按「完成」時等全部放上去） */
+  const inserting = useRef<Promise<void> | null>(null);
+  /** 使用者接著做了別的事（換工具、開始畫）就加一：之後才載好的坐標軸放上去就直接定下來 */
+  const movedOn = useRef(0);
   const undo = useRef<ImageData[]>([]);
   const redo = useRef<ImageData[]>([]);
   const st = useRef({ tool, color, width, sides, eraser, fillColor, fillAlpha, outline });
@@ -137,6 +149,7 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
         if (opt.target instanceof WbPoly && !opt.transform?.corner && clearActiveNode(opt.target)) setSel(infoOf(fc));
         return;
       }
+      movedOn.current++;
       commit(); // 點到其他地方：剛畫的形狀畫進點陣圖
       const p = pt(opt);
       const origin = { originX: "left" as const, originY: "top" as const };
@@ -216,10 +229,13 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 換到筆、橡皮擦：剛畫的形狀畫進點陣圖。上層不接收滑鼠、觸控筆、手指，讓下層的點陣畫布接收：
+  // 換工具：剛畫的形狀、剛放的坐標軸畫進點陣圖（換成別的形狀工具也是：原本只有換到筆、橡皮擦才定下來，
+  // 放好坐標軸、換成「╱ 線」從原點畫，第一筆拖走的是坐標軸；2026-11-23 複查）。
+  // 筆、橡皮擦時上層不接收滑鼠、觸控筆、手指，讓下層的點陣畫布接收：
   // 整個上層（.sketch-vector 外框，不只是 Fabric 的 canvas-container）都要設，否則點到的是外框（見 JSX 的 passive）
   useEffect(() => {
-    if (!SHAPES.includes(tool)) commit();
+    movedOn.current++;
+    commit();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tool]);
 
@@ -252,6 +268,7 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
   const onDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (SHAPES.includes(st.current.tool) || e.button > 0) return;
     e.preventDefault();
+    movedOn.current++;
     commit();
     try {
       (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
@@ -354,6 +371,47 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
     if (fc && applyOutline(fc.getActiveObjects(), on, color)) restyled(fc);
   };
 
+  /**
+   * 坐標軸放到畫布：和圖案視窗一樣用繪圖 DSL 畫成向量圖（背景透明），放在中間、原本的大小（太大才縮小）。
+   * 一次只有一個可以編輯的東西：先把剛畫的形狀定下來。只能等比例縮放，軸上的字不會變形（keepProportions）。
+   * moved：按下「放到畫布」之後使用者換了工具、開始畫了別的，放上去就直接定下來（不選起來，第一筆不會拖走它）
+   */
+  const placeAxes = (img: FabricImage, moved: boolean) => {
+    const fc = fabricRef.current;
+    if (!fc) return; // 載入的時候手寫視窗關掉了
+    commit();
+    const s = Math.min(1, (W * 0.9) / (img.width || W), (H * 0.9) / (img.height || H));
+    img.set({ left: W / 2, top: H / 2, originX: "center", originY: "center", scaleX: s, scaleY: s });
+    keepProportions(img);
+    fc.add(img);
+    if (moved) {
+      commit();
+      return;
+    }
+    fc.setActiveObject(img);
+    fc.requestRenderAll();
+    setSel(infoOf(fc));
+  };
+  /**
+   * 載入要一點時間：同時開始載入，但照按下的順序一個接一個放（2026-11-23 複查：連續放兩組，後一組先載好時
+   * 按「完成」只等了後一組，前一組漏掉）。按「完成」時等全部放上去；載入不了的不放
+   */
+  const insertAxes = (spec: FigureSpec) => {
+    setPanel(null);
+    const { svg } = renderFigure({ ...spec, background: "none" });
+    const loading = FabricImage.fromURL(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+    void loading.catch(() => undefined); // 前一組還沒放好時就載入失敗：照樣在下面的 catch 處理，不算沒處理的錯誤
+    const ticket = movedOn.current;
+    const job = (inserting.current ?? Promise.resolve())
+      .then(() => loading)
+      .then((img) => placeAxes(img, movedOn.current !== ticket))
+      .catch(() => undefined);
+    inserting.current = job;
+    void job.then(() => {
+      if (inserting.current === job) inserting.current = null;
+    });
+  };
+
   const clearAll = () => {
     fabricRef.current?.clear();
     snapshot();
@@ -362,6 +420,14 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // 坐標軸面板開著：Esc 只關面板（不關手寫視窗、草稿不見）；在面板的欄位裡打字時，復原、重做是欄位自己的
+      if (panelOpen.current && e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setPanel(null);
+        return;
+      }
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) doRedo();
@@ -372,7 +438,7 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
       } else if (e.key === "Delete" || e.key === "Backspace") {
         const fc = fabricRef.current;
         const active = fc?.getActiveObject();
-        if (!fc || !active || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+        if (!fc || !active || e.target instanceof HTMLSelectElement) return;
         // 選了一個節點：刪掉那個點（不是整個形狀）
         if (active instanceof WbPoly && deleteActiveNode(active)) {
           active.setCoords();
@@ -396,9 +462,12 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
 
   // ---- 完成：白底（＋方格）＋手寫 → PNG ----
   const finish = async () => {
-    commit();
     setBusy(true);
     try {
+      // 坐標軸還在載入：等它放上去再一起存（2026-11-23 複查：載入完之前按「完成」，送出的圖漏掉坐標軸）
+      await inserting.current;
+      if (!rasterRef.current) return; // 等的時候手寫視窗關掉了
+      commit();
       const out = document.createElement("canvas");
       out.width = W;
       out.height = H;
@@ -467,6 +536,14 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
                   </button>
                 ))}
           </div>
+          <div className="sketch-group">
+            <button type="button" className={`fe-tool ${panel === "axes2d" ? "on" : ""}`} onClick={() => setPanel("axes2d")} title="2D 坐標軸：設定範圍、軸名稱後放到畫布，可以拖曳、縮放">
+              ⊥ 坐標軸
+            </button>
+            <button type="button" className={`fe-tool ${panel === "axes3d" ? "on" : ""}`} onClick={() => setPanel("axes3d")} title="3D 坐標軸（x、y、z）：放到畫布後可以拖曳、縮放">
+              ⟂ 3D 軸
+            </button>
+          </div>
           <FillControls
             className="sketch-group"
             colors={COLORS}
@@ -493,28 +570,52 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
             </button>
           </div>
         </div>
-        {/* 一直放著（沒選取時是空的一條），換工具時畫布不會上下跳 */}
-        <SelectionBar info={sel} onDelete={deleteSelected} poly={polyActions} />
-        <div className={`sketch-stage ${grid ? "grid" : ""}`} ref={stageRef} style={{ aspectRatio: `${W} / ${H}` }}>
-          <canvas
-            ref={rasterRef}
-            className={`sketch-raster ${tool === "eraser" ? "erasing" : ""}`}
-            style={tool === "eraser" ? { cursor: eraserCursor(eraser * scale) } : undefined}
-            width={W}
-            height={H}
-            onPointerDown={onDown}
-            onPointerMove={onMove}
-            onPointerUp={onUp}
-            onPointerCancel={onUp}
-          />
-          <div className={`sketch-vector ${SHAPES.includes(tool) ? "" : "passive"}`}>
-            <canvas ref={fabricElRef} />
+        <div className="sketch-body">
+          {/* 一直放著（沒選取時是空的一條），換工具時畫布不會上下跳 */}
+          <SelectionBar info={sel} onDelete={deleteSelected} poly={polyActions} />
+          <div className={`sketch-stage ${grid ? "grid" : ""}`} ref={stageRef} style={{ aspectRatio: `${W} / ${H}` }}>
+            <canvas
+              ref={rasterRef}
+              className={`sketch-raster ${tool === "eraser" ? "erasing" : ""}`}
+              style={tool === "eraser" ? { cursor: eraserCursor(eraser * scale) } : undefined}
+              width={W}
+              height={H}
+              onPointerDown={onDown}
+              onPointerMove={onMove}
+              onPointerUp={onUp}
+              onPointerCancel={onUp}
+            />
+            {/* 筆、橡皮擦時上層不接收指標；剛放上去的坐標軸還選著時接收（拖曳、縮放；點到其他地方就定下來） */}
+            <div className={`sketch-vector ${SHAPES.includes(tool) || sel ? "" : "passive"}`}>
+              <canvas ref={fabricElRef} />
+            </div>
           </div>
+          {panel && <DslPanel key={panel} preset={panel} defaultGrid={false} onCancel={() => setPanel(null)} onOk={insertAxes} />}
         </div>
-        <p className="muted small">形狀畫好後可以拖曳頂點、調整大小；在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；矩形上邊的小菱形左右拖曳變成平行四邊形。點到其他地方、換工具或按「完成」就定下來。</p>
+        <p className="muted small">形狀畫好後可以拖曳頂點、調整大小；在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；矩形上邊的小菱形左右拖曳變成平行四邊形；坐標軸可以拖曳、拉四個角縮放。點到其他地方、換工具或按「完成」就定下來。</p>
       </div>
     </Modal>
   );
+}
+
+/**
+ * 坐標軸只能等比例縮放：只留四個角，按住 Shift 也一樣（Fabric 拉角時按 Shift 會換成自由縮放；
+ * 只藏四邊的控制點擋不住，2026-11-23 複查：橫向 1.20 倍、縱向 1.04 倍）。拉角的時候暫時不認 Shift
+ */
+export function keepProportions(o: FabricObject): void {
+  o.setControlsVisibility({ ml: false, mr: false, mt: false, mb: false });
+  for (const k of ["tl", "tr", "bl", "br"]) {
+    o.controls[k].actionHandler = (...args: Parameters<typeof controlsUtils.scalingEqually>) => {
+      const canvas = args[1].target.canvas;
+      const key = canvas?.uniScaleKey;
+      if (canvas) canvas.uniScaleKey = null;
+      try {
+        return controlsUtils.scalingEqually(...args);
+      } finally {
+        if (canvas) canvas.uniScaleKey = key;
+      }
+    };
+  }
 }
 
 /** 選取工具列要顯示的資訊 */

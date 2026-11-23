@@ -260,7 +260,8 @@ describe("左欄", () => {
 describe("手寫草稿", () => {
   it("筆、橡皮擦：上層（含外框 .sketch-vector）整個不接收指標，滑鼠、觸控筆、手指都落到下層的點陣畫布", () => {
     const pad = src("src/components/SketchPad.tsx");
-    expect(pad).toContain('className={`sketch-vector ${SHAPES.includes(tool) ? "" : "passive"}`}');
+    // 例外：剛放上去的坐標軸還選著時上層接收（拖曳、縮放；2026-11-23，行為測試在 components/sketchPadAxes.test.ts）
+    expect(pad).toContain('className={`sketch-vector ${SHAPES.includes(tool) || sel ? "" : "passive"}`}');
     expect(appCss).toMatch(/\.sketch-vector\.passive,\n\.sketch-vector\.passive \* \{\n {2}pointer-events: none;/);
     // 舊的寫法只改 Fabric 的 canvas-container，外框還是擋住
     expect(pad).not.toContain("wrapper.style.pointerEvents");
