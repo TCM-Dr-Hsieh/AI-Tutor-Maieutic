@@ -17,8 +17,8 @@ export interface VideoRef {
   online: boolean;
 }
 
-/** 一行影片（整行只有一個圖片語法；線上影片可以有標題） */
-export const VIDEO_LINE_RE = /^\s*!\[([^\]]*)\]\((\S+?)(?:\s+"([^"]*)")?\)\s*$/;
+/** 一行影片（整行只有一個圖片語法；線上影片可以有標題）。圖說可以包含最多兩層方括號（取代後也要認得） */
+export const VIDEO_LINE_RE = /^\s*!\[((?:[^\[\]]|\[(?:[^\[\]]|\[[^\]]*\])*\])*)\]\((\S+?)(?:\s+"([^"]*)")?\)\s*$/;
 
 /** App 內可以播放的影片檔 */
 export const LOCAL_VIDEO_EXTS = [".mp4", ".webm", ".m4v"];

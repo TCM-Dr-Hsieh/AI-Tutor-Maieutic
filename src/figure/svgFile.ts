@@ -98,7 +98,8 @@ export function figureMarkdown(path: string, caption: string): string {
   return `![${alt}](${path})`;
 }
 
-export const FIGURE_LINE_RE = /^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$/;
+/** 圖說可以包含最多兩層方括號（取代後也要認得） */
+export const FIGURE_LINE_RE = /^\s*!\[((?:[^\[\]]|\[(?:[^\[\]]|\[[^\]]*\])*\])*)\]\(([^)\s]+)\)\s*$/;
 
 let counter = 0;
 export function newFigurePath(kind: "fig" | "img" = "fig"): string {

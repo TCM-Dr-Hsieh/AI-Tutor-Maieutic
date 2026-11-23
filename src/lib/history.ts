@@ -24,6 +24,7 @@ export type EditSource =
   | "video" // 影片視窗
   | "agent" // 白板 AI agent
   | "undo" // 復原 / 重做
+  | "replace" // 尋找、取代（改到的行保留原本的作者，src/editor/findReplace.ts）
   | "restore" // 從版本歷史還原
   | "import"; // 匯入
 
@@ -40,6 +41,7 @@ export const SOURCE_LABEL: Record<EditSource, string> = {
   video: "影片",
   agent: "AI agent",
   undo: "復原/重做",
+  replace: "尋找取代",
   restore: "還原版本",
   import: "匯入",
 };

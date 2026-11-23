@@ -17,6 +17,7 @@ import { keptLines } from "./lineMap";
 import { lineChanges, plannedChanges, type LineEditPlan } from "../lib/lineOps";
 import { livePreview, previewEnabled, type PreviewHandlers } from "./livePreview";
 import { findMark, flashRedPen, redPen, setRedPenMarks, setRedPenVisible, type RedPenHandlers } from "./redPen";
+import { findReplace, openFindReplace, refreshSearchPanel } from "./findReplace";
 import type { RedPenMark } from "../session/annotations";
 import type { UndoSnapshot } from "../session/types";
 
@@ -231,6 +232,8 @@ export class BoardController {
           EditorView.lineWrapping,
           markdown(),
           syntaxHighlighting(mdHighlight),
+          findReplace(),
+          this.mixedAuthorFilter(),
           keymap.of([...historyKeymap, ...defaultKeymap]),
           blameField,
           this.preview.of(previewEnabled.of(true)),
@@ -325,6 +328,45 @@ export class BoardController {
     return this.edited;
   }
 
+  /**
+   * 跨行取代會合併不同作者來源的行時，拒絕並提示原因。單一作者欄位沒辦法同時表示混合來源：
+   * - 學生＋AI：標成 agent，「看完整詳解」可以刪掉整行（連學生的原文）；標成 typing，AI 的內容被計入學生字數。
+   * - 貼上＋AI、匯入＋學生 等其他組合也一樣：「詳解」模式只保護非 agent 的行，混合後會錯。
+   * 只擋 replace（尋找、取代面板）的，手打和程式化修改不擋
+   */
+  private mixedAuthorFilter(): Extension {
+    return EditorState.transactionFilter.of((tr) => {
+      const ue = tr.annotation(Transaction.userEvent) ?? "";
+      if (!ue.startsWith("input.replace") || !tr.docChanged) return tr;
+      const before = this.live;
+      if (!before.length) return tr;
+      const doc = tr.startState.doc;
+      const inv = tr.changes.invertedDesc;
+      // 看新文件的每一行：這一行是從舊文件的哪幾行來的，來源有沒有不同
+      let mixed = false;
+      const newDoc = tr.state.doc;
+      for (let n = 1; n <= newDoc.lines && !mixed; n++) {
+        const line = newDoc.line(n);
+        const oldFrom = inv.mapPos(line.from, -1);
+        const oldTo = inv.mapPos(line.to, 1);
+        const startLine = doc.lineAt(oldFrom).number;
+        const endLine = doc.lineAt(Math.min(oldTo, doc.length)).number;
+        if (endLine <= startLine) continue;
+        // 跨了好幾行：看來源有沒有不同（不只是 agent vs 學生，任何不同的來源都擋）
+        let first: EditSource | null = null;
+        for (let k = startLine; k <= endLine; k++) {
+          const b = before[k - 1];
+          if (!b) continue;
+          if (first === null) first = b.source;
+          else if (b.source !== first) { mixed = true; break; }
+        }
+      }
+      if (!mixed) return tr;
+      window.alert?.("這次取代會把不同作者的行合成同一行，沒辦法正確記下作者，所以沒有執行。\n\n如果要把兩行合成一行，請手動編輯（例如在行尾按 Delete）。");
+      return [];
+    });
+  }
+
   private handleTransactions(trs: readonly Transaction[]): void {
     let changed = false;
     let added = false;
@@ -337,12 +379,14 @@ export class BoardController {
       changed = true;
       const ann = tr.annotation(sourceAnn);
       const paste = ue.startsWith("input.paste") || ue.startsWith("input.drop");
-      if (ann || paste || step) {
-        const source: EditSource = ann?.source ?? (paste ? "paste" : "undo");
+      // 尋找、取代（findReplace.ts）：自己一個點，不併進手打
+      const replace = ue.startsWith("input.replace");
+      if (ann || paste || step || replace) {
+        const source: EditSource = ann?.source ?? (paste ? "paste" : replace ? "replace" : "undo");
         // 這一筆之前的手打先存成一個點，再照這一筆的修改存一個
         added = this.flushTypingWith(tr.startState.doc) || added;
         this.followChange(tr, source, step);
-        const note = ann ? ann.note : step === "undo" ? "復原" : step === "redo" ? "重做" : undefined;
+        const note = ann ? ann.note : step === "undo" ? "復原" : step === "redo" ? "重做" : replace ? `取代 ${replaceCount(tr)} 處` : undefined;
         added = this.commit(tr.state.doc, source, { note, restoredFrom: ann?.restoredFrom }) || added;
       } else {
         this.followChange(tr, "typing");
@@ -387,8 +431,16 @@ export class BoardController {
         return back;
       }
       if (k !== null) return before[k];
-      const { text } = doc.line(j + 1);
-      const line = step ? this.guessAuthor(text, (frame ?? []).filter((r) => !used.has(r) && r.line.text === text).map((r) => r.line)) : { text, source, seq: -1 };
+      const { text, from } = doc.line(j + 1);
+      // 尋找、取代改到的行：保留原本的作者（取代只是換字，不算自己寫的；否則把 AI 寫的全部取代一個字就變成學生的）。
+      // 跨行取代（例如把換行換成空格）：合併後的那一行可能同時包含學生和 AI 的文字，取所有來源裡最嚴格的：
+      // 有 agent 就標 agent（防止學生用全部取代把 AI 的行偷渡成自己的），其次是 paste，其次是原來的
+      const origin = source === "replace" ? strictestOrigin(before, tr, from) : undefined;
+      const line = step
+        ? this.guessAuthor(text, (frame ?? []).filter((r) => !used.has(r) && r.line.text === text).map((r) => r.line))
+        : origin
+          ? { text, source: origin.source, seq: origin.seq }
+          : { text, source, seq: -1 };
       created.push(line);
       return line;
     });
@@ -597,6 +649,11 @@ export class BoardController {
     this.view.focus();
   }
 
+  /** 白板工具列的「🔍 尋找」：打開尋找面板（鎖住時也可以，只是不能取代） */
+  openSearch(replace = false): void {
+    openFindReplace(this.view, replace);
+  }
+
   redo(): void {
     redo(this.view);
     this.view.focus();
@@ -605,6 +662,8 @@ export class BoardController {
   /** agent 工作時鎖住白板（避免學生同時打字造成行號位移）。程式化修改不受影響。 */
   setLocked(locked: boolean): void {
     this.view.dispatch({ effects: this.lock.reconfigure(locked ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []) });
+    // 尋找面板開著：鎖住時藏掉取代，解鎖時顯示取代（2026-11-23 複查：面板不知道唯讀變了）
+    refreshSearchPanel(this.view);
   }
 
   // ---------------------------------------------------------------------------
@@ -651,4 +710,50 @@ export class BoardController {
     if (this.flashTimer) clearTimeout(this.flashTimer);
     this.view.destroy();
   }
+}
+
+/**
+ * 取代了幾處：搜尋套件在 announce effect 裡已經用正確的命中數寫好了（replaceAll 寫 "replaced N matches"，
+ * replaceNext 寫 "replaced match on line N"）；解析那個數字。fallback 用 iterChangedRanges
+ * （2026-11-23 複查：aaaa 全部取代成 bbbb，ChangeSet 把相鄰的四次合成一次，只算到 1）
+ */
+function replaceCount(tr: Transaction): number {
+  for (const e of tr.effects) {
+    if (e.is(EditorView.announce)) {
+      const s = String(e.value);
+      const m = /取代了 (\d+) 處|取代了第 \d+ 行的一處/.exec(s);
+      if (m) return m[1] ? Number(m[1]) : 1;
+    }
+  }
+  let n = 0;
+  tr.changes.iterChangedRanges(() => n++);
+  return n;
+}
+
+/** NON_STUDENT_SOURCES 裡優先度最高的 */
+const SOURCE_PRIORITY: EditSource[] = ["agent", "import", "paste"];
+
+/**
+ * 取代改到的行：這一行是從原本白板的哪些行來的，取所有來源裡最嚴格的。
+ * 跨行取代（例如把換行換成空格）把兩行合成一行時，前後兩行的作者可能不同；
+ * 只用第一行的作者，AI 寫的內容就會被標成學生的（2026-11-23 複查）
+ */
+function strictestOrigin(before: LineBlame[], tr: Transaction, newFrom: number): LineBlame | undefined {
+  // 新文件的這一行，在舊文件的哪一段（inverted：新→舊）
+  const inv = tr.changes.invertedDesc;
+  const oldFrom = inv.mapPos(newFrom, -1);
+  const newLine = tr.state.doc.lineAt(newFrom);
+  const oldTo = inv.mapPos(newLine.to, 1);
+  const startLine = tr.startState.doc.lineAt(oldFrom).number;
+  const endLine = tr.startState.doc.lineAt(Math.min(oldTo, tr.startState.doc.length)).number;
+  let best: LineBlame | undefined;
+  for (let n = startLine; n <= endLine; n++) {
+    const b = before[n - 1];
+    if (!b) continue;
+    if (!best) { best = b; continue; }
+    const bp = SOURCE_PRIORITY.indexOf(best.source);
+    const cp = SOURCE_PRIORITY.indexOf(b.source);
+    if (cp >= 0 && (bp < 0 || cp < bp)) best = b;
+  }
+  return best;
 }

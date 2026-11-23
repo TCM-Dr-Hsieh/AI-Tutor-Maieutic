@@ -189,7 +189,15 @@ for (const name of ["image", "link", "autolink"] as const) {
   spanMd.inline.ruler.at(name, (state: StateInline, silent: boolean) => {
     const start = state.pos;
     const at = state.tokens.length;
-    const labelEnd = name === "link" && !silent ? state.md.helpers.parseLinkLabel(state, start, true) : -1;
+    // 說明文字結尾的「]」：和 markdown-it 的 link、image 規則同一個呼叫（圖片的說明可以有巢狀連結，連結的不行）
+    const src = state.src;
+    const labelEnd = silent
+      ? -1
+      : name === "link" && src[start] === "["
+        ? state.md.helpers.parseLinkLabel(state, start, true)
+        : name === "image" && src[start] === "!" && src[start + 1] === "["
+          ? state.md.helpers.parseLinkLabel(state, start + 1, false)
+          : -1;
     const ok = fn(state, silent);
     if (ok && !silent) {
       // 前面累積的文字會先寫成一個 text token，所以從 at 之後找圖片（或 link_open）
@@ -199,6 +207,82 @@ for (const name of ["image", "link", "autolink"] as const) {
     return ok;
   });
 }
+
+/**
+ * 一段 inline 裡不是純文字的位置（相對於那一段的 content；linkSyntaxRanges 找自動轉成連結的網址用）：
+ * 程式碼、公式、行內就認出的網址（linkify），配成格式的強調、刪除線記號（mark），跳脫字元和實體（special，閱讀模式是另外一個 token）。
+ */
+interface RawSpan {
+  kind: "code" | "math" | "linkify" | "mark" | "special";
+  from: number;
+  to: number;
+}
+/**
+ * 閱讀模式會把文字裡的網址、電子郵件自動轉成連結（linkify: true）：`https://` 這類有寫協定的在解析時就認（inline 的 linkify 規則），
+ * 其餘的（電子郵件、`mailto:`、`//` 開頭的）解析完才從純文字 token 裡一段一段找：程式碼、公式、連結裡的不算，
+ * 粗體記號、跳脫字元的前後是兩段文字（`**王老師**wang@example.com` 的信箱照樣轉成連結）。
+ * markdown-it 預設不認沒寫協定的 `www.`、網域（fuzzyLink 關閉），閱讀模式顯示成一般文字。
+ *
+ * 解析時先以 children 陣列為鍵記下來；markdown-it 的 linkify 會換掉 children 陣列，所以在它之前（core 規則）搬到 inline token 的 meta。
+ */
+const rawSpans = new WeakMap<Token[], RawSpan[]>();
+/** 強調、刪除線的記號：配對（inline 的後處理）完才知道是格式還是文字，在合併相鄰文字（會改 token 的內容）之前判斷 */
+const delimiterSpans = new WeakMap<Token[], Array<{ token: Token; from: number; to: number }>>();
+function addRawSpan(tokens: Token[], span: RawSpan): void {
+  let list = rawSpans.get(tokens);
+  if (!list) rawSpans.set(tokens, (list = []));
+  list.push(span);
+}
+const RAW_RULES = ["backticks", "math_inline", "math_inline_display", "linkify", "escape", "entity", "emphasis", "strikethrough"] as const;
+for (const name of RAW_RULES) {
+  const rule = (spanMd.inline.ruler as unknown as RuleList<(state: StateInline, silent: boolean) => boolean>).__rules__.find((r) => r.name === name);
+  if (!rule) continue;
+  const fn = rule.fn;
+  spanMd.inline.ruler.at(name, (state: StateInline, silent: boolean) => {
+    let from = state.pos;
+    if (name === "linkify") {
+      // 和 markdown-it 一樣往前找協定的開頭（規則從「://」的「:」開始，https 已經在待輸出的文字裡）
+      const min = from - Math.min(10, state.pending.length, from);
+      while (from > min && /[A-Za-z0-9+.-]/.test(state.src[from - 1])) from--;
+    }
+    const at = state.tokens.length;
+    const hadPending = state.pending.length > 0;
+    const ok = fn(state, silent);
+    if (!ok || silent) return ok;
+    // 產生 token 時會先把之前累積的文字輸出成一個 text token
+    const pushed = state.tokens.slice(hadPending && state.tokens.length > at ? at + 1 : at);
+    if (name === "emphasis" || name === "strikethrough") {
+      // 每個記號一個 token（刪除線兩個字一個），依序對回原文
+      let p = from;
+      for (const token of pushed) {
+        let list = delimiterSpans.get(state.tokens);
+        if (!list) delimiterSpans.set(state.tokens, (list = []));
+        list.push({ token, from: p, to: p + token.content.length });
+        p += token.content.length;
+      }
+    } else if (name === "escape" || name === "entity") {
+      // 跳脫字元、實體是 text_special；反斜線加換行是換行
+      addRawSpan(state.tokens, { kind: pushed.some((t) => t.type === "text_special") ? "special" : "mark", from, to: state.pos });
+    } else if (pushed.length > 0) {
+      // 反引號沒有配對時只是文字（沒有產生 token），不算程式碼
+      addRawSpan(state.tokens, { kind: name === "backticks" ? "code" : name === "linkify" ? "linkify" : "math", from, to: state.pos });
+    }
+    return ok;
+  });
+}
+spanMd.inline.ruler2.before("fragments_join", "raw_marks", (state: StateInline) => {
+  // 配成格式的記號：type 改成 em_open、strong_close、s_open 等，或粗體多出來的那個記號內容清空
+  for (const d of delimiterSpans.get(state.tokens) ?? []) {
+    if (d.token.type !== "text" || d.token.content === "") addRawSpan(state.tokens, { kind: "mark", from: d.from, to: d.to });
+  }
+  delimiterSpans.delete(state.tokens);
+});
+spanMd.core.ruler.before("linkify", "raw_spans", (state) => {
+  for (const t of state.tokens) {
+    const list = t.type === "inline" && t.children ? rawSpans.get(t.children) : undefined;
+    if (list) t.meta = { ...(t.meta ?? {}), rawSpans: list };
+  }
+});
 for (const name of ["reference", "table"] as const) {
   const rule = (spanMd.block.ruler as unknown as RuleList<(state: StateBlock, startLine: number, endLine: number, silent: boolean) => boolean>).__rules__.find(
     (r) => r.name === name,
@@ -410,6 +494,146 @@ export function markdownLayout(source: string): MarkdownLayout {
 /** 白板 Markdown 裡每個圖片、連結在原文的確切位置（見 markdownLayout） */
 export function markdownSpans(text: string): MarkdownSpan[] {
   return markdownLayout(text).spans;
+}
+
+/**
+ * 閱讀模式裡每個連結、圖片的目的地（網址或路徑加上標題，依出現順序；自動轉成連結的網址、信箱也算）。
+ * 白板取代完檢查用（SPEC §9）：取代不能讓任何目的地消失或改變。路徑本身不找、不取代，
+ * 但改了旁邊的字也可能改到網址的範圍（`//example.com/a**粗體**` 的 `*` 換成 `_` 後，`__粗體__` 併進網址）。
+ * inline：照單行內容解析（圖說，和 renderInlineMarkdown 一樣）。
+ */
+export function linkDestinations(source: string, inline = false): string[] {
+  const text = normalizeNewlines(source);
+  const tokens = inline ? md.parseInline(text, {}) : md.parse(text, {});
+  const out: string[] = [];
+  for (const t of tokens) {
+    for (const c of t.children ?? []) {
+      // 連結和圖片分開記：刪掉 `! [教材](…)` 中間的空格，連結就變成圖片，網址一樣也算變了
+      if (c.type === "image") out.push(`圖片 ${c.attrGet("src") ?? ""} ${c.attrGet("title") ?? ""}`);
+      else if (c.type === "link_open") out.push(`連結 ${c.attrGet("href") ?? ""} ${c.attrGet("title") ?? ""}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * 閱讀模式裡圖片、連結的語法在原文的位置（整份原文的 [開始, 結束)，沒有排序；白板尋找、取代的路徑保護，SPEC §9）。
+ * 和閱讀模式是同一個解析器、同一套規則，所以公式、程式碼、表格的儲存格、引文、清單、參照式的鍵都和顯示時一致：
+ * 閱讀模式不當成連結的（公式裡的 f[x](…)、程式碼裡的 [a](b)）就不在裡面。
+ * - 一般的圖片、連結：開頭的 `![`、`[`，和說明之後的 `](網址 "標題")`、`][鍵]` 整段（可以跨行）；說明文字不在裡面。
+ * - 省略鍵的參照式（`![說明]`、`![說明][]`、`[說明][]`）：說明就是鍵，改了就找不到定義，整段都在裡面。
+ * - 自動連結 `<網址>`、參照式定義（鍵、網址、標題，可以跨好幾行）：整段。
+ * - 文字裡自動轉成連結的網址、電子郵件（`https://…`、`//…`、`name@example.com`）：整段（網址就是顯示的文字，改了連結也跟著變）。
+ *   程式碼、公式裡的不轉，不在裡面；閱讀模式不轉的（沒寫協定的 `www.`、網域）也不在裡面。
+ * 位置對不回原文時（例如清單裡的 Tab 縮排被換成空白），把那一段所在的幾行整行算進去：寧可多保護，不要漏掉。
+ * inline：照單行內容解析（圖說，和 renderInlineMarkdown 一樣）。
+ * （2026-11-23 複查：自己照閱讀模式的規則重寫一遍公式、程式碼的判斷，表格、引文、清單、行中的 `$$` 都和顯示時不同）
+ */
+export function linkSyntaxRanges(source: string, inline = false): Array<[number, number]> {
+  const text = normalizeNewlines(source);
+  const lines = text.split("\n");
+  const lineStart: number[] = [];
+  let at = 0;
+  for (const l of lines) {
+    lineStart.push(at);
+    at += l.length + 1;
+  }
+  const lineEndAt = (l: number) => lineStart[l] + lines[l].length;
+  const env: SpanEnv = {};
+  const tokens = inline ? spanMd.parseInline(text, env as Record<PropertyKey, unknown>) : spanMd.parse(text, env as Record<PropertyKey, unknown>);
+  const out: Array<[number, number]> = [];
+  for (const [a, b] of env.definitions ?? []) out.push([lineStart[a], lineEndAt(Math.min(b, lines.length) - 1)]);
+  let row = -1;
+  let rowStart = 0;
+  let cells: Array<{ content: string; pos: number[]; seg: number }> = [];
+  let cell = 0;
+  for (const t of tokens) {
+    if (t.type === "tr_open" && t.map) {
+      // 表格的一列：和 markdownLayout 一樣照 markdown-it 切欄的方法算每一格每個字的位置
+      row = t.map[0];
+      const abs = env.tableRows?.get(row);
+      const begin = abs === undefined ? -1 : abs - lineStart[row];
+      const body = begin >= 0 ? lines[row].slice(begin) : "";
+      rowStart = begin + (body.length - body.trimStart().length);
+      cells = begin >= 0 ? tableCells(body.trim()) : [];
+      cell = 0;
+    }
+    if (t.type !== "inline" || !t.children) continue;
+    const content = t.content;
+    /** content 的第 j 個字在原文的位置；對不回時 -1 */
+    let abs: (j: number) => number;
+    /** 對不回時整行保護的範圍 */
+    let whole: [number, number];
+    if (t.map) {
+      const first = t.map[0];
+      const starts = [0];
+      for (let i = 0; i < content.length; i++) if (content[i] === "\n") starts.push(i + 1);
+      const bases = content.split("\n").map((cl, k) => baseCol(lines[first + k] ?? "", cl));
+      abs = (j) => {
+        // 二分搜尋 j 在第幾行（一段可以有幾千行）
+        let lo = 0;
+        let hi = starts.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (starts[mid] <= j) lo = mid;
+          else hi = mid - 1;
+        }
+        return bases[lo] < 0 || first + lo >= lines.length ? -1 : lineStart[first + lo] + bases[lo] + j - starts[lo];
+      };
+      whole = [lineStart[first], lineEndAt(Math.min(t.map[1], lines.length) - 1)];
+    } else {
+      // 表格的儲存格（markdown-it 不記行號）：照順序對到這一列切出來的那一格
+      const c = cells[cell++];
+      const ok = !!c && c.content === content && row >= 0;
+      abs = (j) => (ok && j < c.pos.length ? lineStart[row] + rowStart + c.pos[j] : -1);
+      whole = row >= 0 ? [lineStart[row], lineEndAt(row)] : [0, text.length];
+    }
+    const protect = (s: number, e: number) => {
+      if (e <= s) return;
+      const a = abs(s);
+      const z = abs(e - 1);
+      // 頭尾兩個字和原文對得上才用；對不上就整行保護
+      if (a >= 0 && z >= a && text[a] === content[s] && text[z] === content[e - 1]) out.push([a, z + 1]);
+      else out.push(whole);
+    };
+    for (const c of t.children) {
+      const meta = c.meta as { kind?: MarkdownSpan["kind"]; span?: [number, number]; labelEnd?: number } | null;
+      if (!meta?.kind || !meta.span) continue;
+      const [s, e] = meta.span;
+      const labelEnd = meta.labelEnd ?? -1;
+      const tail = labelEnd >= 0 ? content.slice(labelEnd, e) : "";
+      if (meta.kind === "autolink" || labelEnd < 0 || tail === "]" || tail === "][]") {
+        protect(s, e);
+        continue;
+      }
+      protect(s, s + (meta.kind === "image" ? 2 : 1));
+      protect(labelEnd, e);
+    }
+    // 自動轉成連結的網址：有寫協定的（解析時就認）整段
+    const raws = (t.meta as { rawSpans?: RawSpan[] } | null)?.rawSpans ?? [];
+    for (const r of raws) if (r.kind === "linkify") protect(r.from, r.to);
+    // 解析完才從純文字裡找的（電子郵件、`mailto:`、`//` 開頭的）：照 markdown-it 一段一段文字找。
+    // 不是純文字的（程式碼、公式、連結、圖片、配成格式的記號、跳脫字元）遮成空白，就是一段一段的文字；
+    // 先用整段內容預先檢查，和 markdown-it 一樣（整段都沒有像網址的就不找）
+    if (spanMd.linkify.test(content)) {
+      const masked = content.split("");
+      const blank = (a: number, b: number) => {
+        for (let i = a; i < b; i++) masked[i] = " ";
+      };
+      for (const r of raws) blank(r.from, r.to);
+      for (const c of t.children) {
+        const span = (c.meta as { span?: [number, number] } | null)?.span;
+        if (span) blank(span[0], span[1]);
+      }
+      // 緊接在跳脫字元、實體後面的（那一段文字的開頭）markdown-it 不轉：`\*//example.com` 是一般文字
+      const afterSpecial = new Set(raws.filter((r) => r.kind === "special").map((r) => r.to));
+      for (const m of spanMd.linkify.match(masked.join("")) ?? []) {
+        if (afterSpecial.has(m.index)) continue;
+        if (spanMd.validateLink(spanMd.normalizeLink(m.url))) protect(m.index, m.lastIndex);
+      }
+    }
+  }
+  return out;
 }
 
 /** 參照式連結的定義（[名稱]: 路徑），markdown-it 存放的格式 */

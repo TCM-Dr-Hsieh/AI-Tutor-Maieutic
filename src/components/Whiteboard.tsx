@@ -298,6 +298,10 @@ export default function Whiteboard(p: WhiteboardProps) {
         <div className="tb-group">
           {tb("↶", "復原", () => board().undo())}
           {tb("↷", "重做", () => board().redo())}
+          {/* AI 工作中（鎖住）也可以按：只能尋找、不能取代 */}
+          <button type="button" className="tb" title="尋找、取代（Ctrl+F；直接取代 Ctrl+H）" onMouseDown={(e) => e.preventDefault()} onClick={() => board().openSearch()}>
+            🔍 尋找
+          </button>
         </div>
         <div className="tb-group">
           {tb("H", "標題", () => linePrefix("### "))}
