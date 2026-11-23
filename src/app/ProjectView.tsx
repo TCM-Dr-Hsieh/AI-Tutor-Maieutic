@@ -29,8 +29,6 @@ const SessionView = lazy(() => import("./SessionView"));
 export interface SessionSupport {
   /** 目前 session 的各刷（key = sessionKey） */
   attempts: { key: string; list: AttemptMeta[] } | null;
-  /** 換一個數字就重新載入這一刷（例如刪除失敗後） */
-  nonce: number;
   scores: Map<string, number>;
   ai: AiAccess;
   onBusyChange(busy: boolean): void;
@@ -138,7 +136,7 @@ export default function ProjectView(props: {
         sref && attempt ? (
           <Suspense fallback={<p className="loading">{t("app.loading")}</p>}>
             <SessionView
-              key={`${sessionKey(sref)}@${attempt.id}#${props.session.nonce}`}
+              key={`${sessionKey(sref)}@${attempt.id}`}
               store={store}
               projectId={project.id}
               pack={pack}

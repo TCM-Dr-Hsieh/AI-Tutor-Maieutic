@@ -76,7 +76,7 @@ import type { LectureImageSource } from "../components/ImageFlows";
 import { maxSteps, readLimit, roleModel, semanticConfig } from "../lib/settings";
 import { guardedEmbed } from "../session/indexJobs";
 import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
-import { attemptDir, loadAttempt, peekUnsaved, saveAttempt, SaveConflictError, uid } from "../session/attempts";
+import { attemptDir, openAttempt, saveAttempt, SaveConflictError, uid } from "../session/attempts";
 import { boardVideo } from "../session/boardVideo";
 import { attachmentUi, renderPdfPageForAi, savePending, videoAsr, voiceAccess } from "../attach/browser";
 import { videoViewer } from "../session/videoView";
@@ -110,10 +110,16 @@ export interface SessionHandle {
   flush(): Promise<void>;
   /** 停止儲存（刪除這一刷之前），等寫入中的儲存完成 */
   discard(): Promise<void>;
+  /** 刪除失敗：恢復儲存，畫面上的內容再存一次 */
+  resume(): void;
   /** 停止進行中的 AI 工作 */
   stop(): void;
   /** 這個 handle 屬於哪個畫面 */
   owner: HandleOwner;
+  /** 還有沒存的修改（關窗前存到沒有為止）；停止存檔（discard）之後一律沒有 */
+  pending(): boolean;
+  /** 已經排進佇列的存檔筆數（自動存檔也算）：切走前看有沒有還沒等到的存檔（第 66 輪審查） */
+  saves(): number;
 }
 
 
@@ -205,6 +211,8 @@ export default function SessionView(props: SessionViewProps) {
   const closed = useRef(false);
   /** 最近一次的存檔（還在寫或已經寫完；失敗時是失敗的 promise） */
   const lastJob = useRef<Promise<void> | null>(null);
+  /** 已經排進佇列的存檔筆數（切走前等到最後一筆：第 66 輪審查） */
+  const saveCount = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
   const figureUrls = useRef<Record<string, string>>({});
@@ -235,22 +243,30 @@ export default function SessionView(props: SessionViewProps) {
     let alive = true;
     // 按了 ⏹ 之後沒刪成功的附件，這次再刪（只刪待刪清單上的）
     void retryPendingRemovals(store, dir).catch(() => undefined);
-    Promise.all([loadSessionMaterial(store, projectId, session), loadOverrides(store, projectId), loadAttempt(store, projectId, session, attempt.id)])
-      .then(([m, o, disk]) => {
-        if (!alive) return;
-        // 上次離開時最後的內容沒存成功：磁碟上還是同一個版本就恢復它，並重新存檔
-        const restored = peekUnsaved(dir, disk.rev, disk.revUnknown);
-        const a = restored ?? disk;
-        for (const [path, svg] of Object.entries(a.figures)) figureUrls.current[path] = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-        written.current = new Set(Object.keys(disk.figures));
-        revRef.current = disk.rev;
-        attRef.current = a;
-        if (disk.loadNotices?.length) setBanner(disk.loadNotices.join(" "));
-        if (restored) {
-          dirty.current = true;
-          setBanner(t("session.restoredUnsaved"));
-          timer.current = setTimeout(() => void flushRef.current().catch(() => undefined), 300);
-        }
+    // 讀磁碟時一起接手上次離開時沒存成功的內容（磁碟上還是同一個版本就恢復它，並重新存檔）：
+    // 讀和接手在同一步，講義載入比較慢也不會讓背景的重存插進來（第 55 輪審查）。
+    // 白板一讀到就準備好存檔（不等講義）：講義還在載入時關窗、切走，或講義讀不到，接手的內容照樣存（第 56 輪審查）
+    const opening = openAttempt(store, projectId, session, attempt.id).then(({ disk, restored, release }) => {
+      if (!alive) {
+        release();
+        return null;
+      }
+      const a = restored ?? disk;
+      for (const [path, svg] of Object.entries(a.figures)) figureUrls.current[path] = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+      written.current = new Set(Object.keys(disk.figures));
+      revRef.current = disk.rev;
+      attRef.current = a;
+      if (disk.loadNotices?.length) setBanner(disk.loadNotices.join(" "));
+      if (restored) {
+        dirty.current = true;
+        setBanner(t("session.restoredUnsaved"));
+        timer.current = setTimeout(() => void flushRef.current().catch(() => undefined), 300);
+      }
+      return a;
+    });
+    Promise.all([loadSessionMaterial(store, projectId, session), loadOverrides(store, projectId), opening])
+      .then(([m, o, a]) => {
+        if (!alive || !a) return;
         setMaterial(m);
         setUserGuidance(o.guidance?.[key] ?? "");
         setChat(a.chat);
@@ -282,8 +298,10 @@ export default function SessionView(props: SessionViewProps) {
     }
     // 打字中、還沒成為 diff 點的內容先收進來（匯出、切頁前存檔才不會漏掉最新的字）
     if (!discarded.current) boardRef.current?.flushTyping();
+    // 停止存檔（刪除前）：不存，也不回報之前沒存成功的那一筆（內容就要刪掉了；第 58 輪審查）
+    if (discarded.current) return (lastJob.current ?? Promise.resolve()).catch(() => undefined);
     const a = attRef.current;
-    if (!a || discarded.current || !dirty.current) return lastJob.current ?? Promise.resolve();
+    if (!a || !dirty.current) return lastJob.current ?? Promise.resolve();
     dirty.current = false;
     // 白板的復原紀錄一起存（重新打開後還能復原、重做）；白板已經關掉時用上次記下的
     const snap: Attempt = { ...a, figures: { ...a.figures }, chat: [...a.chat], checkpoints: [...a.checkpoints], undo: boardRef.current?.undoSnapshot() ?? a.undo };
@@ -306,6 +324,7 @@ export default function SessionView(props: SessionViewProps) {
     });
     // 這次存檔失敗時，回傳的 promise 也失敗（匯出前存檔失敗就不匯出）
     lastJob.current = job;
+    saveCount.current += 1;
     return job;
   }, []);
   const flushRef = useRef(flush);
@@ -325,10 +344,22 @@ export default function SessionView(props: SessionViewProps) {
     return (lastJob.current ?? Promise.resolve()).catch(() => undefined);
   }, []);
 
+  /** 刪除失敗：恢復存檔，畫面上的內容再存一次（停止存檔期間打的字、排到時被略過的那一筆都在裡面：第 59 輪審查） */
+  const resume = useCallback(() => {
+    discarded.current = false;
+    // 白板還沒讀到：讀到時照常準備存檔（接手的內容由讀取那一步處理），現在沒有要存的
+    if (!attRef.current) return;
+    // 資料夾可能刪掉了一部分（Windows 上有檔案被占用時，前面的檔案已經刪了）：圖檔也全部重寫
+    written.current = new Set();
+    dirty.current = true;
+    void flush().catch(() => undefined);
+  }, [flush]);
+
   useEffect(() => {
     closed.current = false;
     const { projectId, session, attempt } = propsRef.current;
-    propsRef.current.onHandle({ flush, discard, stop: stopAi, owner: { kind: "attempt", projectId, session, attemptId: attempt.id } });
+    // 停止存檔（刪除前）的畫面不會再存：不算還有沒存的（第 58 輪審查：存檔失敗後刪除時關窗，一直等它）
+    propsRef.current.onHandle({ flush, discard, resume, stop: stopAi, owner: { kind: "attempt", projectId, session, attemptId: attempt.id }, saves: () => saveCount.current, pending: () => dirty.current && !discarded.current });
     const onHide = () => {
       if (document.visibilityState === "hidden") void flush().catch(() => undefined);
     };

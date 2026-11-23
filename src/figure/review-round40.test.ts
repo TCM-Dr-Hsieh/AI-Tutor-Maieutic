@@ -88,15 +88,16 @@ describe("逐行作者照白板實際的修改", () => {
     expect(open(b.getText(), JSON.parse(JSON.stringify(b.checkpoints))).authors()).toEqual(["我的筆記:typing", "題目:import", `${FIG}:paste`]);
   });
 
-  it("舊的版本紀錄（沒有 kept）照比對；格式不對的 kept 不用", () => {
+  it("舊的版本紀錄（沒有 kept）照比對（一樣的行只留下幾行時猜留下的是學生的：第 47 輪）；格式不對的 kept 不用", () => {
     const cps: Checkpoint[] = [
       { seq: 1, time: "", source: "agent", text: "x" },
       { seq: 2, time: "", source: "paste", text: "x\nx" },
       { seq: 3, time: "", source: "agent", text: "x" },
     ];
-    expect(blameCheckpoints(cps).map((l) => l.source)).toEqual(["agent"]);
-    expect(blameCheckpoints([...cps.slice(0, 2), { ...cps[2], kept: [[0, 1, 1]] }]).map((l) => l.source)).toEqual(["paste"]);
-    expect(blameCheckpoints([...cps.slice(0, 2), { ...cps[2], kept: "壞掉" as never }]).map((l) => l.source)).toEqual(["agent"]);
+    expect(blameCheckpoints(cps).map((l) => l.source)).toEqual(["paste"]);
+    // 每個點都記了 kept：照記的（第 2 點留下的是 AI 的那一行，第 3 點留下的也是它）
+    expect(blameCheckpoints([cps[0], { ...cps[1], kept: [[0, 0, 1]] }, { ...cps[2], kept: [[0, 0, 1]] }]).map((l) => l.source)).toEqual(["agent"]);
+    expect(blameCheckpoints([...cps.slice(0, 2), { ...cps[2], kept: "壞掉" as never }]).map((l) => l.source)).toEqual(["paste"]);
   });
 });
 
@@ -131,7 +132,9 @@ describe("keptLines、encodeKept、advanceBlame", () => {
       { text: "x", source: "paste" as const, seq: 2 },
     ];
     expect(advanceBlame(prev, "x", "agent", 3, undefined, { kept: [1] })[0].source).toBe("paste");
-    expect(advanceBlame(prev, "x", "agent", 3)[0].source).toBe("agent");
+    expect(advanceBlame(prev, "x", "agent", 3, undefined, { kept: [0] })[0].source).toBe("agent");
+    // 照比對時猜留下的是學生的（第 47 輪）
+    expect(advanceBlame(prev, "x", "agent", 3)[0].source).toBe("paste");
     expect(advanceBlame(prev, "y", "agent", 3, undefined, { kept: [1] })[0].source).toBe("agent");
   });
 });

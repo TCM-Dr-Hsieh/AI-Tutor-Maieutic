@@ -133,6 +133,28 @@ export class OpfsStore implements FileStore {
     return out.sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  /**
+   * OPFS 沒有搬資料夾的方法（Chromium 的資料夾沒有 move()）：整個複製過去再刪掉原本的，不是一次完成。
+   * 瀏覽器版只用來開發、測試，也沒有別的程式會占用 OPFS 的檔案
+   */
+  async moveDir(from: string, to: string): Promise<void> {
+    if (!(await this.exists(from))) throw new NotFoundError(from);
+    if (await this.exists(to)) throw new Error(`${to} 已經存在`);
+    const copyTree = async (src: string, dst: string): Promise<void> => {
+      for (const e of await this.list(src)) {
+        if (e.kind === "dir") await copyTree(`${src}/${e.name}`, `${dst}/${e.name}`);
+        else await this.copy(`${src}/${e.name}`, `${dst}/${e.name}`);
+      }
+    };
+    try {
+      await copyTree(normalizePath(from), normalizePath(to));
+    } catch (e) {
+      await this.remove(to).catch(() => undefined);
+      throw e;
+    }
+    await this.remove(from);
+  }
+
   async remove(path: string): Promise<void> {
     const parts = normalizePath(path).split("/");
     const name = parts.pop()!;

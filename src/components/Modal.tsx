@@ -3,6 +3,13 @@ import { useEffect, useRef, type ReactNode } from "react";
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
+ * 開著的對話視窗（後開的在最後）：只有最上面的那個處理 Esc、Tab。
+ * 第 50 輪審查：設定視窗上面開了關窗提示時按 Esc，關掉的是底下的設定（剛輸入的內容被還原），提示還在——
+ * 每個視窗都在 window 上聽按鍵，先開的先收到；而且原本每次重畫都重新註冊，這一次的按鍵輪不到上面的視窗
+ */
+const openModals: object[] = [];
+
+/**
  * 對話視窗。打開時把焦點移進視窗（Enter／空白鍵不會再按到後面的按鈕，例如同意視窗開著時又按到家教按鈕），
  * Tab 只在視窗裡循環；關閉時焦點還在視窗裡的話，放回打開前的位置。
  */
@@ -17,6 +24,9 @@ export default function Modal(props: {
   locked?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // 按鍵的處理只註冊一次，用最新的 props
+  const propsRef = useRef(props);
+  propsRef.current = props;
 
   useEffect(() => {
     const box = ref.current;
@@ -40,7 +50,11 @@ export default function Modal(props: {
   }, [props.locked]);
 
   useEffect(() => {
+    const me = {};
+    openModals.push(me);
     const onKey = (e: KeyboardEvent) => {
+      if (openModals[openModals.length - 1] !== me) return;
+      const props = propsRef.current;
       if (e.key === "Escape" && !props.locked) props.onClose();
       const box = ref.current;
       if (e.key !== "Tab" || !box) return;
@@ -66,8 +80,11 @@ export default function Modal(props: {
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [props]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      openModals.splice(openModals.indexOf(me), 1);
+    };
+  }, []);
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => props.closeOnBackdrop !== false && !props.locked && e.target === e.currentTarget && props.onClose()}>

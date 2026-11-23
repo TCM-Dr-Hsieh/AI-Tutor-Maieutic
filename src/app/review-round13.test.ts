@@ -108,10 +108,11 @@ describe("#3 刪除專案失敗時，排隊中的最後一筆", () => {
     const first = saveAttempt(s, p.id, ref, { ...base, markdown: "第一筆" }, new Set(), { rev, closed: () => true });
     await reached;
     const second = saveAttempt(s, p.id, ref, { ...base, markdown: "第一筆＋第二筆" }, new Set(), { rev, closed: () => true }).catch((e: Error) => e);
-    const origRemove = s.remove.bind(s);
-    s.remove = async (path: string) => {
-      if (path === projectDir(p.id)) throw new Error("刪不掉");
-      return origRemove(path);
+    // 專案搬不進垃圾桶（第 62 輪起刪除先整個搬走）
+    const origMove = s.moveDir.bind(s);
+    s.moveDir = async (from: string, to: string) => {
+      if (from === projectDir(p.id)) throw new Error("刪不掉");
+      return origMove(from, to);
     };
     const deleting = deleteProject(s, p.id).catch((e: Error) => e);
     await tick();

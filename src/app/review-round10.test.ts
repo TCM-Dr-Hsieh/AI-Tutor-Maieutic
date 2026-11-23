@@ -67,7 +67,7 @@ describe("#2 離開時最後一筆存檔失敗", () => {
     const off = onLeftUnsaved((m) => messages.push(m));
     const orig = s.writeBytes.bind(s);
     s.writeBytes = async (path: string, data: Uint8Array) => {
-      if (path.endsWith("/note.md")) throw new Error("磁碟滿了");
+      if (path.endsWith("/saving.json")) throw new Error("磁碟滿了");
       return orig(path, data);
     };
     const rev = { current: base.rev };

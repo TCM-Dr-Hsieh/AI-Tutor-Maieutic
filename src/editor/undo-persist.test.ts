@@ -208,7 +208,7 @@ describe("undo.json 的存檔與讀檔", () => {
     expect(a.loadNotices).toBeUndefined();
   });
 
-  it("白板文字相同、但這次 undo.json 沒寫成功：留下的舊紀錄（版本號比較舊）不套用（審查第 2 輪）", async () => {
+  it("白板文字相同、但這次 undo.json 沒寫成功：留下的舊紀錄（版本號比較舊）不套用，照交易紀錄裡新的那一份（審查第 2 輪、第 61 輪）", async () => {
     const store = new MemoryStore();
     const base = store.writeBytes.bind(store);
     let failUndo = false;
@@ -225,7 +225,9 @@ describe("undo.json 的存檔與讀檔", () => {
     await saveAttemptAt(store, dir, { ...emptyAttempt("a1"), rev: 1, markdown: "內容", undo: snap("新修正") }, new Set());
     const a = await loadAttemptAt(store, dir, "a1");
     expect(a.rev).toBe(2);
-    expect(a.undo).toBeUndefined();
+    // 磁碟上的 undo.json 還是「舊草稿」（版本號 1）：不套用；交易紀錄留著，裡面是這次的「新修正」
+    expect(await store.exists(`${dir}/saving.json`)).toBe(true);
+    expect(a.undo?.history).toEqual({ tag: "新修正" });
     // 之後寫成功：版本號對得上，照常套用
     failUndo = false;
     await saveAttemptAt(store, dir, { ...a, undo: snap("再一次") }, new Set());
@@ -244,7 +246,7 @@ describe("undo.json 的存檔與讀檔", () => {
     expect((await loadAttemptAt(store, dir, "a1")).undo).toBeUndefined();
   });
 
-  it("只有 undo.json 寫不進去：這次存檔照樣成功（白板、版本號都存好，不留待存稿，不擋住匯出；審查第 1 輪）", async () => {
+  it("只有 undo.json 寫不進去：這次存檔照樣成功（交易紀錄寫好了：打開、匯出照它，不留待存稿；審查第 1 輪、第 61 輪）", async () => {
     const store = new MemoryStore();
     const base = store.writeBytes.bind(store);
     store.writeBytes = async (path: string, data: Uint8Array) => {
@@ -254,8 +256,13 @@ describe("undo.json 的存檔與讀檔", () => {
     const undo: UndoSnapshot = { version: 1, docLength: 2, docHash: hashText("內容"), history: { done: [], undone: [] } };
     const rev = await saveAttemptAt(store, dir, { ...emptyAttempt("a1"), markdown: "內容", undo }, new Set(), { rev: { current: 0 }, closed: () => true });
     expect(rev).toBe(1);
-    expect(new TextDecoder().decode(await store.readBytes(`${dir}/note.md`))).toBe("內容");
+    // 寫到復原紀錄就停：交易紀錄留著，打開（匯出也是同一個讀法）照它，白板和復原紀錄都在
     expect(await store.exists(`${dir}/undo.json`)).toBe(false);
+    expect(await store.exists(`${dir}/saving.json`)).toBe(true);
+    const a = await loadAttemptAt(store, dir, "a1");
+    expect(a.rev).toBe(1);
+    expect(a.markdown).toBe("內容");
+    expect(a.undo?.history).toEqual({ done: [], undone: [] });
     expect(leftUnsavedEntries().map(([d]) => d)).not.toContain(dir);
   });
 

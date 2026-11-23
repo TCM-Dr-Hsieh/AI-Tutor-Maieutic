@@ -140,15 +140,18 @@ describe("左欄", () => {
     return app.slice(at, app.indexOf('{dialog?.kind === "deleteAttempt"', at));
   };
 
-  it("刪除正在編輯的專案（第二輪審查 1）：先存好、再讓白板停止存檔，才刪除；刪除失敗就重新載入這一刷", () => {
+  it("刪除正在編輯的專案（第二輪審查 1）：先存好、再讓白板停止存檔，才刪除；刪除失敗就恢復畫面的存檔（第 59 輪審查：原本重新載入這一刷）", () => {
     const h = deleteHandler();
-    const flush = h.indexOf("await h.flush()");
-    const discard = h.indexOf("await h.discard();");
-    const del = h.indexOf("await deleteProject(store, id);");
+    expect(h).toMatch(/await deleteWithView\(\s+h,\s+\(\) => \{\s+cancelPackIndex\(id\);\s+return deleteProject\(store, id\);\s+\},\s+true,\s+\);/);
+    expect(h).not.toContain("setSessionNonce");
+    const d = src("src/app/deleteWithView.ts");
+    const flush = d.indexOf("if (saveFirst) await view.flush().catch(() => undefined);");
+    const discard = d.indexOf("await view.discard();");
+    const del = d.indexOf("await remove();");
     expect(flush).toBeGreaterThan(0);
     expect(discard).toBeGreaterThan(flush);
     expect(del).toBeGreaterThan(discard);
-    expect(h).toMatch(/catch \(e\) \{[\s\S]*if \(h\) setSessionNonce\(\(n\) => n \+ 1\);/);
+    expect(d).toMatch(/catch \(e\) \{\s+view\?\.resume\(\);\s+throw e;/);
   });
 
   it("要停止哪個畫面的存檔，依 handle 自己記的所屬判斷（第三輪審查 1、2）：總導師開著時不會停掉總導師；確認時就取一次", () => {

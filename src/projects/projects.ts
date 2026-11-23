@@ -8,7 +8,8 @@
  */
 import { CorruptJsonError, joinPath, readJson, readJsonIfExists, tryReadJson, walk, writeJson, type FileStore } from "../storage/fs";
 import type { PackJson } from "../pack/types";
-import { blockWritesUnder, unblockWritesUnder, waitForSavesUnder } from "../storage/saveQueue";
+import { blockWritesUnder, trackDeletion, unblockWritesUnder, waitForSavesUnder } from "../storage/saveQueue";
+import { emptyTrash, moveToTrash, type DeleteResult } from "../storage/trash";
 import { forgetUnsavedUnder } from "../session/unsaved";
 import type { PackFiles, Report } from "../pack/validate";
 import { validatePack } from "../pack/validate";
@@ -255,21 +256,27 @@ async function copyDir(store: FileStore, from: string, to: string): Promise<void
   }
 }
 
-export function deleteProject(store: FileStore, id: string): Promise<void> {
-  return withPackLock(id, async () => {
-    // 先封鎖這個專案底下的新寫入（白板、刷題清單、評分紀錄、自訂指引…），再等已經在寫的寫完：刪除後不會又被寫回來
-    blockWritesUnder(projectDir(id));
-    try {
-      await waitForSavesUnder(projectDir(id));
-      await store.remove(projectDir(id));
-    } catch (e) {
-      // 刪除失敗：專案還在，解除封鎖（否則之後一直不能存檔）
-      unblockWritesUnder(projectDir(id));
-      throw e;
-    }
-    // 刪除成功：這個專案的待存稿一起丟掉（不會擋住匯出，重新匯入後也不會被寫回來）
-    forgetUnsavedUnder(projectDir(id));
-  });
+export function deleteProject(store: FileStore, id: string): Promise<DeleteResult> {
+  // 一呼叫就記成「正在刪除」，還在等這個專案的鎖的時候也算（關窗、匯出前會等它做完：第 59 輪審查）
+  return trackDeletion(() =>
+    withPackLock(id, async () => {
+      // 先封鎖這個專案底下的新寫入（白板、刷題清單、評分紀錄、自訂指引…），再等已經在寫的寫完：刪除後不會又被寫回來
+      blockWritesUnder(projectDir(id));
+      try {
+        await waitForSavesUnder(projectDir(id));
+        // 整個專案搬進垃圾桶：搬過去就算刪除了（不在專案清單上）；裡面有檔案被占用時搬不走，專案完全沒動
+        // （第 62 輪審查：原本直接刪，刪到一半失敗時，缺資料的專案留在清單上）
+        await moveToTrash(store, projectDir(id));
+      } catch (e) {
+        // 刪除失敗：專案還在，解除封鎖（否則之後一直不能存檔）
+        unblockWritesUnder(projectDir(id));
+        throw e;
+      }
+      // 刪除成功：這個專案的待存稿一起丟掉（不會擋住匯出，重新匯入後也不會被寫回來）
+      forgetUnsavedUnder(projectDir(id));
+      return { leftover: await emptyTrash(store) };
+    }),
+  );
 }
 
 export function touchProject(store: FileStore, id: string): Promise<void> {

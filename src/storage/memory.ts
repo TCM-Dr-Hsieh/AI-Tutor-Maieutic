@@ -43,6 +43,19 @@ export class MemoryStore implements FileStore {
     return [...seen].map(([name, kind]) => ({ name, kind })).sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  /** 一次搬過去（測試用：和桌面版一樣，整個搬過去或完全沒動） */
+  async moveDir(from: string, to: string): Promise<void> {
+    const src = normalizePath(from);
+    const dst = normalizePath(to);
+    const moving = [...this.files.keys()].filter((k) => k.startsWith(`${src}/`));
+    if (!moving.length) throw new NotFoundError(from);
+    if ([...this.files.keys()].some((k) => k === dst || k.startsWith(`${dst}/`))) throw new Error(`${to} 已經存在`);
+    for (const k of moving) {
+      this.files.set(dst + k.slice(src.length), this.files.get(k)!);
+      this.files.delete(k);
+    }
+  }
+
   async remove(path: string): Promise<void> {
     const p = normalizePath(path);
     const prefix = `${p}/`;

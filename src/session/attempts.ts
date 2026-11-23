@@ -10,12 +10,25 @@
  *                                     /coverage.json         最近一次涵蓋度檢查
  *                                     /quizzes.json          口試紀錄
  *                                     /meta.json             版本號、時間
+ *                                     /saving.json           存檔的交易紀錄（存檔中才有）
  *
  * App 只開一個視窗（single-instance），所以不需要參考專案那套多分頁衝突保護；版本號留給之後的同步。
+ *
+ * 存檔是「全部或全不」（第 52 輪審查：中間斷掉時新舊的檔案混在一起，例如舊的白板配新的對話、復原紀錄對不上而消失）：
+ * 1. 先把這一次要存的整份內容（白板、版本紀錄、對話、紅筆、涵蓋度、口試、復原紀錄）和下一個版本號寫進 saving.json；
+ * 2. 再寫各個檔案，最後寫 meta.json（版本號），全部寫完才刪掉 saving.json。
+ * 交易紀錄寫好就算存好了（這一次的版本號）：之後的檔案沒寫成功時，下一次存檔、重新打開都照它。
+ * 每次存檔一開始就寫交易紀錄，所以完整的交易紀錄一定是最近一次存檔的整份內容：
+ * - 重新打開時交易紀錄的版本號比 meta.json 新（或版本檔壞掉）：上一次存檔沒做完，照交易紀錄的整份內容；
+ * - 存檔前的版本檢查也算交易紀錄的版本號（第 54 輪審查：只看 meta.json 時，舊畫面能蓋過已經寫好的交易紀錄）；
+ * - 交易紀錄沒寫完（不是合法的 JSON）時，各個檔案都還沒動過，照原本的。
+ * 各個檔案裡版本紀錄（history.json）在白板（note.md）之前寫：沒有 saving.json 時（舊的資料）中間斷掉，白板停在之前存好的
+ * 那一份，也是某一個點的全文，重新打開時照那個點的逐行作者（第 51 輪審查）。
  */
 import { CorruptJsonError, joinPath, readJsonIfExists, readText, writeJson, writeText, type FileStore } from "../storage/fs";
-import { blockWritesUnder, enqueueSave, unblockWritesUnder, waitForAllSaves, waitForSaves, waitForSavesUnder, WritesBlockedError } from "../storage/saveQueue";
-import { forgetUnsaved, forgetUnsavedUnder, leftUnsavedEntries, notifyLeftUnsaved, onLeftUnsaved, peekUnsaved, rememberUnsaved } from "./unsaved";
+import { beginDelete, emptyTrash, moveToTrash, type DeleteResult, type ListItemRef, type PendingHandle } from "../storage/trash";
+import { blockWritesUnder, enqueueSave, readInQueue, trackDeletion, unblockWritesUnder, waitForAllSaves, waitForSaves, waitForSavesUnder, writesBlocked, WritesBlockedError } from "../storage/saveQueue";
+import { forgetUnsaved, forgetUnsavedUnder, giveBackUnsaved, leftUnsavedEntries, notifyLeftUnsaved, onLeftUnsaved, peekUnsaved, rememberUnsaved, stillUnsaved, type UnsavedEntry } from "./unsaved";
 import { PROJECTS_DIR } from "../projects/projects";
 import { sessionKey, type Attempt, type AttemptIndex, type AttemptMeta, type SessionRef, type UndoSnapshot } from "./types";
 import { emptyAnnotations, normalizeAnnotations } from "./annotations";
@@ -23,7 +36,8 @@ import { normalizeCoverage } from "./coverage";
 import { normalizeQuizzes } from "./quiz";
 
 export const sessionDir = (projectId: string, s: SessionRef): string => joinPath(PROJECTS_DIR, projectId, "sessions", sessionKey(s));
-const indexPath = (projectId: string, s: SessionRef) => joinPath(sessionDir(projectId, s), "index.json");
+export const attemptsIndexPath = (projectId: string, s: SessionRef) => joinPath(sessionDir(projectId, s), "index.json");
+const indexPath = attemptsIndexPath;
 export const attemptDir = (projectId: string, s: SessionRef, attemptId: string): string => joinPath(sessionDir(projectId, s), attemptId);
 
 export function uid(): string {
@@ -61,10 +75,30 @@ export async function listAttempts(store: FileStore, projectId: string, s: Sessi
   return { attempts, lastId: attempts.some((a) => a.id === idx.lastId) ? idx.lastId : attempts[attempts.length - 1]?.id };
 }
 
-export function createAttempt(store: FileStore, projectId: string, s: SessionRef, name?: string): Promise<AttemptMeta> {
+/**
+ * 建立一刷。keepLast：預設打開的還是建立前那一刷（＋ 新的一刷：真的切過去時才記下；建立後白板存不成功、沒切過去時，
+ * 下次點教學筆記才不會開到這張沒打開過的空白刷：第 66 輪審查）。
+ * 沒記下「上次打開的」時，預設打開的是最後一刷：把它記下來，新的一刷才不會變成預設（刪掉上次打開的那一刷之後就是這樣）
+ */
+export function createAttempt(store: FileStore, projectId: string, s: SessionRef, name?: string, opts?: { keepLast?: boolean }): Promise<AttemptMeta> {
   return updateIndex(projectId, s, async () => {
     const idx = await readIndex(store, projectId, s);
     const meta: AttemptMeta = { id: uid(), name: name?.trim() || nextAttemptName(idx.attempts), createdAt: new Date().toISOString() };
+    const shown = idx.attempts.filter((a) => !a.deleted);
+    const current = shown.some((a) => a.id === idx.lastId) ? idx.lastId : shown[shown.length - 1]?.id;
+    await writeJson(store, indexPath(projectId, s), { attempts: [...idx.attempts, meta], lastId: opts?.keepLast ? (current ?? meta.id) : meta.id } satisfies AttemptIndex);
+    return meta;
+  });
+}
+
+/** 清單為空時才建第一刷（在寫入佇列內檢查＋建立，不會跟其他建立競爭）。已有一刷或已取消時回傳 undefined */
+export function createAttemptIfEmpty(store: FileStore, projectId: string, s: SessionRef, cancelled?: () => boolean): Promise<AttemptMeta | undefined> {
+  return updateIndex(projectId, s, async () => {
+    if (cancelled?.()) return undefined;
+    const idx = await readIndex(store, projectId, s);
+    if (idx.attempts.some((a) => !a.deleted)) return undefined;
+    if (cancelled?.()) return undefined;
+    const meta: AttemptMeta = { id: uid(), name: nextAttemptName(idx.attempts), createdAt: new Date().toISOString() };
     await writeJson(store, indexPath(projectId, s), { attempts: [...idx.attempts, meta], lastId: meta.id } satisfies AttemptIndex);
     return meta;
   });
@@ -80,40 +114,53 @@ export function renameAttempt(store: FileStore, projectId: string, s: SessionRef
 }
 
 /**
- * 刪除一刷：清單留下刪除標記、刪掉內容。評分紀錄不刪（SPEC §13.5）。
+ * 刪除一刷：清單留下刪除標記、內容搬進垃圾桶再清掉。評分紀錄不刪（SPEC §13.5）。
  * 比照刪除專案：先封鎖這一刷的寫入、等它排隊中的存檔結束（例如剛切走的那一刷最後一筆），再刪除，
  * 最後丟掉它的待存稿——晚到的存檔、匯出前的重存都不會把它寫回來。刪除失敗就解除封鎖。
  */
-export function deleteAttempt(store: FileStore, projectId: string, s: SessionRef, id: string): Promise<void> {
+export function deleteAttempt(store: FileStore, projectId: string, s: SessionRef, id: string): Promise<DeleteResult> {
   const dir = attemptDir(projectId, s, id);
-  return updateIndex(projectId, s, async () => {
-    const idx = await readIndex(store, projectId, s);
-    const now = new Date().toISOString();
-    await deleteFolderSafely(store, dir, async () => {
-      await writeJson(store, indexPath(projectId, s), {
-        ...idx,
-        attempts: idx.attempts.map((a) => (a.id === id ? { ...a, deleted: true, deletedAt: now } : a)),
-        lastId: idx.lastId === id ? undefined : idx.lastId,
-      });
-    });
-  });
+  return updateIndex(projectId, s, () => deleteFolderSafely(store, dir, { path: indexPath(projectId, s), key: "attempts", id }));
 }
 
 /**
- * 刪除一刷或一個對話的資料夾：封鎖寫入 → 等排隊中的存檔 → beforeRemove（改清單）→ 刪除 → 丟掉待存稿。
- * 任何一步失敗就解除封鎖（還在的資料照常可以存檔）。
+ * 刪除一刷或一個對話的資料夾（呼叫的人要在那個清單的佇列裡）：封鎖寫入 → 等排隊中的存檔 → 寫下「未完成的刪除」、
+ * 清單寫上刪除標記 → 整個資料夾搬進垃圾桶（刪除算數）→ 丟掉待存稿、刪掉紀錄 → 清垃圾桶（storage/trash.ts）。
+ * - 寫上標記之前失敗：什麼都沒動，解除封鎖（還在的資料照常可以存檔）。
+ * - 搬不走（裡面有檔案被其他程式占用）：資料夾完全沒動，刪除不算數：解除封鎖、拿掉清單上的標記，照常可以打開
+ *   （第 60 輪審查）。不會再有刪到一半、缺資料的那一刷（第 61、62 輪審查）。
+ *   標記也拿不掉時：刪除照樣算數，下次開啟 App 時再搬（deferred；第 64 輪審查）。
+ * - 中間被中斷（例如搬資料夾時關窗）：下次開啟 App 時接著辦（第 63 輪審查）。
+ * - 搬走之後垃圾桶有檔案刪不掉：已經刪除了，回傳剩下幾個檔案（之後自動再清）。
  */
-export async function deleteFolderSafely(store: FileStore, dir: string, beforeRemove: () => Promise<void>): Promise<void> {
-  blockWritesUnder(dir);
-  try {
-    await waitForSavesUnder(dir);
-    await beforeRemove();
-    await store.remove(dir);
-  } catch (e) {
-    unblockWritesUnder(dir);
-    throw e;
-  }
-  forgetUnsavedUnder(dir);
+export function deleteFolderSafely(store: FileStore, dir: string, item: ListItemRef): Promise<DeleteResult> {
+  // 關窗、匯出前會等刪除做完（trackDeletion）
+  return trackDeletion(async () => {
+    blockWritesUnder(dir);
+    let pending: PendingHandle;
+    try {
+      await waitForSavesUnder(dir);
+      pending = await beginDelete(store, dir, item);
+    } catch (e) {
+      unblockWritesUnder(dir);
+      throw e;
+    }
+    try {
+      await moveToTrash(store, dir);
+    } catch (e) {
+      if (await pending.revert()) {
+        unblockWritesUnder(dir);
+        throw e;
+      }
+      // 搬不走、清單上的標記也拿不掉：刪除照樣算數（不在清單上），下次開啟 App 時再搬，還是搬不走才放回清單。
+      // 寫入繼續封鎖、畫面不恢復存檔（第 64 輪審查：恢復存檔後存的新筆記，下次開啟時會跟著刪掉）
+      forgetUnsavedUnder(dir);
+      return { leftover: 0, deferred: true };
+    }
+    forgetUnsavedUnder(dir);
+    await pending.done();
+    return { leftover: await emptyTrash(store) };
+  });
 }
 
 export function setLastAttempt(store: FileStore, projectId: string, s: SessionRef, id: string): Promise<void> {
@@ -142,17 +189,47 @@ export function contentHash(bytes: Uint8Array): string {
 }
 
 /**
- * 讀取一個資料夾裡的白板與對話（各刷、學習總導師的對話共用同一個格式）。
- * 先等這一刷還沒寫完的存檔（storage/saveQueue）：離開又馬上回到同一刷時，新畫面一定讀到舊畫面最後存下的內容與版本號。
+ * 讀取一個資料夾裡的白板與對話（各刷、學習總導師的對話共用同一個格式）：
+ * - 排進這一刷的存檔佇列（storage/saveQueue 的 readInQueue）：前面的存檔寫完才讀，讀完之前後面的存檔不會開始。
+ *   離開又馬上回到同一刷時，新畫面一定讀到舊畫面最後存下的內容與版本號；讀到的一定是同一次存檔的內容
+ *   （第 53 輪審查：原本先等存檔、再一個一個讀，讀的時候另一筆存檔寫完了，拿到舊的白板、新的對話和新的版本號，
+ *   復原紀錄對不上而消失，下一次存檔把白板退回舊的）。
+ * - 先讀版本號和交易紀錄：上一次存檔沒做完（交易紀錄是下一個版本號）時照交易紀錄的整份內容，那幾個檔案不讀
+ *   （第 53 輪審查：舊的對話檔暫時讀不到時，完整的交易紀錄也打不開）。
+ * - 檔案不存在才用預設值。檔案存在但讀不出來（暫時的讀取錯誤）就丟出錯誤，不打開這一刷——以空白或版本 0 繼續的話，
+ *   下一次存檔會蓋掉原檔、版本檢查也會失效。內容真的壞掉（不是合法的 JSON）：先備份成「檔名.corrupt-雜湊」再用預設值，
+ *   並在 loadNotices 提醒，免得這一刷永遠打不開。
  */
+export function loadAttemptAt(store: FileStore, dir: string, id: string): Promise<Attempt> {
+  return readInQueue(dir, () => readAttempt(store, dir, id));
+}
+
+/** 畫面打開一刷的結果：磁碟上的、接手的待存稿（沒有時 null）、還給背景（這一次接手的才還） */
+export interface OpenedAttempt {
+  disk: Attempt;
+  restored: Attempt | null;
+  release(): void;
+}
+
 /**
- * 讀取一刷：檔案不存在才用預設值。檔案存在但讀不出來（暫時的讀取錯誤）就丟出錯誤，不打開這一刷——
- * 以空白或版本 0 繼續的話，下一次存檔會蓋掉原檔、版本檢查也會失效。
- * 內容真的壞掉（不是合法的 JSON）：先備份成「檔名.corrupt-時間」再用預設值，並在 loadNotices 提醒，
- * 免得這一刷永遠打不開。
+ * 畫面打開一刷：讀磁碟，同時接手記憶體裡沒存成功的內容（peekUnsaved）。兩件事在同一步（這一刷的佇列裡）：
+ * 讀和接手之間背景的重存插不進來（第 55 輪審查：講義載入比較慢時，讀到版本 2 之後、接手之前，背景把同一份
+ * 待存稿重存成版本 3，畫面用了版本 2 的內容，接著的存檔被當成版本衝突）。
+ * 接手之後畫面沒有打開（已經離開）：release() 還給背景；只還這一次接手的（第 56 輪審查）
  */
-export async function loadAttemptAt(store: FileStore, dir: string, id: string): Promise<Attempt> {
-  await waitForSaves(dir);
+export function openAttemptAt(store: FileStore, dir: string, id: string): Promise<OpenedAttempt> {
+  const owner = {};
+  return readInQueue(dir, async () => {
+    const disk = await readAttempt(store, dir, id);
+    return { disk, restored: peekUnsaved(dir, disk.rev, disk.revUnknown, owner), release: () => giveBackUnsaved(dir, owner) };
+  });
+}
+
+export function openAttempt(store: FileStore, projectId: string, s: SessionRef, id: string): Promise<OpenedAttempt> {
+  return openAttemptAt(store, attemptDir(projectId, s, id), id);
+}
+
+async function readAttempt(store: FileStore, dir: string, id: string): Promise<Attempt> {
   try {
     if (!(await store.exists(dir))) return emptyAttempt(id);
     const notices: string[] = [];
@@ -165,44 +242,58 @@ export async function loadAttemptAt(store: FileStore, dir: string, id: string): 
         if (!(e instanceof CorruptJsonError)) throw e;
         if (name === "meta.json") revUnknown = true;
         // 只複製一份備份、不刪原檔（原檔等下一次正常存檔時覆蓋）。備份檔名用內容雜湊，重複打開不會一直多出備份。
-        // 備份也排進這一刷的寫入佇列：刪除時會等它、刪除後才到的會被擋掉；排到時原檔已經被換成正常內容就不備份
-        const backup = await enqueueSave(dir, async () => {
-          if (!(await store.exists(path))) return null;
-          const bytes = await store.readBytes(path);
-          try {
-            JSON.parse(new TextDecoder().decode(bytes));
-            return null;
-          } catch {
-            /* 還是壞的：備份 */
-          }
-          const target = `${path}.corrupt-${contentHash(bytes)}`;
-          if (!(await store.exists(target))) await store.writeBytes(target, bytes);
-          return target;
-        });
-        if (backup) notices.push(`這一刷的 ${name} 內容壞掉了，已經備份成 ${backup.split("/").pop()}，這部分先從空白開始。`);
+        // 已經排在這一刷的佇列裡（刪除時會等它）；正在刪除、已經刪除時不寫
+        if (writesBlocked(dir)) throw new WritesBlockedError();
+        const bytes = await store.readBytes(path);
+        const target = `${path}.corrupt-${contentHash(bytes)}`;
+        if (!(await store.exists(target))) await store.writeBytes(target, bytes);
+        notices.push(`這一刷的 ${name} 內容壞掉了，已經備份成 ${target.split("/").pop()}，這部分先從空白開始。`);
         return undefined;
       }
     };
-    const markdown = (await store.exists(joinPath(dir, "note.md"))) ? await readText(store, joinPath(dir, "note.md")) : "";
+    const meta = (await part<{ rev?: number; updatedAt?: string }>("meta.json")) ?? {};
+    const rev = meta.rev ?? 0;
+    const updatedAt = meta.updatedAt ?? new Date().toISOString();
+    // 圖檔不可變（每次修改都是新檔、交易紀錄之前就寫好），照磁碟上的
     const figures: Record<string, string> = {};
     for (const e of await store.list(joinPath(dir, "figures"))) {
       if (e.kind === "file") figures[`figures/${e.name}`] = await readText(store, joinPath(dir, "figures", e.name));
     }
-    const meta = (await part<{ rev?: number; updatedAt?: string }>("meta.json")) ?? {};
-    const a: Attempt = {
-      id,
-      markdown,
-      figures,
-      checkpoints: (await part<Attempt["checkpoints"]>("history.json")) ?? [],
-      chat: (await part<Attempt["chat"]>("chat.json")) ?? [],
-      annotations: normalizeAnnotations(await part("annotations.json")),
-      coverage: normalizeCoverage(await part("coverage.json")),
-      quizzes: normalizeQuizzes(await part("quizzes.json")),
-      // 復原紀錄要是同一次存檔寫的（版本號和 meta.json 一樣）；版本檔壞掉、版本不明時不套用
-      undo: revUnknown ? undefined : await readUndo(store, dir, meta.rev ?? 0),
-      updatedAt: meta.updatedAt ?? new Date().toISOString(),
-      rev: meta.rev ?? 0,
-    };
+    // 上一次存檔沒做完（交易紀錄比版本檔新，或版本檔壞掉）：照那一次要存的整份內容、版本號，不讀寫了一半的檔案
+    // （第 54 輪審查：版本檔原本就壞掉時不用交易紀錄，拿到舊的白板和新的對話）
+    const journal = usableJournal(await readJournal(store, dir), rev, revUnknown);
+    let a: Attempt;
+    if (journal) {
+      const j = journal.attempt;
+      a = {
+        id,
+        markdown: j.markdown,
+        figures,
+        checkpoints: j.checkpoints,
+        chat: j.chat,
+        annotations: normalizeAnnotations(j.annotations),
+        coverage: normalizeCoverage(j.coverage),
+        quizzes: normalizeQuizzes(j.quizzes),
+        undo: validUndo(j.undo) ? j.undo : undefined,
+        updatedAt,
+        rev: journal.rev,
+      };
+    } else {
+      a = {
+        id,
+        markdown: (await store.exists(joinPath(dir, "note.md"))) ? await readText(store, joinPath(dir, "note.md")) : "",
+        figures,
+        checkpoints: (await part<Attempt["checkpoints"]>("history.json")) ?? [],
+        chat: (await part<Attempt["chat"]>("chat.json")) ?? [],
+        annotations: normalizeAnnotations(await part("annotations.json")),
+        coverage: normalizeCoverage(await part("coverage.json")),
+        quizzes: normalizeQuizzes(await part("quizzes.json")),
+        // 復原紀錄要是同一次存檔寫的（版本號和 meta.json 一樣）；版本檔壞掉、版本不明時不套用
+        undo: revUnknown ? undefined : await readUndo(store, dir, rev),
+        updatedAt,
+        rev,
+      };
+    }
     if (notices.length) a.loadNotices = notices;
     if (revUnknown) a.revUnknown = true;
     return a;
@@ -219,10 +310,44 @@ async function readUndo(store: FileStore, dir: string, rev: number): Promise<Und
   try {
     const u = await readJsonIfExists<UndoSnapshot>(store, joinPath(dir, "undo.json"));
     // 版本號要和 meta.json 一樣：只有 undo.json 沒寫成功時，留下的是比較舊的紀錄（白板文字剛好一樣也不能用；審查第 2 輪）
-    return u && u.version === 1 && u.rev === rev && typeof u.docLength === "number" && typeof u.docHash === "string" && u.history != null ? u : undefined;
+    return validUndo(u) && u.rev === rev ? u : undefined;
   } catch {
     return undefined;
   }
+}
+
+function validUndo(u: unknown): u is UndoSnapshot {
+  const x = u as UndoSnapshot | null | undefined;
+  return !!x && x.version === 1 && typeof x.docLength === "number" && typeof x.docHash === "string" && x.history != null;
+}
+
+/** 存檔的交易紀錄（見檔頭） */
+const JOURNAL = "saving.json";
+
+interface Journal {
+  rev: number;
+  attempt: Pick<Attempt, "markdown" | "checkpoints" | "chat" | "annotations" | "coverage" | "quizzes" | "undo">;
+}
+
+/**
+ * 用得到的交易紀錄：比版本檔新（存好後刪不掉而留下的、一樣或比較舊的不用），或版本檔壞掉（完整的交易紀錄一定是最近一次存檔的）
+ */
+function usableJournal(j: Journal | null, metaRev: number, revUnknown: boolean): Journal | null {
+  return j && (revUnknown || j.rev > metaRev) ? j : null;
+}
+
+/** 讀交易紀錄：沒有、沒寫完（不是合法的 JSON）、格式不對時 null；暫時讀不到時丟出錯誤（不打開，免得用了寫了一半的檔案） */
+async function readJournal(store: FileStore, dir: string): Promise<Journal | null> {
+  let j: Journal | undefined;
+  try {
+    j = await readJsonIfExists<Journal>(store, joinPath(dir, JOURNAL));
+  } catch (e) {
+    if (e instanceof CorruptJsonError) return null;
+    throw e;
+  }
+  const x = j?.attempt;
+  if (!j || !Number.isInteger(j.rev) || !x || typeof x.markdown !== "string" || !Array.isArray(x.checkpoints) || !Array.isArray(x.chat)) return null;
+  return j;
 }
 
 /**
@@ -244,6 +369,16 @@ export interface ViewSave {
   skip?: () => boolean;
   /** 畫面已經離開：這一筆失敗時另外提醒（錯誤訊息不能只留在已經關掉的畫面） */
   closed?: () => boolean;
+  /**
+   * （重存待存稿用）存的這一份還是記憶體裡的那一份。不是時（刪除時丟掉了、換成比較新的一份）：存不成功不加回、
+   * 存好了也不清掉記憶體裡的（第 53 輪審查：刪掉的那一刷被擋下後又加回待存稿，關窗時每一輪都在重試）
+   */
+  current?: () => boolean;
+  /**
+   * （重存待存稿用）整個重存已經停下來（匯出、關窗前的存檔超過時間）：排到時不開始寫，待存稿留在記憶體
+   * （第 58 輪審查：逾時後，卡住的讀取恢復時舊流程照樣重存）。已經開始寫的照常寫完
+   */
+  stopped?: () => boolean;
 }
 
 // 待存稿（畫面存檔失敗、還沒存下來的內容）放在 session/unsaved.ts
@@ -255,16 +390,47 @@ export { onLeftUnsaved, peekUnsaved };
  * 有任何一筆存不成功就丟出錯誤，不匯出磁碟上的舊內容。已經刪除（寫入被封鎖）的略過。
  */
 export async function saveLeftUnsaved(store: FileStore): Promise<void> {
+  const failed = await resaveLeftUnsaved(store);
+  if (failed.length) throw new Error(`剛才離開的白板還有內容沒存成功（${failed.join("；")}），所以先不匯出（避免匯出舊的內容）。請稍後再試，或回到那一刷讓它自動恢復並重存。`);
+}
+
+/**
+ * 已經離開、還沒存成功、可以重存的內容。正在刪除或已經刪除（寫入被封鎖）的不算：
+ * 刪除成功時一起丟掉，刪除失敗時解除封鎖，之後再存（第 58 輪審查：刪除途中關窗，一直重試被擋下的那一份，
+ * 刪除和關窗都卡住）
+ */
+function leftToResave(): Array<[string, UnsavedEntry]> {
+  return leftUnsavedEntries().filter(([dir]) => !writesBlocked(dir));
+}
+
+/** 還有已經離開、可以重存的內容（匯出前、關窗前存到沒有為止） */
+export function hasLeftToResave(): boolean {
+  return leftToResave().length > 0;
+}
+
+/**
+ * 等所有排隊中的存檔（和正在進行的刪除）寫完，再重存已經離開、還沒存成功的內容（匯出前、關閉視窗前）；
+ * 回傳還在等著存、存不成功的原因。正在刪除或已經刪除的、磁碟上已經是比較新的版本的略過。
+ * stopped() 變成 true 之後（存檔超過時間）不再開始重存（排到時就略過，正在寫的照常寫完）
+ */
+export async function resaveLeftUnsaved(store: FileStore, stopped: () => boolean = () => false): Promise<string[]> {
   await waitForAllSaves();
-  const failed: string[] = [];
-  for (const [dir, u] of leftUnsavedEntries()) {
+  const failed: Array<{ dir: string; message: string }> = [];
+  for (const [dir, u] of leftToResave()) {
+    // 前一份重存的時候，這一份可能被刪除丟掉、換成比較新的一份（下一輪再存），或重新打開、畫面接手了（畫面自己存；
+    // 第 54 輪審查：照樣重存舊的，畫面的新存檔被當成版本衝突）：不存。這時候才開始刪除的，排到時被擋下（刪除時一起丟掉）
+    const mine = () => stillUnsaved(dir, u) && u.closed;
+    if (!mine()) continue;
     try {
-      await saveAttemptAt(store, dir, u.attempt, new Set(), { rev: { current: u.attempt.rev }, closed: () => true });
+      await saveAttemptAt(store, dir, u.attempt, new Set(), { rev: { current: u.attempt.rev }, closed: () => true, current: mine, stopped });
     } catch (e) {
-      if (!(e instanceof SaveConflictError) && !(e instanceof WritesBlockedError)) failed.push((e as Error).message);
+      if (!(e instanceof SaveConflictError) && !(e instanceof WritesBlockedError)) failed.push({ dir, message: (e as Error).message });
     }
   }
-  if (failed.length) throw new Error(`剛才離開的白板還有內容沒存成功（${failed.join("；")}），所以先不匯出（避免匯出舊的內容）。請稍後再試，或回到那一刷讓它自動恢復並重存。`);
+  // 只回報還在等著存的：重存失敗之後那一份被刪除丟掉（例如這時候專案刪除完成）就不算
+  // （第 63 輪審查：待存稿已經沒有了，關窗還說有一份白板沒存成功）
+  const left = new Set(leftToResave().map(([dir]) => dir));
+  return failed.filter((f) => left.has(f.dir)).map((f) => f.message);
 }
 
 /** 磁碟上已經有比較新的版本（例如舊畫面的存檔重試晚到，而這一刷在別處已經存了新內容）：不寫入 */
@@ -282,19 +448,22 @@ export function saveAttemptAt(store: FileStore, dir: string, a: Attempt, written
       forgetUnsaved(dir);
       return view.rev.current;
     }
+    // （重存待存稿）排到時已經不是記憶體裡的那一份、或畫面接手了（第 55 輪審查）、或整個重存已經停下來（第 58 輪審查）：不存
+    if (view.stopped?.() || (view.current && !view.current())) return view.rev.current;
     const snapshot = { ...a, rev: view.rev.current };
     try {
       const rev = await writeAttempt(store, dir, snapshot, written);
       view.rev.current = rev;
-      forgetUnsaved(dir);
+      if (view.current?.() ?? true) forgetUnsaved(dir);
       return rev;
     } catch (e) {
       const closed = !!view.closed?.();
+      const mine = view.current?.() ?? true;
       if (e instanceof SaveConflictError) {
         // 別處已經存了比較新的：這份內容已經過時，不用留
-        forgetUnsaved(dir);
-      } else {
-        // 其他錯誤：留下內容，重新打開或匯出前重存
+        if (mine) forgetUnsaved(dir);
+      } else if (mine) {
+        // 其他錯誤（交易紀錄沒寫成）：留下內容，重新打開或匯出前重存
         rememberUnsaved(dir, snapshot, closed);
         if (closed) notifyLeftUnsaved((e as Error).message);
       }
@@ -305,7 +474,7 @@ export function saveAttemptAt(store: FileStore, dir: string, a: Attempt, written
   return job.catch((e: unknown) => {
     // 正在刪除（這一刷、對話或整個專案）：排到時在佇列入口就被擋下，也要留下內容——
     // 刪除成功時會一起丟掉；刪除失敗時還能在重新打開或匯出前重存。不提醒。
-    if (e instanceof WritesBlockedError && !view.skip?.()) rememberUnsaved(dir, { ...a, rev: view.rev.current }, !!view.closed?.());
+    if (e instanceof WritesBlockedError && !view.skip?.() && (view.current?.() ?? true)) rememberUnsaved(dir, { ...a, rev: view.rev.current }, !!view.closed?.());
     throw e;
   });
 }
@@ -313,35 +482,61 @@ export function saveAttemptAt(store: FileStore, dir: string, a: Attempt, written
 async function writeAttempt(store: FileStore, dir: string, a: Attempt, written: Set<string>): Promise<number> {
   // a.rev 是這個畫面上次讀到或存下的版本號；磁碟上比它新就不能覆蓋
   // 版本檔讀不出來就不存（不能當成 0，否則會蓋掉比較新的內容）；內容壞掉的（打開時已經備份）才當成 0
-  let onDisk = 0;
+  let metaRev = 0;
+  let revUnknown = false;
   try {
-    onDisk = (await readJsonIfExists<{ rev?: number }>(store, joinPath(dir, "meta.json")))?.rev ?? 0;
+    metaRev = (await readJsonIfExists<{ rev?: number }>(store, joinPath(dir, "meta.json")))?.rev ?? 0;
   } catch (e) {
     if (!(e instanceof CorruptJsonError)) throw e;
+    revUnknown = true;
   }
+  // 交易紀錄也算（已經寫好的那一次存檔，版本號在交易紀錄裡）
+  const onDisk = usableJournal(await readJournal(store, dir), metaRev, revUnknown)?.rev ?? metaRev;
   if (onDisk > a.rev) throw new SaveConflictError();
+  // 圖檔不可變（每次修改都是新檔），先寫
   for (const [path, svg] of Object.entries(a.figures)) {
     if (written.has(path) || !/^figures\/[^/]+$/.test(path)) continue;
     await writeText(store, joinPath(dir, path), svg);
     written.add(path);
   }
-  await writeText(store, joinPath(dir, "note.md"), a.markdown);
+  const rev = a.rev + 1;
+  // 1. 交易紀錄：這一次要存的整份內容（見檔頭）
+  const journal: Journal = {
+    rev,
+    attempt: { markdown: a.markdown, checkpoints: a.checkpoints, chat: a.chat, annotations: a.annotations, coverage: a.coverage, quizzes: a.quizzes, undo: a.undo },
+  };
+  await writeJson(store, joinPath(dir, JOURNAL), journal);
+  // 交易紀錄寫好就算存好了：之後的檔案寫不進去時不算存檔失敗——打開、下一次存檔都照交易紀錄，下一次存檔再把檔案寫齊
+  // （第 55 輪審查：原本照樣回報失敗，留下待存稿、擋住匯出，關窗時也問）
+  try {
+    await writeFiles(store, dir, a, rev);
+  } catch {
+    return rev;
+  }
+  // 3. 全部寫完：交易紀錄不要了（刪不掉也沒關係：版本號已經不新了，打開時不會用）
+  try {
+    await store.remove(joinPath(dir, JOURNAL));
+  } catch {
+    /* 留著也不會被用 */
+  }
+  return rev;
+}
+
+/** 2. 各個檔案（版本紀錄在白板之前），最後寫版本號 */
+async function writeFiles(store: FileStore, dir: string, a: Attempt, rev: number): Promise<void> {
   await writeJson(store, joinPath(dir, "history.json"), a.checkpoints);
   await writeJson(store, joinPath(dir, "chat.json"), a.chat);
   if (a.annotations.marks.length || a.annotations.runs.length) await writeJson(store, joinPath(dir, "annotations.json"), a.annotations);
   if (a.coverage) await writeJson(store, joinPath(dir, "coverage.json"), a.coverage);
   if (a.quizzes.length) await writeJson(store, joinPath(dir, "quizzes.json"), a.quizzes);
-  // 白板的復原紀錄：重新打開後還能復原、重做。不是必要的資料：只有它寫不進去時不算存檔失敗
-  // （白板、對話照常存好，也不會擋住匯出；審查第 1 輪）。舊的 undo.json 和新的白板內容雜湊對不上，打開時不會套用
+  // 白板的復原紀錄：重新打開後還能復原、重做。和其他檔案一樣：寫不進去就停在這裡，交易紀錄（含復原紀錄）留著、
+  // 版本號不更新，重新打開照交易紀錄（第 61 輪審查：原本略過它照樣寫完、刪掉交易紀錄，重新打開時舊的 undo.json
+  // 版本號對不上，復原步數變成 0）。存檔照樣算存好（交易紀錄已經寫好），不會擋住匯出（審查第 1 輪）
   if (a.undo) {
-    try {
-      // 記下這次存檔的版本號：打開時和 meta.json 一樣才套用（沒寫成功時留下的舊檔不會被誤用）
-      await writeJson(store, joinPath(dir, "undo.json"), { ...a.undo, rev: a.rev + 1 });
-    } catch {
-      /* 這次的復原紀錄沒存到：下次打開時從空的紀錄開始 */
-    }
+    // 記下這次存檔的版本號：打開時和 meta.json 一樣才套用（沒寫成功時留下的舊檔不會被誤用）
+    await writeJson(store, joinPath(dir, "undo.json"), { ...a.undo, rev });
   }
-  const rev = a.rev + 1;
+  // 白板最後寫（版本紀錄寫好了才寫：見檔頭）
+  await writeText(store, joinPath(dir, "note.md"), a.markdown);
   await writeJson(store, joinPath(dir, "meta.json"), { rev, updatedAt: new Date().toISOString() });
-  return rev;
 }

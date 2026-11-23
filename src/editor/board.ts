@@ -218,10 +218,10 @@ export class BoardController {
     this.baseBlame = blameCheckpoints(this.checkpoints, this.origins);
     const lastText = this.checkpoints[this.checkpoints.length - 1]?.text ?? "";
     if (lastText !== opts.initialText) {
-      // 上次關閉前還沒存成 diff 點的手打內容（不知道實際的修改：照比對）
+      // 白板和最後一個點不一樣：存檔中斷（版本紀錄先寫，白板停在之前存好的那一份）、或檔案在別處改過
       this.typingPending = true;
     }
-    this.live = this.typingPending ? advanceBlame(this.baseBlame, opts.initialText, "typing", -1) : this.baseBlame;
+    this.live = this.typingPending ? this.loadedBlame(opts.initialText) : this.baseBlame;
     const extensions: Extension[] = [
           lineNumbers(),
           sourceGutter,
@@ -261,6 +261,20 @@ export class BoardController {
       view.focus();
     });
     this.refreshBlame(true);
+  }
+
+  /**
+   * 打開時白板和最後一個點不一樣時的逐行作者：
+   * - 和某一個點的全文一樣（存檔中斷：版本紀錄先寫，白板停在之前存好的那一份）：照那個點的作者，不用猜；
+   *   好幾個點全文一樣、作者不同時，每一行有一個點是學生的就當成學生的（寧可多保護學生）
+   * - 都不一樣（檔案在別處改過、舊的資料）：照比對猜（advanceBlame 的猜法，寧可多保護學生）
+   * （第 51 輪審查：學生用一樣的圖覆蓋 AI 的圖，比對看不出來）
+   */
+  private loadedBlame(text: string): LineBlame[] {
+    const versions = this.checkpoints.filter((c) => c.text === text).map((c) => this.origins.snapshots.get(c.seq));
+    const same = versions.filter((v): v is LineBlame[] => !!v).reverse();
+    if (!same.length) return advanceBlame(this.baseBlame, text, "typing", -1);
+    return same[0].map((l, j) => (l.source === "agent" ? (same.find((v) => v[j].source !== "agent")?.[j] ?? l) : l));
   }
 
   /**

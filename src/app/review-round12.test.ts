@@ -118,13 +118,14 @@ describe("#3 刪除專案失敗", () => {
   it("解除寫入封鎖：專案還在，之後照常可以存檔", async () => {
     const s = new MemoryStore();
     const p = await importPack(s, makePack(), await planImport(s, makePack()));
-    const orig = s.remove.bind(s);
-    s.remove = async (path: string) => {
-      if (path === projectDir(p.id)) throw new Error("刪不掉");
-      return orig(path);
+    // 專案搬不進垃圾桶（第 62 輪起刪除先整個搬走）
+    const orig = s.moveDir.bind(s);
+    s.moveDir = async (from: string, to: string) => {
+      if (from === projectDir(p.id)) throw new Error("刪不掉");
+      return orig(from, to);
     };
     await expect(deleteProject(s, p.id)).rejects.toThrow("刪不掉");
-    s.remove = orig;
+    s.moveDir = orig;
     const ref = { kind: "notes" as const, node: "ch01/s01" };
     const a = await createAttempt(s, p.id, ref);
     const base = await loadAttempt(s, p.id, ref, a.id);
@@ -187,7 +188,7 @@ describe("#7 匯出開始後，離開時的存檔才失敗", () => {
     const orig = s.writeBytes.bind(s);
     let broken = true;
     s.writeBytes = async (path: string, data: Uint8Array) => {
-      if (broken && path.endsWith("/note.md")) {
+      if (broken && path.endsWith("/saving.json")) {
         await gate;
         throw new Error("磁碟滿了");
       }

@@ -301,6 +301,7 @@ export function advanceBlame(
       const origin = restoring ? pick(text) : undefined;
       return origin ? { text, source: origin.source, seq: origin.seq } : { text, source, seq };
     });
+    if (!known) out = preferStudent(out, map, prev);
   }
   if (origins) recordVersion(origins, seq, nextText, out);
   return out;
@@ -332,6 +333,35 @@ function diffKept(prev: string[], next: string[]): KeptLines {
     }
   }
   return out;
+}
+
+/**
+ * 照比對猜的留下的行（不知道實際的修改：存檔中斷後白板比版本紀錄新、舊的紀錄）：一樣的文字學生寫過時，
+ * 比對認成 AI 的那幾行都當成學生的（寧可多保護學生，AI 的那幾行也一起保護）；都是 AI 寫的時照舊是 AI。
+ * 「學生寫過」包括上一個點裡學生的行，和這一次新的、一樣的行（來源不是 AI：例如學生新貼的）。
+ * 一樣的行都留著時也一樣：可能是對調了位置、刪一張又貼一張，比對看不出來。
+ * 第 47 輪審查：學生和 AI 各一張一樣的圖，刪掉 AI 的那張後重開，比對猜成留下的是 AI 的；
+ * 第 48 輪審查：挑出學生的作者照順序填，「AI、學生、AI」刪掉第一張後留下的學生的圖還是 AI；
+ * 第 49 輪審查：一樣的圖張數沒變（對調、刪一張又貼一張）時沒有猜，學生的圖還是 AI；
+ * 第 50 輪審查：上一個點只有 AI 的那張，學生在前面貼了一張一樣的，比對把學生的那張認成 AI 的（AI 的那張才是新的）
+ */
+function preferStudent(out: LineBlame[], map: KeptLines, prev: LineBlame[]): LineBlame[] {
+  const students = new Map<string, LineBlame[]>();
+  const add = (l: LineBlame) => students.set(l.text, [...(students.get(l.text) ?? []), l]);
+  for (const l of prev) if (l.source !== "agent") add(l);
+  out.forEach((l, j) => {
+    if (map[j] === null && l.source !== "agent") add(l);
+  });
+  const used = new Map<string, number>();
+  return out.map((l, j) => {
+    const list = students.get(l.text);
+    if (map[j] === null || l.source !== "agent" || !list) return l;
+    // 這一行可能是學生的那幾行之一：照學生的作者（輪流用，不夠時用最後一個）
+    const n = used.get(l.text) ?? 0;
+    used.set(l.text, n + 1);
+    const s = list[Math.min(n, list.length - 1)];
+    return { text: l.text, source: s.source, seq: s.seq };
+  });
 }
 
 export function blameCheckpoints(checkpoints: Checkpoint[], origins: LineOrigins = createOrigins()): LineBlame[] {

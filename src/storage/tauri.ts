@@ -88,6 +88,15 @@ export class TauriStore implements FileStore {
     return exists(this.full(path), base);
   }
 
+  /** 一次改名：整個搬過去，或完全沒動（Windows 上裡面有檔案被占用時改名失敗） */
+  async moveDir(from: string, to: string): Promise<void> {
+    const src = this.full(from);
+    if (!(await exists(src, base))) throw new NotFoundError(from);
+    if (await exists(this.full(to), base)) throw new Error(`${to} 已經存在`);
+    await mkdir(this.full(dirname(to)), { ...base, recursive: true });
+    await rename(src, this.full(to), { oldPathBaseDir: BaseDirectory.AppData, newPathBaseDir: BaseDirectory.AppData });
+  }
+
   async list(dir: string): Promise<DirEntry[]> {
     const full = this.full(dir);
     if (!(await exists(full, base))) return [];

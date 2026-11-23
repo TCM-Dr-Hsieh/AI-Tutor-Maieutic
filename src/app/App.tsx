@@ -5,7 +5,8 @@
  * 檢查點 3：教學筆記與經典題目的 session（白板＋AI 家教、多刷）、評分與「已完成(n)」。
  * M3 檢查點 6：學習總導師（左欄最上方；對話、學習者畫像、跳到節點的連結）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import ConsentDialog from "../components/ConsentDialog";
 import SettingsDialog from "../components/SettingsDialog";
 import { LlmError } from "../agent/openrouter";
@@ -19,9 +20,16 @@ import type { PackFiles } from "../pack/validate";
 import { loadProjectIndex } from "../projects/projectIndex";
 import { deleteProject, listProjects, setLastNav, touchProject, type ProjectInfo } from "../projects/projects";
 import { latestScores, loadRecords, type AssessmentRecord } from "../session/analytics";
-import { createAttempt, deleteAttempt, listAttempts, onLeftUnsaved, renameAttempt, saveLeftUnsaved, setLastAttempt } from "../session/attempts";
+import { attemptDir, attemptsIndexPath, createAttempt, createAttemptIfEmpty, deleteAttempt, hasLeftToResave, listAttempts, onLeftUnsaved, renameAttempt, resaveLeftUnsaved, setLastAttempt } from "../session/attempts";
 import { sessionKey, type AttemptMeta, type SessionRef } from "../session/types";
 import { getStore } from "../storage";
+import { waitForAllSaves } from "../storage/saveQueue";
+import { toError } from "../storage/fs";
+import { emptyTrash, finishPendingDeletes, shouldDeferAutoCreate, type DeleteResult } from "../storage/trash";
+import { guardClose } from "./closeGuard";
+import { flushUntilClean, leaveDeletedConversation, listApplier, openExistingConversation, openMentorConversation, openNewConversation, serialChain, type MentorSwitchDeps } from "./mentorSwitch";
+import { saveEverything, type SaveAllDeps } from "./saveEverything";
+import { deleteWithView } from "./deleteWithView";
 import { ConsentDeclinedError, type AiAccess, type AiConnection } from "./ai";
 import AppSidebar from "./AppSidebar";
 import ConfirmDialog from "./ConfirmDialog";
@@ -36,8 +44,12 @@ import { parseGoLink } from "../mentor/data";
 import { collectConversation } from "../mentor/export";
 import { reportPrompt, type MentorAction } from "../mentor/prompt";
 import {
+  CONVERSATIONS_INDEX,
+  conversationDir,
   createConversation,
+  createConversationIfEmpty,
   deleteConversation,
+  discardNewConversation,
   listConversations,
   renameConversation,
   setLastConversation,
@@ -76,6 +88,8 @@ const HOME: NavTarget = { kind: "project" };
 
 export default function App() {
   const store = useMemo(() => getStore(), []);
+  /** 開啟 App 時先接著辦上次沒做完的刪除（第 63 輪審查）；專案清單、總導師的對話清單、清垃圾桶都等它做完 */
+  const ready = useMemo(() => finishPendingDeletes(store), [store]);
   const [projects, setProjects] = useState<ProjectInfo[] | null>(null);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [target, setTarget] = useState<NavTarget>(HOME);
@@ -108,8 +122,56 @@ export default function App() {
   /** AI 家教工作中：鎖定切換 */
   const [aiBusy, setAiBusy] = useState(false);
   const aiBusyRef = useRef(false);
-  const [sessionNonce, setSessionNonce] = useState(0);
   const sessionHandle = useRef<SessionHandle | null>(null);
+  /** 關窗時存不好：問使用者（App 內的視窗；Enter 不會按到按鈕，Esc、✕、點背景都是「等一下」：第 49 輪審查） */
+  const [closeAsk, setCloseAsk] = useState<{ message: string; answer(discard: boolean): void } | null>(null);
+  /** 把還沒存的內容全部存好（關窗前、匯出前同一套：saveEverything） */
+  const saveAll = useMemo<SaveAllDeps>(
+    () => ({
+      flush: () => sessionHandle.current?.flush() ?? Promise.resolve(),
+      waitAll: waitForAllSaves,
+      pending: () => sessionHandle.current?.pending() ?? false,
+      saveLeft: (stopped) => resaveLeftUnsaved(store, stopped),
+      // 正在刪除、已經刪除的不算（第 58 輪審查）
+      leftover: hasLeftToResave,
+    }),
+    [store],
+  );
+  // 上次刪除時沒清掉的垃圾桶（檔案被其他程式占用）：開啟 App 時再清（第 62 輪審查）
+  useEffect(() => {
+    void ready.then(() => emptyTrash(store));
+  }, [ready, store]);
+  /**
+   * 刪除的提示（失敗的原因、垃圾桶裡剩下的檔案、下次開啟時再搬）：自己一條提示，和其他提示（例如存檔提醒）分開
+   * （第 64 輪審查：刪除的提示蓋掉了還有效的存檔提醒）；這一次刪除的結果蓋掉前一次刪除的提示（第 63 輪審查）
+   */
+  const [deleteNotice, showDeleteNotice] = useState<string | null>(null);
+  /** 刪除了：垃圾桶裡有檔案暫時刪不掉（第 62 輪審查）、資料夾下次開啟時再搬（第 64 輪審查）時告訴使用者 */
+  const noteLeftover = (r: DeleteResult) =>
+    showDeleteNotice(r.deferred ? t("app.deleteDeferred") : r.leftover ? t("app.trashLeft", { count: r.leftover }) : null);
+  // 關閉視窗前先存好目前的畫面、等存檔寫完（直接關窗時最後一筆會沒存到：第 47～49 輪審查）
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let off: (() => void) | undefined;
+    let gone = false;
+    void guardClose(getCurrentWindow(), {
+      ...saveAll,
+      confirmClose: (message) =>
+        new Promise<boolean>((resolve) =>
+          setCloseAsk({
+            message,
+            answer: (discard) => {
+              setCloseAsk(null);
+              resolve(discard);
+            },
+          }),
+        ),
+    }).then((u) => (gone ? u() : (off = u)));
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, [saveAll]);
   /**
    * 目前開著、而且屬於 match 的那個畫面的存檔 handle；不是就回傳 null。
    * 刪除時用它決定要停止哪一個畫面的存檔：依 handle 自己記的所屬判斷，不看導覽位置（第三輪審查：
@@ -136,11 +198,12 @@ export default function App() {
     if (aiAccessChanged(settingsRef.current, s)) aiEpoch.current++;
     settingsRef.current = s;
   };
-  /** 同一個 session 同時只建立一次「第 1 刷」（開發模式的 StrictMode 會執行 effect 兩次） */
-  const creating = useRef(new Map<string, Promise<AttemptMeta>>());
   /** 學習總導師：開著的對話或畫像（null = 在專案裡） */
   const [mentor, setMentor] = useState<MentorTarget | null>(null);
   const [conversations, setConversations] = useState<ConversationMeta[]>([]);
+  /** 最近一次讀到的對話清單，和正在刪除的對話：切過去之前再看一次還在不在（第 66 輪審查） */
+  const conversationsRef = useRef<ConversationMeta[]>([]);
+  const removingConversations = useRef(new Set<string>());
   /** 已移除的節點（SPEC §5.8）：清單，以及目前開著的那一刷 */
   const [orphans, setOrphans] = useState<OrphanSession[]>([]);
   const [orphanOpen, setOrphanOpen] = useState<{ o: OrphanSession; attempt: AttemptMeta } | null>(null);
@@ -160,7 +223,7 @@ export default function App() {
   }, [store]);
 
   useEffect(() => {
-    void refresh();
+    void ready.then(refresh);
     void loadDevKey().then(setDevKey);
     // 桌面版：金鑰在 Windows 認證管理員（舊版存在設定裡的會搬過去）
     loadSettingsWithKey()
@@ -273,8 +336,33 @@ export default function App() {
     [retarget],
   );
 
-  // 選到 session（教學筆記、某一題）：讀各刷；沒有指定哪一刷就開上次那一刷，一刷都沒有就建立「第 1 刷」
   const targetKey = navKey(target);
+
+  /**
+   * 畫面每換一次（換專案、換位置、換總導師的對話或畫像、開已移除的節點）就加一。
+   * 切換前要先等白板存好：等的時候使用者換了畫面，這次切換就不算數（第 66 輪審查：舊的切換把後來開始的 AI 家教切掉）
+   */
+  const viewSeq = useRef(0);
+  useLayoutEffect(() => {
+    viewSeq.current += 1;
+  }, [currentId, targetKey, mentor, orphanOpen]);
+  /**
+   * 畫面上開著的總導師對話：刪除後要不要換走、拿掉新對話前還開不開著都看它。
+   * 換對話的地方當下就改（排在後面的切換不用等畫面重畫），其他換畫面的地方畫好時改
+   */
+  const shownConversation = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    shownConversation.current = mentor?.kind === "conversation" ? mentor.id : null;
+  }, [mentor]);
+  /** 這一次切換還算數嗎：從現在起畫面沒有換、AI 沒有開始工作 */
+  const switchGuard = () => {
+    const seq = viewSeq.current;
+    return () => viewSeq.current === seq && !aiBusyRef.current;
+  };
+  /** 離開白板前存好（mentorSwitch.ts 的 flushUntilClean：等存檔時又打的字也存，換到別的白板就停） */
+  const flushBoard = () => flushUntilClean(() => sessionHandle.current);
+
+  // 選到 session（教學筆記、某一題）：讀各刷；沒有指定哪一刷就開上次那一刷，一刷都沒有就建立「第 1 刷」
   useEffect(() => {
     const s = sessionOfTarget(target);
     if (!currentId || !s) return;
@@ -282,6 +370,8 @@ export default function App() {
     const key = sessionKey(s);
     let cancelled = false;
     (async () => {
+      // 開啟 App 時接著辦的刪除做完才讀清單（第 65 輪審查）
+      await ready;
       let { attempts: list, lastId } = await listAttempts(store, currentId, s);
       if (want && list.some((a) => a.id === want)) {
         if (cancelled) return;
@@ -289,20 +379,20 @@ export default function App() {
         if (lastId !== want) await setLastAttempt(store, currentId, s, want);
         return;
       }
-      if (!list.length) {
-        const ck = `${currentId}/${key}`;
-        let p = creating.current.get(ck);
-        if (!p) {
-          p = createAttempt(store, currentId, s);
-          creating.current.set(ck, p);
-          void p.finally(() => creating.current.delete(ck));
+      if (!list.length && !(await shouldDeferAutoCreate(store, attemptsIndexPath(currentId, s), "attempts", (id) => attemptDir(currentId, s, id)))) {
+        if (cancelled) return;
+        const a = await createAttemptIfEmpty(store, currentId, s, () => cancelled);
+        if (a) {
+          list = [a];
+          lastId = a.id;
+        } else {
+          if (cancelled) return;
+          ({ attempts: list, lastId } = await listAttempts(store, currentId, s));
         }
-        const a = await p;
-        list = [a];
-        lastId = a.id;
       }
       if (cancelled) return;
       setAttempts({ key, list });
+      if (!list.length) return;
       // 只更新導覽位置：總導師開著時（例如刪除了最後一刷）不關掉它
       retarget(sessionTarget(s, lastId ?? list[list.length - 1].id));
     })().catch((e: unknown) => !cancelled && setError((e as Error).message));
@@ -339,10 +429,19 @@ export default function App() {
     });
 
   // ---- 各刷：新增、改名、刪除 ----
+  /** 畫面上是哪個專案的哪個 session（重讀各刷的結果只放到它還在畫面上的時候） */
+  const shownSessionKey = currentId && currentSession ? `${currentId}/${sessionKey(currentSession)}` : null;
+  const shownSession = useRef(shownSessionKey);
+  useLayoutEffect(() => {
+    shownSession.current = shownSessionKey;
+  }, [shownSessionKey]);
   const reloadAttempts = async (s: SessionRef) => {
     if (!currentId) return [];
-    const { attempts: list } = await listAttempts(store, currentId, s);
-    setAttempts({ key: sessionKey(s), list });
+    const projectId = currentId;
+    await ready;
+    const { attempts: list } = await listAttempts(store, projectId, s);
+    // 讀的時候換了專案、換了 session：不蓋掉現在畫面的清單（第 66 輪審查：甲專案的清單蓋掉乙專案同名 session 的清單，乙的白板卸載、AI 回合中止）
+    if (shownSession.current === `${projectId}/${sessionKey(s)}`) setAttempts({ key: sessionKey(s), list });
     return list;
   };
 
@@ -350,12 +449,20 @@ export default function App() {
   const creatingAttempt = useRef(false);
   const newAttempt = async (s: SessionRef) => {
     if (!currentId || aiBusyRef.current || creatingAttempt.current) return;
+    const valid = switchGuard();
     creatingAttempt.current = true;
     try {
-      await sessionHandle.current?.flush();
-      const a = await createAttempt(store, currentId, s);
+      // 先存好白板：等存檔時又打的字、自動存檔排進去的那一筆都等到（第 66 輪審查：原本只存一次，第二筆還在排隊就切走）
+      await flushBoard();
+      // 等存檔時換了畫面、開始了 AI：不建立、不切走
+      if (!valid()) return;
+      // 上次打開的等真的切過去時才記下（建立後存不成功、留在原白板時，下次點教學筆記不會開到這張空白刷）
+      const a = await createAttempt(store, currentId, s, undefined, { keepLast: true });
+      if (!valid()) return;
       await reloadAttempts(s);
-      navigate(sessionTarget(s, a.id));
+      // 建立的時候又打的字也存好才切；存不成功就留在白板上顯示原因（新的一刷是使用者要的，留在清單上）
+      await flushBoard();
+      if (valid()) navigate(sessionTarget(s, a.id));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -382,8 +489,7 @@ export default function App() {
     const h = handleFor((o) => o.kind === "attempt" && o.projectId === projectId && o.attemptId === id && sessionKey(o.session) === sessionKey(s));
     setBusy(true);
     try {
-      if (h) await h.discard();
-      await deleteAttempt(store, projectId, s, id);
+      noteLeftover(await deleteWithView(h, () => deleteAttempt(store, projectId, s, id)));
       const list = await reloadAttempts(s);
       if (isCurrent) {
         // 刪掉的是導覽位置的那一刷：改開最後一刷；一刷都不剩就交給 effect 建立新的「第 1 刷」。
@@ -394,8 +500,8 @@ export default function App() {
       }
       setDialog(null);
     } catch (e) {
-      setError((e as Error).message);
-      if (h) setSessionNonce((n) => n + 1); // 刪除失敗：重新載入這一刷（恢復儲存）
+      // 刪除失敗：這一刷還在，畫面已經恢復存檔（deleteWithView）
+      showDeleteNotice(toError(e).message);
       setDialog(null);
     } finally {
       setBusy(false);
@@ -403,48 +509,86 @@ export default function App() {
   };
 
   // ---- 學習總導師 ----
+  /**
+   * 讀總導師的對話清單：開啟 App 時接著辦的刪除做完才讀（第 65 輪審查：啟動時點「學習總導師」，唯一一則對話暫時帶著
+   * 刪除標記，讀到空清單就多開一則新對話）。點總導師、新增、刪除對話都經過這裡
+   */
+  /** 讀回來的清單照開始讀的順序放上去，刪掉的不再出現（mentorSwitch.ts 的 listApplier：第 66 輪審查） */
+  const [conversationList] = useState(() =>
+    listApplier<ConversationMeta>(
+      () => removingConversations.current,
+      (list) => {
+        conversationsRef.current = list;
+        setConversations(list);
+      },
+    ),
+  );
   const reloadConversations = useCallback(async () => {
+    const seq = conversationList.start();
+    await ready;
     const r = await listConversations(store);
-    setConversations(r.list);
-    return r;
-  }, [store]);
+    const list = conversationList.finish(seq, r.list);
+    return { list, lastId: list.some((c) => c.id === r.lastId) ? r.lastId : list[0]?.id };
+  }, [ready, store, conversationList]);
 
   useEffect(() => {
     void reloadConversations().catch((e: unknown) => setError((e as Error).message));
   }, [reloadConversations]);
 
-  const openConversation = (id: string) => {
-    if (aiBusyRef.current) return;
+  /** 換到總導師的一則對話（白板已經存好、確認這次切換還算數之後才呼叫） */
+  const showConversation = (id: string) => {
+    shownConversation.current = id;
     setOrphanOpen(null);
     setMentor({ kind: "conversation", id });
     closeDrawer();
     void setLastConversation(store, id);
   };
 
-  const creatingConversation = useRef(false);
+  /** 切到總導師的動作一次做一個（連點總導師、側邊欄點對話、＋ 新對話依序進行：mentorSwitch.ts，第 66 輪審查） */
+  const [inMentorChain] = useState(serialChain);
+  /** 這則對話還在清單上、沒有正在刪除（最近一次讀到的清單） */
+  const listedConversation = (id: string) => !removingConversations.current.has(id) && conversationsRef.current.some((c) => c.id === id);
+  const mentorDeps = (auto?: { text: string; mode: MentorAction }): MentorSwitchDeps => ({
+    flushBoard,
+    reload: reloadConversations,
+    listed: listedConversation,
+    // 已經開著的（例如被別的切換打開了）不拿掉：之後寫的筆記才不會存進不在清單上的資料夾（第 66 輪審查）
+    discard: (id) => discardNewConversation(store, id, () => shownConversation.current === id),
+    show: (id, created) => {
+      if (created) setMentorAuto(auto ? { id, ...auto } : null);
+      showConversation(id);
+    },
+  });
+
+  /** 打開一則既有的對話（側邊欄）：先存好白板；等的時候換了畫面、開始了 AI 就不切 */
+  const openConversation = (id: string): Promise<void> => {
+    if (aiBusyRef.current) return Promise.resolve();
+    const valid = switchGuard();
+    return inMentorChain(() => openExistingConversation(mentorDeps(), id, valid));
+  };
+
+  /** ＋ 新對話、報告：先存好白板再建立；切不過去就拿掉剛建立的對話（連按 ＋：第一次切過去之後畫面換了，後面那一次不算數） */
   const newConversation = async (name?: string, auto?: { text: string; mode: MentorAction }) => {
-    if (aiBusyRef.current || creatingConversation.current) return;
-    creatingConversation.current = true;
+    if (aiBusyRef.current) return;
+    const valid = switchGuard();
     try {
-      await sessionHandle.current?.flush();
-      const c = await createConversation(store, name);
-      await reloadConversations();
-      setMentorAuto(auto ? { id: c.id, ...auto } : null);
-      openConversation(c.id);
+      await inMentorChain(() => openNewConversation(mentorDeps(auto), () => createConversation(store, name, undefined, { keepLast: true }), valid));
     } catch (e) {
       setError((e as Error).message);
-    } finally {
-      creatingConversation.current = false;
     }
   };
 
-  /** 點「🧭 學習總導師」：打開上次的對話；還沒有對話就開一個新的 */
+  /** 點「🧭 學習總導師」：打開上次的對話；還沒有對話就在寫入佇列內原子地建立第一則 */
   const openMentor = async () => {
     if (aiBusyRef.current) return;
+    const valid = switchGuard();
     try {
-      const { list, lastId } = await reloadConversations();
-      if (!list.length) await newConversation();
-      else openConversation(lastId ?? list[0].id);
+      await inMentorChain(() =>
+        openMentorConversation(mentorDeps(), valid, {
+          defer: () => shouldDeferAutoCreate(store, CONVERSATIONS_INDEX, "conversations", conversationDir),
+          create: () => createConversationIfEmpty(store),
+        }),
+      );
     } catch (e) {
       setError((e as Error).message);
     }
@@ -485,32 +629,59 @@ export default function App() {
     const isCurrent = mentor?.kind === "conversation" && mentor.id === id;
     // 這個對話真的開著：先停止它的存檔（確認時就取 handle，之後畫面換了也不會停錯）
     const h = handleFor((o) => o.kind === "conversation" && o.id === id);
+    // 正在等存檔、要切到這則對話的請求：刪除開始後就不切過去（第 66 輪審查）
+    removingConversations.current.add(id);
+    let removed = false;
     setBusy(true);
     try {
-      if (h) await h.discard();
-      await deleteConversation(store, id);
-      const { list } = await reloadConversations();
-      if (isCurrent) setMentor(list.length ? { kind: "conversation", id: list[0].id } : null);
-      setDialog(null);
+      // 刪除失敗時對話的畫面恢復存檔（第 59 輪審查：原本一直停用存檔，還能編輯，關窗也不問）
+      noteLeftover(await deleteWithView(h, () => deleteConversation(store, id)));
+      removed = true;
     } catch (e) {
-      setError((e as Error).message);
-      setDialog(null);
+      showDeleteNotice(toError(e).message);
     } finally {
+      // 刪掉了就一直不能切過去（之後重讀清單失敗、清單還是舊的也一樣）；沒刪成才恢復
+      if (!removed) {
+        removingConversations.current.delete(id);
+        // 再讀一次清單把它放回去：刪除進行中讀回來的清單已經把它藏起來，不重讀就一直停在「載入中」（第 66 輪審查）
+        void reloadConversations().catch((e: unknown) => setError((e as Error).message));
+      }
       setBusy(false);
+      setDialog(null);
     }
+    if (!removed) return;
+    // 刪好了：先從畫面上的清單拿掉，重讀清單失敗也一樣（第 66 輪審查：原本重讀失敗時，停止存檔的白板留在畫面上還能寫，
+    // 寫的字存不下來）。開著的那則不再顯示它的白板（畫面先顯示「載入中」，不會露出底下的課程白板）
+    conversationsRef.current = conversationsRef.current.filter((c) => c.id !== id);
+    setConversations((cs) => cs.filter((c) => c.id !== id));
+    // 刪掉的是開著的那則：排在切換的佇列裡再換走，前面還在等存檔的切換先做完（原本直接換到最上面那則，
+    // 打開了還沒確定的新對話，原本的請求接著把它拿掉）；已經被換走就不動；讀不到清單也照樣換走
+    const after = isCurrent
+      ? inMentorChain(() =>
+          leaveDeletedConversation(
+            { reload: reloadConversations, listed: listedConversation },
+            id,
+            () => shownConversation.current,
+            (next) => {
+              shownConversation.current = next;
+              setMentor(next ? { kind: "conversation", id: next } : null);
+            },
+            () => conversationsRef.current,
+          ),
+        )
+      : reloadConversations().then(() => undefined);
+    void after.catch((e: unknown) => setError((e as Error).message));
   };
 
   const currentConversation = mentor?.kind === "conversation" ? conversations.find((c) => c.id === mentor.id) : undefined;
 
-  /** 匯出前先把目前這一刷（含打字中的內容）存好，才不會讀到舊檔 */
+  /**
+   * 匯出前先把還沒存的內容全部存好（目前這一刷含打字中的內容、剛才離開沒存成功的白板），才不會讀到舊檔；
+   * 和關窗前同一套（第 57 輪審查：原本存一次畫面、重存一次就匯出，白板還沒讀完時畫面接手的新行沒存，匯出少了它）
+   */
   const flushNow = async () => {
-    try {
-      await sessionHandle.current?.flush();
-    } catch (e) {
-      throw new Error(`目前這一刷還沒存好，所以沒有匯出（避免匯出舊的內容）：${(e as Error).message}`);
-    }
-    // 剛才離開、最後的內容沒存成功的白板：先重存，存不成功就不匯出
-    await saveLeftUnsaved(store);
+    const problem = await saveEverything(saveAll);
+    if (problem) throw new Error(`還有內容沒存好，所以先不匯出（避免匯出舊的內容）：${problem}`);
   };
 
   /** 匯出的範圍：總導師的對話、已移除的節點的某一刷，或專案裡選取的節點 */
@@ -599,7 +770,6 @@ export default function App() {
 
   const sessionSupport = {
     attempts,
-    nonce: sessionNonce,
     scores: scores.bySession,
     ai,
     onBusyChange: (b: boolean) => {
@@ -666,7 +836,7 @@ export default function App() {
             setMentor({ kind: "profile" });
             closeDrawer();
           },
-          onSelect: openConversation,
+          onSelect: (id: string) => void openConversation(id).catch((e: unknown) => setError((e as Error).message)),
           onNew: () => void newConversation(),
           onRename: (id, name) => void renameConversation(store, id, name).then(reloadConversations).catch((e: unknown) => setError((e as Error).message)),
           onDelete: (id, name) => !aiBusyRef.current && setDialog({ kind: "deleteConversation", id, name }),
@@ -705,6 +875,14 @@ export default function App() {
             </button>
           </div>
         )}
+        {deleteNotice && (
+          <div className="storage-banner error" role="alert">
+            <span>⚠ {deleteNotice}</span>
+            <button type="button" className="btn small" onClick={() => showDeleteNotice(null)}>
+              {t("common.ok")}
+            </button>
+          </div>
+        )}
         {orphanOpen && current ? (
           <OrphanView key={`${orphanOpen.o.label}@${orphanOpen.attempt.id}`} store={store} projectId={current.id} session={orphanOpen.o.ref} attempt={orphanOpen.attempt} label={orphanOpen.o.label} />
         ) : mentor?.kind === "profile" ? (
@@ -723,6 +901,10 @@ export default function App() {
             onLink={followLink}
             onReport={mentorReport}
           />
+        ) : mentor?.kind === "conversation" ? (
+          // 總導師指著一則清單上沒有的對話（剛刪掉、正要換到別則）：先顯示「載入中」，不露出底下的課程白板
+          // （第 66 輪審查：在那裡開始的 AI 回合會被接著的換走中止）
+          <p className="loading">{t("app.loading")}</p>
         ) : projects === null ? (
           <p className="loading">{t("app.loading")}</p>
         ) : current && pack ? (
@@ -820,12 +1002,15 @@ export default function App() {
             const h = handleFor((o) => o.kind === "attempt" && o.projectId === id);
             setBusy(true);
             try {
-              if (h) {
-                await h.flush().catch(() => undefined);
-                await h.discard();
-              }
-              cancelPackIndex(id);
-              await deleteProject(store, id);
+              const result = await deleteWithView(
+                h,
+                () => {
+                  cancelPackIndex(id);
+                  return deleteProject(store, id);
+                },
+                true,
+              );
+              noteLeftover(result);
               if (isCurrent) {
                 setCurrentId(null);
                 setTarget(HOME);
@@ -837,9 +1022,9 @@ export default function App() {
               }
               setDialog(null);
             } catch (e) {
-              setError((e as Error).message);
-              // 刪除失敗：專案還在，重新載入這一刷（恢復存檔；內容在刪除前已經存好）
-              if (h) setSessionNonce((n) => n + 1);
+              // 刪除失敗：專案還在，畫面已經恢復存檔（deleteWithView；第 59 輪審查：原本重新載入這一刷，
+              // 還沒存好的新行跟著丟掉，等著關窗的也看不到它）
+              showDeleteNotice(toError(e).message);
             } finally {
               setBusy(false);
             }
@@ -855,6 +1040,17 @@ export default function App() {
           busy={busy}
           onCancel={() => setDialog(null)}
           onConfirm={() => void confirmDeleteAttempt(dialog.session, dialog.id)}
+        />
+      )}
+      {closeAsk && (
+        <ConfirmDialog
+          title={t("app.closeUnsavedTitle")}
+          message={t("app.closeUnsaved", { message: closeAsk.message })}
+          confirmLabel={t("app.closeDiscard")}
+          cancelLabel={t("app.closeWait")}
+          danger
+          onCancel={() => closeAsk.answer(false)}
+          onConfirm={() => closeAsk.answer(true)}
         />
       )}
       {consentAsk && <ConsentDialog baseUrl={settings.baseUrl} onClose={() => answerConsent(false)} onAgree={() => answerConsent(true)} />}

@@ -9,6 +9,33 @@
  * 路徑一律用「/」分隔、不以「/」開頭，不允許「..」。
  */
 
+/** 錯誤一律轉成 Error（Tauri 的外掛丟出的是字串：畫面取 .message 會是 undefined，看不到錯誤；第 62 輪審查） */
+export function toError(e: unknown): Error {
+  return e instanceof Error ? e : new Error(typeof e === "string" ? e : String(e));
+}
+
+/** 包一層：每個方法丟出的一律是 Error（用在 Tauri 的 FileStore） */
+export function withErrorObjects<T extends object>(target: T): T {
+  return new Proxy(target, {
+    get(obj, prop) {
+      const value = Reflect.get(obj, prop) as unknown;
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        try {
+          const result = (value as (...a: unknown[]) => unknown).apply(obj, args);
+          return result instanceof Promise
+            ? result.catch((e: unknown) => {
+                throw toError(e);
+              })
+            : result;
+        } catch (e) {
+          throw toError(e);
+        }
+      };
+    },
+  });
+}
+
 export interface DirEntry {
   name: string;
   kind: "file" | "dir";
@@ -30,6 +57,11 @@ export interface FileStore {
   list(dir: string): Promise<DirEntry[]>;
   /** 刪除檔案或整個資料夾；不存在時不報錯。 */
   remove(path: string): Promise<void>;
+  /**
+   * 把整個資料夾搬到另一個位置（同一個 App 資料夾裡；目的地不能已經存在）。
+   * 桌面版是一次改名：整個搬過去，或完全沒動（裡面有檔案被其他程式占用時改名失敗）。刪除時先搬進垃圾桶（storage/trash.ts）
+   */
+  moveDir(from: string, to: string): Promise<void>;
   /** 可以直接播放的網址（桌面版：asset 協定，從磁碟串流、不讀進記憶體）。沒有時用 readBlob。 */
   fileUrl?(path: string): Promise<string>;
   /** 磁碟上的完整路徑（桌面版；匯出影片時直接複製檔案） */

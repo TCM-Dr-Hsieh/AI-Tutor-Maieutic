@@ -23,7 +23,7 @@ import { t } from "../i18n";
 import { maxSteps, readLimit, roleModel, semanticConfig } from "../lib/settings";
 import { guardedEmbed } from "../session/indexJobs";
 import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
-import { peekUnsaved, SaveConflictError, uid } from "../session/attempts";
+import { SaveConflictError, uid } from "../session/attempts";
 import type { AgentTraceItem, Attempt, ChatMessage } from "../session/types";
 import type { FileStore } from "../storage/fs";
 import { ConsentDeclinedError, type AiAccess } from "../app/ai";
@@ -35,7 +35,7 @@ import { loadAllProjects, projectsOverview } from "./data";
 import { guideToc } from "./guide";
 import { GUIDE } from "./guideText";
 import { MENTOR_PROMPTS, MENTOR_STEPS, mentorContext, mentorSystemPrompt, mentorTurnContext, type MentorAction } from "./prompt";
-import { conversationDir, loadConversation, readProfile, saveConversation, type ConversationMeta } from "./store";
+import { conversationDir, openConversation, readProfile, saveConversation, type ConversationMeta } from "./store";
 import { attachmentUi, renderPdfPageForAi, savePending, videoAsr, voiceAccess } from "../attach/browser";
 import { videoViewer } from "../session/videoView";
 import { attachmentAccess, attachmentFileNames, turnAttachments, withAttachmentNames } from "../attach/agent";
@@ -105,6 +105,8 @@ export default function MentorView(props: MentorViewProps) {
   const closed = useRef(false);
   /** 最近一次的存檔（還在寫或已經寫完；失敗時是失敗的 promise） */
   const lastJob = useRef<Promise<void> | null>(null);
+  /** 已經排進佇列的存檔筆數（切走前等到最後一筆：第 66 輪審查） */
+  const saveCount = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
   const autoRan = useRef(false);
@@ -138,11 +140,13 @@ export default function MentorView(props: MentorViewProps) {
     let alive = true;
     // 按了 ⏹ 之後沒刪成功的附件，這次再刪（只刪待刪清單上的）
     void retryPendingRemovals(store, dir).catch(() => undefined);
-    loadConversation(store, conversation.id)
-      .then((disk) => {
-        if (!alive) return;
-        // 上次離開時最後的內容沒存成功：磁碟上還是同一個版本就恢復它，並重新存檔
-        const restored = peekUnsaved(dir, disk.rev, disk.revUnknown);
+    // 讀磁碟時一起接手上次離開時沒存成功的內容（磁碟上還是同一個版本就恢復它，並重新存檔；讀和接手在同一步：第 55 輪審查）
+    openConversation(store, conversation.id)
+      .then(({ disk, restored, release }) => {
+        if (!alive) {
+          release();
+          return;
+        }
         const a = restored ?? disk;
         for (const [path, svg] of Object.entries(a.figures)) figureUrls.current[path] = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
         written.current = new Set(Object.keys(disk.figures));
@@ -173,8 +177,10 @@ export default function MentorView(props: MentorViewProps) {
     }
     // 打字中、還沒成為 diff 點的內容先收進來（匯出、切頁前存檔才不會漏掉最新的字）
     if (!discarded.current) boardRef.current?.flushTyping();
+    // 停止存檔（刪除前）：不存，也不回報之前沒存成功的那一筆（內容就要刪掉了；第 58 輪審查）
+    if (discarded.current) return (lastJob.current ?? Promise.resolve()).catch(() => undefined);
     const a = attRef.current;
-    if (!a || discarded.current || !dirty.current) return lastJob.current ?? Promise.resolve();
+    if (!a || !dirty.current) return lastJob.current ?? Promise.resolve();
     dirty.current = false;
     // 白板的復原紀錄一起存（重新打開後還能復原、重做）；白板已經關掉時用上次記下的
     const snap: Attempt = { ...a, figures: { ...a.figures }, chat: [...a.chat], checkpoints: [...a.checkpoints], undo: boardRef.current?.undoSnapshot() ?? a.undo };
@@ -196,6 +202,7 @@ export default function MentorView(props: MentorViewProps) {
     });
     // 這次存檔失敗時，回傳的 promise 也失敗（匯出前存檔失敗就不匯出）
     lastJob.current = job;
+    saveCount.current += 1;
     return job;
   }, []);
   const flushRef = useRef(flush);
@@ -215,9 +222,20 @@ export default function MentorView(props: MentorViewProps) {
     return (lastJob.current ?? Promise.resolve()).catch(() => undefined);
   }, []);
 
+  /** 刪除失敗：恢復存檔，畫面上的內容再存一次（停止存檔期間打的字、排到時被略過的那一筆都在裡面：第 59 輪審查） */
+  const resume = useCallback(() => {
+    discarded.current = false;
+    // 白板還沒讀到：讀到時照常準備存檔（接手的內容由讀取那一步處理），現在沒有要存的
+    if (!attRef.current) return;
+    // 資料夾可能刪掉了一部分（Windows 上有檔案被占用時，前面的檔案已經刪了）：圖檔也全部重寫
+    written.current = new Set();
+    dirty.current = true;
+    void flush().catch(() => undefined);
+  }, [flush]);
+
   useEffect(() => {
     closed.current = false;
-    propsRef.current.onHandle({ flush, discard, stop: () => abortRef.current?.abort(), owner: { kind: "conversation", id: propsRef.current.conversation.id } });
+    propsRef.current.onHandle({ flush, discard, resume, stop: () => abortRef.current?.abort(), owner: { kind: "conversation", id: propsRef.current.conversation.id }, saves: () => saveCount.current, pending: () => dirty.current && !discarded.current });
     const onHide = () => {
       if (document.visibilityState === "hidden") void flush().catch(() => undefined);
     };
