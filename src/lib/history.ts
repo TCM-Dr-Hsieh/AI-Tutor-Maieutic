@@ -390,22 +390,64 @@ function hhmmss(iso: string): string {
   return d.toTimeString().slice(0, 8);
 }
 
+/** 時間軸的一筆：一個 diff 點，或連續的復原、重做併成的一筆（from～to 是在 checkpoints 裡的位置） */
+interface TimelineEntry {
+  from: number;
+  to: number;
+}
+
+/**
+ * 給 AI 讀的時間軸怎麼分筆：連續的復原、重做併成一筆，只看前後的淨變化；淨變化是零（復原之後又重做回原樣、
+ * 只改了作者）就不列（2026-11-23 定案，SPEC §12.2）。其他的點照舊一點一筆，打了又復原的嘗試也照列
+ */
+function timelineEntries(checkpoints: Checkpoint[]): TimelineEntry[] {
+  const out: TimelineEntry[] = [];
+  for (let i = 0; i < checkpoints.length; i++) {
+    let j = i;
+    const undo = checkpoints[i].source === "undo";
+    if (undo) while (j + 1 < checkpoints.length && checkpoints[j + 1].source === "undo") j++;
+    const before = i > 0 ? checkpoints[i - 1].text : "";
+    if (!undo || checkpoints[j].text !== before) out.push({ from: i, to: j });
+    i = j;
+  }
+  return out;
+}
+
+/** 連續的復原、重做：各幾次 */
+function undoRunNote(run: Checkpoint[]): string {
+  const redo = run.filter((c) => c.note === "重做").length;
+  const undo = run.length - redo;
+  const parts = [undo && `復原 ${undo} 次`, redo && `重做 ${redo} 次`].filter(Boolean).join("、");
+  return `連續 ${run.length} 步（${parts}），只列前後的淨變化`;
+}
+
 /**
  * 把 diff 點整理成給 AI 讀的時間軸。
- * maxEntries：只取最後幾個點（agent 對話時只需要近期脈絡；費曼評分時給全部）。
+ * maxEntries：只取最後幾筆（agent 對話時只需要近期脈絡；費曼評分時給全部）。
+ * 連續的復原、重做併成一筆（timelineEntries），學生連按幾次復原時，最後幾筆不會都被復原佔掉；
+ * 只有這裡併，檔案和白板上的版本歷史照舊每一步都記、都列，逐行作者、作答時間也照完整的紀錄算
  */
 export function formatTimelineForAI(checkpoints: Checkpoint[], maxEntries = 8, maxDiffLines = 40): string {
   if (checkpoints.length === 0) return "（尚無任何修改紀錄）";
-  const start = Math.max(0, checkpoints.length - maxEntries);
+  const entries = timelineEntries(checkpoints);
+  if (!entries.length) return "（只有復原、重做，前後沒有變化）";
+  const shown = entries.slice(-maxEntries);
   const chunks: string[] = [];
-  if (start > 0) chunks.push(`（較早的 ${start} 個修改點省略）`);
-  for (let i = start; i < checkpoints.length; i++) {
-    const cp = checkpoints[i];
-    const before = i > 0 ? checkpoints[i - 1].text : "";
-    let d = unifiedDiff(before, cp.text);
+  // 省略了幾筆：照合併後的時間軸算（不是 diff 點的位置：前面不列的復原、重做不算；第 66 輪後的複查）
+  const omitted = entries.length - shown.length;
+  if (omitted > 0) chunks.push(`（較早的 ${omitted} 筆修改省略）`);
+  for (const { from, to } of shown) {
+    const first = checkpoints[from];
+    const last = checkpoints[to];
+    const before = from > 0 ? checkpoints[from - 1].text : "";
+    let d = unifiedDiff(before, last.text);
     const lines = d.split("\n");
     if (lines.length > maxDiffLines) d = lines.slice(0, maxDiffLines).join("\n") + `\n…（其餘 ${lines.length - maxDiffLines} 行省略）`;
-    chunks.push(`#${cp.seq} ${hhmmss(cp.time)} [${SOURCE_LABEL[cp.source]}]${cp.note ? ` ${cp.note}` : ""}\n${d || "（無文字差異）"}`);
+    const head =
+      to > from
+        ? `#${first.seq}～#${last.seq} ${hhmmss(first.time)}～${hhmmss(last.time)} [${SOURCE_LABEL.undo}] ${undoRunNote(checkpoints.slice(from, to + 1))}`
+        : `#${last.seq} ${hhmmss(last.time)} [${SOURCE_LABEL[last.source]}]${last.note ? ` ${last.note}` : ""}`;
+    chunks.push(`${head}\n${d || "（無文字差異）"}`);
   }
   return chunks.join("\n\n");
 }
