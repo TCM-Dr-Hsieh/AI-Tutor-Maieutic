@@ -157,13 +157,14 @@ class BlockWidget extends WidgetType {
         const cur = currentBlock(view, wrap, b);
         if (cur) run(cur);
       };
-      const edit = button(
-        EDIT_LABEL[b.kind],
-        EDIT_LABEL[b.kind].replace("✎ ", ""),
-        withBlock((cur) => handlers?.edit(cur.kind, cur.from, cur.to, cur.content, cur.extra)),
-      );
-      const extra = b.kind === "figure" && handlers?.figureActions ? handlers.figureActions(b.extra ?? "") : [];
-      if (extra.length) {
+      const actionsNow = () => (b.kind === "figure" && handlers?.figureActions ? handlers.figureActions(b.extra ?? "") : []);
+      const controls = (extra: FigureAction[]): HTMLElement => {
+        const edit = button(
+          EDIT_LABEL[b.kind],
+          EDIT_LABEL[b.kind].replace("✎ ", ""),
+          withBlock((cur) => handlers?.edit(cur.kind, cur.from, cur.to, cur.content, cur.extra)),
+        );
+        if (!extra.length) return edit;
         // 圖片：一排按鈕（不適用的不顯示）
         const bar = document.createElement("div");
         bar.className = "cm-preview-actions";
@@ -176,8 +177,23 @@ class BlockWidget extends WidgetType {
               withBlock((cur) => handlers?.figureAction?.(a, cur.from, cur.to, cur.extra ?? "", cur.content)),
             ),
           );
-        wrap.appendChild(bar);
-      } else wrap.appendChild(edit);
+        return bar;
+      };
+      let shownActions = actionsNow();
+      let el = controls(shownActions);
+      wrap.appendChild(el);
+      if (b.kind === "figure") {
+        // 圖片的按鈕照「當下」能用的重排：畫好預覽之後在設定拿掉產圖模型，指到圖上時 🪄 AI 微調就不見（第 66 輪後的審查）。
+        // 只換按鈕，圖本身（動畫、影片的播放狀態）不動
+        wrap.addEventListener("pointerenter", () => {
+          const next = actionsNow();
+          if (next.join() === shownActions.join()) return;
+          shownActions = next;
+          const fresh = controls(next);
+          el.replaceWith(fresh);
+          el = fresh;
+        });
+      }
     }
     return wrap;
   }

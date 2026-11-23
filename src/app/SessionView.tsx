@@ -8,7 +8,7 @@
  * 儲存：修改後 500 毫秒存一次；切到背景、關頁、離開這一刷時立刻存。只看不改不會寫入。
  * 父元件以「sessionKey@刷 id」當 key：換一刷就是重新掛載。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Whiteboard from "../components/Whiteboard";
 import type { BoardChange, BoardController } from "../editor/board";
 import { formatTimelineForAI, type LineBlame } from "../lib/history";
@@ -16,11 +16,11 @@ import { hydrate } from "../lib/markdown";
 import { runAgentTurn, type HistoryTurn, type MemoryOptions } from "../agent/loop";
 import { makeSummarizer } from "../agent/summarize";
 import { readSummary, writeSummary, type ConversationSummary } from "../session/summary";
-import { chatCompletion, ensureActive, generateImage, type LlmConfig } from "../agent/openrouter";
+import { ensureActive, type LlmConfig } from "../agent/openrouter";
 import { QUICK_PROMPTS } from "../agent/prompt";
 import { buildContext, buildSystemPrompt, type SessionPromptInput } from "../agent/sessionPrompt";
 import { executeTool, type AgentMode, type WhiteboardHost } from "../agent/tools";
-import { compressImage, imageNaturalSize, prepareRaster, svgToPngDataUrl } from "../figure/browser";
+import { imageNaturalSize, prepareRaster, svgToPngDataUrl } from "../figure/browser";
 import type { FigureAi } from "../figure/FigureEditor";
 // 動畫圖轉成四格並排的靜態圖（SPEC §11.3），其他圖只拿掉 metadata
 import { stillFigureSvg } from "../figure/animate";
@@ -67,11 +67,11 @@ import {
 } from "../session/quiz";
 import NotesObjectives from "./NotesObjectives";
 import { listLectureImages, packImageDataUrl, resolveLectureImage, type LectureImageGroup } from "../session/lectureImages";
-import { relabelImage } from "../figure/relabel";
 import { changedLines, reviewContent, verdictText, type ReviewFigure } from "../session/contentReview";
-import { FIGURE_LINE_RE, readFigureMeta, type FigureMeta } from "../figure/svgFile";
+import { FIGURE_LINE_RE, readFigureMeta } from "../figure/svgFile";
 import { modelCapabilities } from "../agent/openrouter";
-import { refinePrompt } from "../figure/refine";
+import { describeFigure, figureKind } from "../figure/figureSummary";
+import { agentImageGenerator, makeFigureAi, type ImageSetting } from "./figureAi";
 import type { LectureImageSource } from "../components/ImageFlows";
 import { maxSteps, readLimit, roleModel, semanticConfig } from "../lib/settings";
 import { guardedEmbed } from "../session/indexJobs";
@@ -154,33 +154,6 @@ function historyFrom(chat: ChatMessage[]): HistoryTurn[] {
   return out;
 }
 
-/** 內容審查員看的圖的種類 */
-function figureKind(meta: FigureMeta | null): string {
-  switch (meta?.origin) {
-    case "dsl":
-      return "繪圖";
-    case "chem":
-      return "化學圖";
-    case "ai-image":
-      return "AI 產圖";
-    case "editor":
-      return "圖案視窗畫的圖";
-    case "import":
-      return "匯入的圖片";
-    default:
-      return "圖";
-  }
-}
-
-/** 內容審查員看的圖的描述：繪圖 spec、化學圖 JSON、產圖 prompt 與標籤 */
-function describeFigure(meta: FigureMeta | null): string {
-  if (!meta) return "";
-  if (meta.origin === "dsl" && meta.spec) return `繪圖 spec：${JSON.stringify(meta.spec)}`;
-  if (meta.origin === "chem" && meta.chem) return `化學圖 JSON：${JSON.stringify(meta.chem)}`;
-  if (meta.origin === "ai-image") return `產圖 prompt：${meta.prompt ?? ""}\n標籤：${(meta.labels ?? []).map((l) => `「${l.text}」指向 [${(l.pointTo ?? l.at).join(", ")}]`).join("；") || "（沒有）"}`;
-  return "";
-}
-
 export default function SessionView(props: SessionViewProps) {
   const { store, projectId, pack, session, attempt, ai } = props;
   const key = sessionKey(session);
@@ -218,6 +191,15 @@ export default function SessionView(props: SessionViewProps) {
   const figureUrls = useRef<Record<string, string>>({});
   const propsRef = useRef(props);
   propsRef.current = props;
+  /**
+   * 產圖模型的設定：當下的值和它改過幾次（換成別的、停用、改回原本的都加一；figureAi.ts 的 ImageSetting）。
+   * 在畫面更新的同一步記（layout effect）；等著的產圖請求看它，中間改過就不再送、不用（第 66 輪後第 5 次複查）
+   */
+  const imageSetting = useRef<ImageSetting>({ model: props.ai.settings.imageModel, rev: 0 });
+  useLayoutEffect(() => {
+    if (imageSetting.current.model !== props.ai.settings.imageModel) imageSetting.current = { model: props.ai.settings.imageModel, rev: imageSetting.current.rev + 1 };
+  }, [props.ai.settings.imageModel]);
+  const currentImage = () => imageSetting.current;
   /** 這一刷的資料夾（附件存在 attachments/） */
   const dir = attemptDir(projectId, session, attempt.id);
   const attachUi = useMemo(() => attachmentUi(store, dir), [store, dir]);
@@ -502,47 +484,8 @@ export default function SessionView(props: SessionViewProps) {
   /** 自然科學的學習包提供化學工具與化學模組 */
   const chem = pack.subjectProfile === "science";
 
-  const figureAi: FigureAi | null = useMemo(() => {
-    if (!ai.hasKey) return null;
-    const conn = (signal?: AbortSignal) => ai.connect(signal ?? new AbortController().signal, t("session.purposeImage"));
-    return {
-      canGenerate: !!ai.settings.imageModel.trim(),
-      async expandPrompt(description, subject, signal) {
-        const { settings, llm } = await conn(signal);
-        const res = await chatCompletion(llm, {
-          model: settings.agentModel,
-          temperature: 0.6,
-          max_tokens: 800,
-          messages: [
-            {
-              role: "system",
-              content:
-                "You write prompts for an image-generation model used in a study app. Turn the learner's short request (usually Chinese) into ONE complete English prompt: subject, key structures that must be visible, viewpoint, composition, style (clean educational textbook illustration, accurate, soft colors, white background). Always end with: no text, no letters, no numbers, no labels, no watermark. Output only the prompt.",
-            },
-            { role: "user", content: `科目：${subject}\n需求：${description}` },
-          ],
-        });
-        ensureActive(llm);
-        const text = (res.message.content ?? "").trim();
-        return text || `${description}. Clean educational textbook illustration, white background, no text, no labels.`;
-      },
-      async generate(prompt, referencePng, signal) {
-        const { settings, llm } = await conn(signal);
-        const url = await generateImage(llm, settings.imageModel, prompt, referencePng ? [referencePng] : []);
-        const png = await compressImage(url);
-        ensureActive(llm);
-        return png;
-      },
-      async refinePrompt(original, caption, request, subject, signal) {
-        const { settings, llm } = await conn(signal);
-        return refinePrompt(llm, settings.agentModel, original, caption, request, subject);
-      },
-      async relabel(imageDataUrl, labels, signal) {
-        const { settings, llm } = await conn(signal);
-        return relabelImage(llm, settings.agentModel, imageDataUrl, labels);
-      },
-    };
-  }, [ai]);
+  /** 白板、圖案視窗的 AI 圖片功能（figureAi.ts：停用產圖之後什麼都不送出） */
+  const figureAi: FigureAi | null = useMemo(() => makeFigureAi(ai, t("session.purposeImage"), currentImage), [ai]);
 
   /** 「📘 從講義插入」的圖片來源（本節在最前面） */
   const lectureGroups = useRef<Promise<LectureImageGroup[]> | null>(null);
@@ -575,7 +518,7 @@ export default function SessionView(props: SessionViewProps) {
   };
 
   /** 這一輪 AI 專用的白板介面：這一輪被停止、或這一刷已關閉後一律拒絕。 */
-  const makeHost = (llm: LlmConfig, imageModel: string): WhiteboardHost => {
+  const makeHost = (llm: LlmConfig): WhiteboardHost => {
     const guard = () => {
       ensureActive(llm);
       if (!boardRef.current || discarded.current) throw new DOMException(t("session.closed"), "AbortError");
@@ -590,12 +533,8 @@ export default function SessionView(props: SessionViewProps) {
       },
       getFigure: (path) => attRef.current?.figures[path],
       svgToPng: (svg) => svgToPngDataUrl(stillFigureSvg(svg)),
-      generateImage: async (prompt, ref) => {
-        const url = await generateImage(llm, imageModel, prompt, ref ? [ref] : []);
-        const png = await compressImage(url);
-        ensureActive(llm);
-        return png;
-      },
+      // 送圖之前照當下的設定讀產圖模型（等回覆時在設定停用了就不產圖、白板不變：figureAi.ts）
+      generateImage: agentImageGenerator(llm, currentImage),
       getLineSources: () => guard().currentBlame().map((b) => b.source),
       // 名稱查詢只送出化合物名稱；設定中關閉時不提供這個工具
       lookupCompound: ai.settings.pubchem !== false ? (name) => lookupCompound(name, { signal: llm.signal }) : undefined,
@@ -948,7 +887,7 @@ export default function SessionView(props: SessionViewProps) {
       // 學生在對話中要求批改時，家教 agent 透過工具呼叫同一個紅筆批改員
       let turnReview: RedPenSummary | undefined;
       let pendingQuiz = false;
-      const host = makeHost(conn.llm, conn.settings.imageModel);
+      const host = makeHost(conn.llm);
       host.redPenReview = async (focus) => {
         const b = boardRef.current;
         if (!b || discarded.current) throw new DOMException(t("session.closed"), "AbortError");

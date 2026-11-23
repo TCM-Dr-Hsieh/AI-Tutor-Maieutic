@@ -25,6 +25,11 @@ export interface FigureMeta {
   chem?: ChemSpec;
   fabric?: unknown;
   prompt?: string;
+  /**
+   * ai-image：從插入的圖片、講義的圖微調來的（SPEC §11.4）。「圖檔由 AI 產生」（origin）和「微調時怎麼處理圖上的字」分開記：
+   * 再微調時照樣先看圖、預設保留圖上原本的文字、可以選去掉，不走 AI 產圖「不要字」的路
+   */
+  refineAs?: "photo";
   /** ai-image：底圖的原始尺寸與疊加的標籤（座標為 0~1，原點左上） */
   image?: { width: number; height: number };
   labels?: Array<{ text: string; at: number[]; pointTo?: number[] }>;

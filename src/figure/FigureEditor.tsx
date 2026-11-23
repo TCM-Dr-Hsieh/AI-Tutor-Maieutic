@@ -7,7 +7,7 @@
  * - AI 產圖（描述 → LLM 改寫成完整產圖 prompt → 產圖模型）、AI 美化（把目前畫面交給產圖模型重畫）
  * - 視窗內 undo / redo；按「完成並存檔」才算一個 diff 點
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActiveSelection, Canvas, Ellipse, FabricImage, FabricObject, Group, IText, Line, PencilBrush, Point, Rect, Triangle, util, type TPointerEventInfo } from "fabric";
 import ImageDialog from "../components/ImageDialog";
 import { contentBox } from "./trim";
@@ -22,6 +22,13 @@ import { renderFigure, type FigureSpec } from "./dsl";
 import { texToSvg } from "./tex";
 import { readFigureMeta, stripFigureMeta, wrapFigure, type FigureMeta } from "./svgFile";
 import { compressImage, readFileAsDataUrl, svgToPngDataUrl, type CropRect } from "./browser";
+import { coverFit } from "./imageFigure";
+import { placeRefinedImage, selectionAfterSwap, stillOnCanvas } from "./swapImage";
+
+/** 微調等 AI 的時候原圖刪掉了 */
+const REFINE_TARGET_GONE = "原本的圖在等 AI 的時候刪掉了，微調的結果沒有放上去。";
+/** 裁切視窗開著的時候，那張圖被換掉了 */
+const CROP_TARGET_GONE = "這次的裁切沒有套用：要裁切的那張圖在裁切的時候已經換成 AI 微調的結果（或不在畫布上了）。請選新的圖，再按一次「⬚ 裁切」。";
 
 FabricObject.customProperties = ["wbData"];
 
@@ -33,7 +40,8 @@ const LOOP_POINTS = 6;
 /** App 自己的剪貼簿（SPEC §11.2）：App 開著時有效，可以從一張圖複製、貼到另一張圖 */
 let clipboard: { obj: FabricObject; pastes: number } | null = null;
 
-type WbData = { kind: "latex"; tex: string } | { kind: "dsl"; spec: FigureSpec; preset: "axes2d" | "axes3d" | "function" | "science" } | { kind: "ai"; prompt: string };
+/** ai 的 photo：從插入的圖片微調來的，再微調時照插入的圖片處理（SPEC §11.4） */
+type WbData = { kind: "latex"; tex: string } | { kind: "dsl"; spec: FigureSpec; preset: "axes2d" | "axes3d" | "function" | "science" } | { kind: "ai"; prompt: string; photo?: true };
 
 export interface FigureAi {
   /** 把玩家的簡短描述改寫成完整的英文產圖 prompt */
@@ -42,6 +50,11 @@ export interface FigureAi {
   generate(prompt: string, referencePng?: string, signal?: AbortSignal): Promise<{ dataUrl: string; width: number; height: number }>;
   /** AI 微調（SPEC §11）：把「原始 prompt＋圖說＋要改的地方」改寫成完整的英文產圖 prompt */
   refinePrompt(original: string, caption: string, request: string, subjectHint: string, signal?: AbortSignal): Promise<string>;
+  /**
+   * 微調插入的圖片、講義的圖（SPEC §11.4，沒有原始 prompt）：看得懂圖的模型先看原圖（PNG）寫產圖 prompt，
+   * 看不到圖時直接把要改的地方交給產圖模型。keepText：圖上原本的文字保留
+   */
+  refineFromImage(imagePng: string, caption: string, request: string, subjectHint: string, keepText: boolean, signal?: AbortSignal): Promise<string>;
   /** 有產圖模型（免費模式沒有：AI 產圖、AI 美化、AI 微調停用） */
   canGenerate: boolean;
   /** 🏷 請 AI 重新標註：標籤文字不變，重新放到圖上正確的位置 */
@@ -101,6 +114,24 @@ function croppable(o: FabricObject | null | undefined): o is FabricImage {
   if (!(o instanceof FabricImage)) return false;
   const kind = (o as FabricImage & { wbData?: WbData }).wbData?.kind;
   return kind === undefined || kind === "ai";
+}
+
+/** 微調時照插入的圖片處理：插入的圖片，或從它微調來的（AI 產的圖本來就沒有字，不問要不要去掉） */
+function refinesAsPhotoObject(o: FabricImage): boolean {
+  const d = (o as FabricImage & { wbData?: WbData }).wbData;
+  return !d || (d.kind === "ai" && d.photo === true);
+}
+
+/** 圖片看得到的範圍（裁切過的就是裁切後的）轉成 PNG：插入的圖片微調時的參考圖（SPEC §11.4） */
+function visibleImagePng(img: FabricImage): string {
+  const el = img.getElement() as CanvasImageSource;
+  const w = Math.max(1, Math.round(img.width));
+  const h = Math.max(1, Math.round(img.height));
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  c.getContext("2d")!.drawImage(el, img.cropX ?? 0, img.cropY ?? 0, w, h, 0, 0, w, h);
+  return c.toDataURL("image/png");
 }
 
 /** 存檔時內容外面留的空白（畫布單位） */
@@ -171,8 +202,15 @@ export default function FigureEditor(props: FigureEditorProps) {
   const [sel, setSel] = useState<SelectionInfo | null>(null);
   const [canPaste, setCanPaste] = useState(!!clipboard);
   const [panel, setPanel] = useState<null | "latex" | "axes2d" | "axes3d" | "function" | "science" | "ai" | "beautify" | "refine">(null);
-  /** 選取中的 AI 圖（可以「🪄 微調這張圖」，SPEC §11） */
-  const [selectedAi, setSelectedAi] = useState<FabricImage | null>(null);
+  /** 選取中的圖片（插入的、AI 產的；可以「🪄 微調這張圖」，SPEC §11、§11.4） */
+  const [selectedImage, setSelectedImage] = useState<FabricImage | null>(null);
+  /**
+   * 微調面板是替哪一張圖開的（開面板時記下）：之後選了別的圖、舊的微調做完換了選取，開始時都還是這一張
+   * （第 66 輪後第 6 次複查：開始時讀當下選取的圖，把 A 的結果送出去、又換掉 A，B 沒有改到）
+   */
+  const [refineTarget, setRefineTarget] = useState<FabricImage | null>(null);
+  /** 「🪄 微調這張圖」每按一次就是一次新的開啟（替另一張圖開，面板從空白開始） */
+  const [refineOpening, setRefineOpening] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [historyInfo, setHistoryInfo] = useState({ canUndo: false, canRedo: false });
@@ -339,12 +377,12 @@ export default function FigureEditor(props: FigureEditorProps) {
       /* object:added 已記錄 */
     });
     // 雙擊公式 / 坐標軸 / 函數：重新編輯
-    // 選到 AI 產的圖時，工具列顯示「🪄 微調這張圖」
+    // 選到一張圖片（插入的、AI 產的；公式、坐標軸、科學繪圖不算）時，工具列顯示「🪄 微調這張圖」
     const onSelect = () => {
       setSel(selectionInfo(canvas));
       const objs = canvas.getActiveObjects();
-      const o = objs.length === 1 ? (objs[0] as FabricObject & { wbData?: WbData }) : null;
-      setSelectedAi(o instanceof FabricImage && (o as FabricImage & { wbData?: WbData }).wbData?.kind === "ai" ? o : null);
+      const o = objs.length === 1 ? objs[0] : null;
+      setSelectedImage(croppable(o) ? o : null);
     };
     canvas.on("selection:created", onSelect);
     canvas.on("selection:updated", (opt) => {
@@ -632,10 +670,12 @@ export default function FigureEditor(props: FigureEditorProps) {
     await addImageUrl(dataUrl);
   }
 
-  async function addImageUrl(url: string, data?: WbData, opts: { replace?: FabricObject | null; maxFrac?: number } = {}) {
+  /** 回傳有沒有放上去：signal 停止了（按了取消）、畫布換了就不放（載入圖片要時間，載入完再看一次） */
+  async function addImageUrl(url: string, data?: WbData, opts: { replace?: FabricObject | null; maxFrac?: number; signal?: AbortSignal } = {}): Promise<boolean> {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas) return false;
     const img = await FabricImage.fromURL(url);
+    if (opts.signal?.aborted || canvasRef.current !== canvas) return false;
     const frac = opts.maxFrac ?? 0.9;
     const scale = Math.min(1, (W * frac) / (img.width || W), (H * frac) / (img.height || H));
     const prev = opts.replace;
@@ -653,6 +693,7 @@ export default function FigureEditor(props: FigureEditorProps) {
     setTool("select");
     canvas.setActiveObject(img);
     canvas.requestRenderAll();
+    return true;
   }
 
   // ---- 完成並存檔 ----
@@ -696,6 +737,12 @@ export default function FigureEditor(props: FigureEditorProps) {
     setCropping(null);
     if (!canvas || !t) return;
     const img = t.img;
+    // 裁切視窗開著的時候，這張圖被 AI 微調換成新圖了（或已經不在畫布上）：不套用，說明原因
+    // （第 66 輪後第 7 次複查：套用到換下來的舊圖，視窗關掉、沒有提示，還把舊圖設成選取、多記一個復原步驟）
+    if (!stillOnCanvas(canvas, img)) {
+      setError(CROP_TARGET_GONE);
+      return;
+    }
     const r = c ?? { x: 0, y: 0, width: t.size.width, height: t.size.height };
     // 保留下來的那一塊留在畫布上原來的位置：算出新範圍的中心目前在畫布上的哪裡
     const x0 = img.cropX ?? 0;
@@ -717,6 +764,18 @@ export default function FigureEditor(props: FigureEditorProps) {
     setPanel(null);
     editingRef.current = null;
   };
+  /**
+   * AI 做完時只關它自己開始時的那一次面板：等的時候開了別的面板（例如 ∑ 公式、正在改的坐標軸），或關掉之後又開了同一種面板
+   * 寫下一次的需求，面板和草稿都留著（第 66 輪後第 4、5 次複查）。正在改的物件（editingRef）是那些面板的，不動。
+   * panelOpening：面板每換一次（開、關、換成別的）就加一；在畫面更新的同一步加（layout effect），之後回來的 AI 不會看到舊的號碼
+   */
+  const panelOpening = useRef(0);
+  useLayoutEffect(() => {
+    panelOpening.current += 1;
+  }, [panel, refineOpening]);
+  const closeAiPanel = (opening: number) => {
+    if (panelOpening.current === opening) setPanel(null);
+  };
 
   const insertLatex = async (tex: string, size: number) => {
     const { svg } = texImageSvg(tex, size, color);
@@ -736,6 +795,8 @@ export default function FigureEditor(props: FigureEditorProps) {
       setError("請先在「設定」輸入 API 金鑰，才能使用 AI 產圖。");
       return;
     }
+    /** 這次開始時的那一次面板（做完只關它） */
+    const myPanel = panelOpening.current;
     setError(null);
     aiAbort.current?.abort();
     const controller = new AbortController();
@@ -760,13 +821,14 @@ export default function FigureEditor(props: FigureEditorProps) {
       setBusy("AI 產圖中（約 10～60 秒）…");
       const img = await props.ai.generate(prompt, reference, signal);
       if (signal.aborted || !canvasRef.current) return;
-      await addImageUrl(img.dataUrl, { kind: "ai", prompt });
+      // 結果圖載入完之前按了取消：不放上去（第 66 輪後第 3 次複查，和微調同一個問題）
+      if (!(await addImageUrl(img.dataUrl, { kind: "ai", prompt }, { signal }))) return;
       if (mode === "beautify") {
         const canvas = canvasRef.current!;
         const top = canvas.getActiveObject();
         if (top) canvas.sendObjectToBack(top);
       }
-      closePanel();
+      closeAiPanel(myPanel);
     } catch (e) {
       if (!signal.aborted) setError(`AI 產圖失敗：${(e as Error).message}`);
     } finally {
@@ -775,36 +837,101 @@ export default function FigureEditor(props: FigureEditorProps) {
     }
   };
 
-  /** 🪄 微調這張圖：原圖當參考圖重畫，只換掉這張圖（位置、大小、圖層順序不變），其他畫的東西保留 */
-  const runRefine = async (request: string) => {
+  /**
+   * 🪄 微調這張圖：原圖當參考圖重畫，只換掉這張圖（位置、大小、圖層順序不變），其他畫的東西保留。
+   * 插入的圖片（SPEC §11.4）沒有原始 prompt：送出看得到的範圍（裁切過的就是裁切後的），先讓模型看圖寫描述；
+   * keepText：圖上原本的文字保留
+   */
+  const runRefine = async (request: string, keepText: boolean) => {
     const canvas = canvasRef.current;
-    const target = selectedAi as (FabricImage & { wbData?: WbData }) | null;
-    if (!props.ai || !canvas || !target || target.wbData?.kind !== "ai") return;
+    const target = refineTarget as (FabricImage & { wbData?: WbData }) | null;
+    if (!canvas || !target || !croppable(target)) return;
+    // 和 ✨ AI 產圖一樣說明原因（沒有金鑰時原本按了沒反應）；開始時再看一次能不能產圖（設定可能在視窗開著時改了）
+    if (!props.ai) {
+      setError("請先在「設定」輸入 API 金鑰，才能使用 AI 微調。");
+      return;
+    }
+    if (!props.ai.canGenerate) {
+      setError("目前沒有產圖模型（免費模式不能產圖），不能 AI 微調；到「設定」換成付費的產圖模型就能用。");
+      return;
+    }
+    // 開面板之後那張圖刪掉了：不開始
+    if (!stillOnCanvas(canvas, target)) {
+      setError("要微調的那張圖已經不在畫布上了，請重新選一張圖再微調。");
+      closePanel();
+      return;
+    }
+    /** 這次開始時的那一次面板（做完只關它） */
+    const myPanel = panelOpening.current;
     setError(null);
     aiAbort.current?.abort();
     const controller = new AbortController();
     aiAbort.current = controller;
     const { signal } = controller;
     try {
-      setBusy("AI 正在改寫產圖描述…");
-      const prompt = await props.ai.refinePrompt(target.wbData.prompt, caption.trim(), request, props.subjectHint, signal);
+      // 從插入的圖片微調來的（photo）照插入的圖片處理：看圖寫 prompt、預設保留圖上的字（SPEC §11.4）
+      const ai = target.wbData?.kind === "ai" && !target.wbData.photo ? target.wbData : null;
+      const reference = ai ? target.getSrc() : visibleImagePng(target);
+      setBusy(ai ? "AI 正在改寫產圖描述…" : "AI 正在看圖、寫產圖描述…");
+      const prompt = ai
+        ? await props.ai.refinePrompt(ai.prompt, caption.trim(), request, props.subjectHint, signal)
+        : await props.ai.refineFromImage(reference, caption.trim(), request, props.subjectHint, keepText, signal);
       if (signal.aborted) return;
+      // 寫描述的時候原圖刪掉了：不送出產圖請求（第 66 輪後的審查）
+      if (!stillOnCanvas(canvas, target)) {
+        setError(REFINE_TARGET_GONE);
+        closeAiPanel(myPanel);
+        return;
+      }
       setBusy("AI 微調中（約 10～60 秒）…");
-      const img = await props.ai.generate(prompt, target.getSrc(), signal);
-      if (signal.aborted || !canvasRef.current) return;
-      const next = await FabricImage.fromURL(img.dataUrl);
-      const k = target.getScaledWidth() / (next.width || 1);
-      next.set({ left: target.left, top: target.top, originX: target.originX, originY: target.originY, angle: target.angle, scaleX: k, scaleY: k });
-      (next as FabricImage & { wbData?: WbData }).wbData = { kind: "ai", prompt };
-      const idx = canvas.getObjects().indexOf(target);
-      restoring.current = true; // 換圖算一個 undo 步驟
-      canvas.remove(target);
-      canvas.insertAt(Math.max(0, idx), next);
-      restoring.current = false;
-      canvas.setActiveObject(next);
+      const img = await props.ai.generate(prompt, reference, signal);
+      if (signal.aborted || canvasRef.current !== canvas) return;
+      // 載入結果圖要時間：載入完再看一次沒按取消、畫布還是原本那張，原圖也還在才換（swapImage.ts）
+      /** 放開多選之前選了什麼（換好之後照它決定要不要選新圖） */
+      let selectedBefore: FabricObject[] = [];
+      const placed = await placeRefinedImage({
+        canvas,
+        target,
+        load: () => FabricImage.fromURL(img.dataUrl),
+        stillValid: () => !signal.aborted && canvasRef.current === canvas,
+        // 等的時候全選了（原圖在多選裡）：先放開，原圖的位置、大小、角度回到畫布上的實際值
+        release: () => {
+          selectedBefore = canvas.getActiveObjects();
+          if (target.group instanceof ActiveSelection) canvas.discardActiveObject();
+        },
+        prepare: (next) => {
+          // 維持原本的顯示寬高：產圖的長寬比不一樣時從中間裁成原本的比例（不變形、不蓋到旁邊的東西；裁切不破壞新圖，之後還能調整）
+          const fit = coverFit({ width: next.width, height: next.height }, { width: target.getScaledWidth(), height: target.getScaledHeight() });
+          next.set({ left: target.left, top: target.top, originX: target.originX, originY: target.originY, angle: target.angle, ...fit });
+          (next as FabricImage & { wbData?: WbData }).wbData = ai ? { kind: "ai", prompt } : { kind: "ai", prompt, photo: true };
+        },
+        // 換圖算一個復原步驟、圖層順序不變
+        batch: (run) => {
+          restoring.current = true;
+          try {
+            run();
+          } finally {
+            restoring.current = false;
+          }
+        },
+      });
+      if (placed.result !== "placed") {
+        // 按了取消（面板已經關了）：什麼都不做；原圖在等的時候刪掉了：說明原因
+        if (placed.result === "gone") {
+          setError(REFINE_TARGET_GONE);
+          closeAiPanel(myPanel);
+        }
+        return;
+      }
+      const next = placed.next;
+      // 選取：使用者後來選了別的就留著；選的是原圖（或包含原圖的多選）、什麼都沒選就換成新圖
+      const reselect = selectionAfterSwap(selectedBefore, target, next);
+      if (reselect) canvas.setActiveObject(reselect.length > 1 ? new ActiveSelection(reselect, { canvas }) : reselect[0]);
+      // 開著的微調面板是替原圖開的：跟著換成新圖
+      setRefineTarget((t) => (t === target ? next : t));
       canvas.fire("object:modified", { target: next } as never);
       canvas.requestRenderAll();
-      closePanel();
+      closeAiPanel(myPanel);
     } catch (e) {
       if (!signal.aborted) setError(`AI 微調失敗：${(e as Error).message}`);
     } finally {
@@ -867,8 +994,18 @@ export default function FigureEditor(props: FigureEditorProps) {
           </label>
           <button type="button" className="fe-tool ai" disabled={noGen} title={noGenTip} onClick={() => setPanel("ai")}>✨ AI 產圖</button>
           <button type="button" className="fe-tool ai" disabled={noGen} title={noGenTip} onClick={() => setPanel("beautify")}>🪄 AI 美化</button>
-          {selectedAi && (
-            <button type="button" className="fe-tool ai" disabled={noGen} onClick={() => setPanel("refine")} title={noGenTip ?? "說出要改的地方，以這張圖為參考重畫；你畫的其他東西都保留"}>
+          {selectedImage && (
+            <button
+              type="button"
+              className="fe-tool ai"
+              disabled={noGen}
+              onClick={() => {
+                setRefineTarget(selectedImage);
+                setRefineOpening((n) => n + 1);
+                setPanel("refine");
+              }}
+              title={noGenTip ?? "說出要改的地方，以這張圖為參考重畫；你畫的其他東西都保留"}
+            >
               🪄 微調這張圖
             </button>
           )}
@@ -947,13 +1084,17 @@ export default function FigureEditor(props: FigureEditorProps) {
       )}
       {(panel === "ai" || panel === "beautify" || panel === "refine") && (
         <AiPanel
+          // 每一次開啟是新的面板（替另一張圖開時不帶著上一張的需求）
+          key={panel === "refine" ? `refine-${refineOpening}` : panel}
           mode={panel}
           busy={!!busy}
+          // 插入的圖片：可以選要不要保留圖上的文字（AI 產的圖本來就沒有字）；看的是面板替它開的那一張
+          photo={panel === "refine" && !!refineTarget && refinesAsPhotoObject(refineTarget)}
           onCancel={() => {
             aiAbort.current?.abort(); // 產圖途中按取消：中止請求
             closePanel();
           }}
-          onOk={(desc) => void (panel === "refine" ? runRefine(desc) : runAi(desc, panel))}
+          onOk={(desc, keepText) => void (panel === "refine" ? runRefine(desc, keepText) : runAi(desc, panel))}
         />
       )}
 
@@ -1118,16 +1259,17 @@ function DslPanel(props: { preset: "axes2d" | "axes3d" | "function"; initial?: F
   );
 }
 
-function AiPanel(props: { mode: "ai" | "beautify" | "refine"; busy: boolean; onOk(desc: string): void; onCancel(): void }) {
+function AiPanel(props: { mode: "ai" | "beautify" | "refine"; busy: boolean; photo?: boolean; onOk(desc: string, keepText: boolean): void; onCancel(): void }) {
   const [desc, setDesc] = useState("");
-  const { mode } = props;
+  const [keepText, setKeepText] = useState(true);
+  const { mode, photo } = props;
   const needText = mode !== "beautify";
   const title = mode === "ai" ? "✨ AI 產圖" : mode === "refine" ? "🪄 微調這張圖" : "🪄 AI 美化目前的畫面";
   const help =
     mode === "ai"
       ? "用中文簡單描述想要的圖，AI 會先把它改寫成完整的產圖描述，再交給產圖模型。圖中不會放文字，名稱請之後用「文字」或「公式」自己標上。"
       : mode === "refine"
-        ? "說出要改的地方。這張圖會當成參考圖重畫，只換掉這張圖（位置、大小不變），你畫的其他東西都保留。"
+        ? `說出要改的地方。這張圖會當成參考圖重畫，只換掉這張圖（位置、大小不變），你畫的其他東西都保留。${photo ? "這張圖會送給 AI 看，按 ↶ 可以拿回原本的圖。" : ""}`
         : "會把目前畫布上的內容當成草圖，交給產圖模型重新畫成乾淨的插圖（新圖會放在最底層，原本的筆跡保留，可以自行刪除）。";
   const placeholder = mode === "ai" ? "例如：植物細胞的剖面圖，要看得到細胞壁、葉綠體、液胞" : mode === "refine" ? "例如：背景改成白色、細胞核畫大一點" : "（選填）例如：畫成立體的燒杯與酒精燈";
   return (
@@ -1135,9 +1277,17 @@ function AiPanel(props: { mode: "ai" | "beautify" | "refine"; busy: boolean; onO
       <h4>{title}</h4>
       <p className="muted small">{help}</p>
       <textarea rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder={placeholder} autoFocus />
+      {photo && (
+        <>
+          <label className="inline-check">
+            <input type="checkbox" checked={!keepText} disabled={props.busy} onChange={(e) => setKeepText(!e.target.checked)} /> 去掉圖上的文字
+          </label>
+          <p className="muted small">{keepText ? "圖上原本的字會盡量保留，但可能被改錯，完成後請檢查。" : "圖上的字會全部拿掉，之後可以用「文字」工具自己加。"}</p>
+        </>
+      )}
       <div className="fe-row end">
         <button type="button" className="btn" onClick={props.onCancel}>取消</button>
-        <button type="button" className="btn primary" disabled={props.busy || (needText && !desc.trim())} onClick={() => props.onOk(desc.trim())}>
+        <button type="button" className="btn primary" disabled={props.busy || (needText && !desc.trim())} onClick={() => props.onOk(desc.trim(), keepText)}>
           {props.busy ? "產生中…" : mode === "refine" ? "開始微調" : "產生"}
         </button>
       </div>

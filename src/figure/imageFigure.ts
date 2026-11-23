@@ -24,6 +24,62 @@ export function canCrop(meta: FigureMeta | null): boolean {
   return !!meta && (meta.origin === "import" || meta.origin === "lecture" || meta.origin === "ai-image");
 }
 
+/** 可以 AI 微調的圖：AI 產圖、插入的圖片、講義的圖（SPEC §11.4；繪圖 DSL、化學圖、圖案視窗的圖不行） */
+export function canRefine(meta: FigureMeta | null): boolean {
+  return canCrop(meta);
+}
+
+/**
+ * 插入的圖片、講義的圖微調之後的 metadata：變成 AI 產圖（之後再微調就用這次的 prompt），
+ * 原本的顯示範圍、講義路徑不再適用（parent 記下從哪一張改來的）
+ */
+export function refinedPhotoMeta(old: FigureMeta, parentPath: string, prompt: string, image: { width: number; height: number }): FigureMeta {
+  const { crop: _c, source: _s, ...rest } = derivedMeta(old, parentPath, { prompt, image, labels: [] });
+  return { ...rest, origin: "ai-image", refineAs: "photo" };
+}
+
+/**
+ * 微調時照「插入的圖片」處理（先看圖寫 prompt、預設保留圖上的文字、可以選去掉）：插入的、講義的圖，
+ * 以及從它們微調來的版本（第 66 輪後的審查：第二次微調走了 AI 產圖「不要字」的路，選項也不見了）
+ */
+export function refinesAsPhoto(meta: FigureMeta | null): boolean {
+  return !!meta && (meta.origin === "import" || meta.origin === "lecture" || (meta.origin === "ai-image" && meta.refineAs === "photo"));
+}
+
+/**
+ * 換圖時維持原本的顯示寬高、不變形（圖案視窗的微調：產圖的結果常是正方形）：
+ * 長寬比不一樣時從中間裁成原本的比例（圖案視窗裡的裁切不破壞原圖，之後還能調整），再縮放到原本的大小
+ */
+export function coverFit(natural: { width: number; height: number }, shown: { width: number; height: number }) {
+  const nw = Math.max(1, natural.width);
+  const nh = Math.max(1, natural.height);
+  const W = Math.max(1e-6, shown.width);
+  const H = Math.max(1e-6, shown.height);
+  const aspect = W / H;
+  let width = nw;
+  let height = nh;
+  if (nw / nh > aspect) width = nh * aspect;
+  else height = nw / aspect;
+  return { cropX: (nw - width) / 2, cropY: (nh - height) / 2, width, height, scaleX: W / width, scaleY: H / height };
+}
+
+/**
+ * 圖案視窗畫的圖裡面，AI 產的圖片（✨ AI 產圖、🪄 AI 美化、🪄 微調這張圖的結果）：內容審查看得到哪幾張經過 AI
+ * （整張圖照舊是圖案視窗的圖，可以再編輯；群組裡的也算）
+ */
+export function aiImagesInDrawing(meta: FigureMeta | null): Array<{ prompt: string; photo: boolean }> {
+  const out: Array<{ prompt: string; photo: boolean }> = [];
+  const walk = (objs: unknown) => {
+    if (!Array.isArray(objs)) return;
+    for (const o of objs as Array<{ wbData?: { kind?: string; prompt?: unknown; photo?: unknown }; objects?: unknown }>) {
+      if (o?.wbData?.kind === "ai") out.push({ prompt: typeof o.wbData.prompt === "string" ? o.wbData.prompt : "", photo: o.wbData.photo === true });
+      walk(o?.objects);
+    }
+  };
+  if (meta?.origin === "editor") walk((meta.fabric as { objects?: unknown } | undefined)?.objects);
+  return out;
+}
+
 export function isAiImage(meta: FigureMeta | null): boolean {
   return meta?.origin === "ai-image";
 }

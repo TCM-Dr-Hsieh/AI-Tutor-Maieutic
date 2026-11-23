@@ -5,9 +5,9 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { BoardController } from "../editor/board";
 import type { FigureAction } from "../editor/livePreview";
-import { imageNaturalSize, prepareRaster, readFileAsDataUrl, type CropRect } from "../figure/browser";
+import { imageNaturalSize, prepareRaster, readFileAsDataUrl, svgToPngDataUrl, type CropRect } from "../figure/browser";
 import type { FigureAi } from "../figure/FigureEditor";
-import { baseImageOf, canCrop, cropLabels, currentCrop, derivedMeta, imageFigureSvg, isAiImage, photoFigure, type Label } from "../figure/imageFigure";
+import { baseImageOf, canCrop, canRefine, cropLabels, currentCrop, derivedMeta, imageFigureSvg, isAiImage, photoFigure, refinedPhotoMeta, refinesAsPhoto, type Label } from "../figure/imageFigure";
 import { figureMarkdown, newFigurePath, readFigureMeta, wrapFigure, type FigureMeta } from "../figure/svgFile";
 import type { LectureImageGroup } from "../session/lectureImages";
 import ImageDialog from "./ImageDialog";
@@ -39,20 +39,24 @@ export function figureActionsFor(svg: string | undefined, hasAi: boolean, canGen
   const meta = svg ? readFigureMeta(svg) : null;
   const out: FigureAction[] = [];
   if (canCrop(meta)) out.push("crop");
-  if (hasAi && isAiImage(meta)) {
-    // AI 微調要產圖模型（免費模式沒有）；重新標註用的是家教的模型
-    if (canGenerate) out.push("refine");
-    if (meta?.labels?.length) out.push("relabel");
-  }
+  // AI 微調要產圖模型（免費模式沒有）：AI 產圖、插入的圖片、講義的圖都可以（SPEC §11.4）
+  if (hasAi && canGenerate && canRefine(meta)) out.push("refine");
+  // 重新標註用的是家教的模型：只有帶標籤的 AI 產圖
+  if (hasAi && isAiImage(meta) && meta?.labels?.length) out.push("relabel");
   return out;
 }
 
 const isSvgUrl = (src: string) => src.startsWith("data:image/svg+xml");
+/** 沒有產圖模型時（免費模式、在設定拿掉了）的說明 */
+const NO_IMAGE_MODEL = "目前沒有產圖模型（免費模式不能產圖），不能 AI 微調；到「設定」換成付費的產圖模型就能用。";
+/** 白板上這張圖看起來的樣子（裁切過的就是裁切後的範圍） */
+const svgDataUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 const fileCaption = (name: string) => name.replace(/\.[^.]+$/, "").slice(0, 60) || "圖片";
 
 type Insert = { origin: "import" | "lecture"; src: string; size: { width: number; height: number }; caption: string; source?: string };
 type Crop = { path: string; range: { from: number; to: number }; svg: string; meta: FigureMeta; base: { href: string; width: number; height: number }; caption: string };
-type Refine = Crop & { request: string; stage: "input" | "busy" | "done"; error?: string; newPath?: string; newRange?: { from: number; to: number }; preview?: string };
+/** keepText：插入的圖片、講義的圖微調時保留圖上原本的文字（SPEC §11.4；AI 產圖照舊不要字，標籤另外疊上） */
+type Refine = Crop & { request: string; keepText: boolean; stage: "input" | "busy" | "done"; error?: string; newPath?: string; newRange?: { from: number; to: number }; preview?: string };
 
 const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageFlows(p, ref) {
   const [insert, setInsert] = useState<Insert | null>(null);
@@ -124,8 +128,14 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
       const info = figureInfo(path, { from, to }, caption);
       if (!info) return;
       if (action === "crop") setCrop(info);
-      else if (action === "refine") setRefine({ ...info, request: "", stage: "input" });
-      else void relabel(info);
+      else if (action === "refine") {
+        // 按鈕是畫好預覽時排的：之後在設定拿掉產圖模型，按下去時再看一次（第 66 輪後的審查）
+        if (!propsRef.current.figureAi?.canGenerate) {
+          setNotice(NO_IMAGE_MODEL);
+          return;
+        }
+        setRefine({ ...info, request: "", keepText: true, stage: "input" });
+      } else void relabel(info);
     },
   }));
 
@@ -204,13 +214,34 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
   const runRefine = async () => {
     const r = refine;
     const ai = propsRef.current.figureAi;
-    if (!r || !ai || !r.request.trim()) return;
+    if (!r || !r.request.trim()) return;
+    // 開始時再看一次能不能產圖（對話框開著時可能在設定拿掉了產圖模型）：不能就什麼都不送出
+    if (!ai?.canGenerate) {
+      setRefine({ ...r, stage: "input", error: NO_IMAGE_MODEL });
+      return;
+    }
     abort.current?.abort();
     const controller = new AbortController();
     abort.current = controller;
     const { signal } = controller;
     setRefine({ ...r, stage: "busy", error: undefined });
     try {
+      // 插入的、講義的圖，以及從它們微調來的版本：照插入的圖片處理（不走 AI 產圖「不要字」的路）
+      if (refinesAsPhoto(r.meta)) {
+        // 插入的圖片、講義的圖（SPEC §11.4）：白板上看到的範圍（裁切過的就是裁切後的）轉成 PNG 當參考圖，
+        // 沒有原始 prompt，先讓模型看圖寫描述
+        const reference = await svgToPngDataUrl(r.svg, 1);
+        if (!reference) throw new Error("讀不到這張圖");
+        if (signal.aborted) return;
+        const prompt = await ai.refineFromImage(reference, r.caption, r.request.trim(), propsRef.current.subjectHint, r.keepText, signal);
+        if (signal.aborted) return;
+        const img = await ai.generate(prompt, reference, signal);
+        if (signal.aborted) return;
+        const svg = wrapFigure(imageFigureSvg(img, []), refinedPhotoMeta(r.meta, r.path, prompt, { width: img.width, height: img.height }));
+        const done = replaceFigure(r.range, svg, r.caption, `AI 微調：${r.caption}`);
+        setRefine({ ...r, stage: "done", newPath: done.path, newRange: done.range, preview: img.dataUrl });
+        return;
+      }
       const prompt = await ai.refinePrompt(r.meta.prompt ?? "", r.caption, r.request.trim(), propsRef.current.subjectHint, signal);
       if (signal.aborted) return;
       // 原圖（不含中文標籤的底圖）當參考圖
@@ -341,11 +372,12 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
           }
         >
           <div className="refine-dialog">
-            <img src={refine.preview ?? refine.base.href} alt={refine.caption} />
+            <img src={refine.preview ?? (refinesAsPhoto(refine.meta) ? svgDataUrl(refine.svg) : refine.base.href)} alt={refine.caption} />
             {refine.stage === "done" ? (
               <p className="ok-text small">
                 已經換成新的版本（按白板的 ↶ 可以復原）。
                 {(refine.meta.labels?.length ?? 0) > 0 && "標籤保留了，但位置可能要重新調整。"}
+                {refinesAsPhoto(refine.meta) && refine.keepText && "圖上的字請檢查一下有沒有被改錯。"}
               </p>
             ) : (
               <>
@@ -360,7 +392,19 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
                     onChange={(e) => setRefine({ ...refine, request: e.target.value })}
                   />
                 </label>
-                <p className="muted small">原圖（不含中文標籤）會當成參考圖；完成後標籤會保留。</p>
+                {!refinesAsPhoto(refine.meta) ? (
+                  <p className="muted small">原圖（不含中文標籤）會當成參考圖；完成後標籤會保留。</p>
+                ) : (
+                  <>
+                    <label className="inline-check">
+                      <input type="checkbox" checked={!refine.keepText} disabled={refine.stage === "busy"} onChange={(e) => setRefine({ ...refine, keepText: !e.target.checked })} /> 去掉圖上的文字
+                    </label>
+                    <p className="muted small">
+                      {refine.keepText ? "圖上原本的字會盡量保留，但可能被改錯，完成後請檢查。" : "圖上的字會全部拿掉，之後可以在圖案視窗用文字工具自己加。"}
+                      這張圖會送給 AI 看、當成參考圖重畫；原本的圖按白板的 ↶ 可以拿回來。
+                    </p>
+                  </>
+                )}
               </>
             )}
             {refine.error && <p className="warn small">{refine.error}</p>}

@@ -17,7 +17,7 @@ import { CHEM_TOOL_DEFS, chemCheck, drawChem, lookupTool } from "./chemTools";
 import { startLineArg } from "./paging";
 import { structuredPatch } from "diff";
 import { SCRATCHPAD_SOFT_CHARS } from "../session/scratchpad";
-import { baseImageOf, cleanLabels, derivedMeta, imageFigureSvg, photoFigure, type Label } from "../figure/imageFigure";
+import { baseImageOf, canRefine, cleanLabels, derivedMeta, imageFigureSvg, photoFigure, refinedPhotoMeta, refinesAsPhoto, type Label } from "../figure/imageFigure";
 import { clock, isOnlineVideoUrl, parseClock, rangeText, videoLine, type VideoRef } from "../figure/video";
 import { explicitRange } from "../pack/onlineVideo";
 export { imageFigureSvg } from "../figure/imageFigure";
@@ -343,7 +343,7 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
     function: {
       name: "edit_image",
       description:
-        "AI 微調：以白板上一張 AI 產圖（generate_image 產生的）為參考圖重畫新版本，取代原圖。prompt 是完整的英文產圖 prompt：保留原圖不需要改的部分（view_figure 看得到原本的 prompt），寫清楚要改的地方，最後加上 no text, no labels。原本的中文標籤會保留，但位置可能要用 annotate_image 重新調整。",
+        "AI 微調：以白板上一張圖為參考圖重畫新版本，取代原圖。可以用在 AI 產圖（generate_image 產生的）、插入的圖片、講義的圖；學生自己插入的圖，只有學生要求時才微調。prompt 是完整的英文產圖 prompt。AI 產圖：保留原圖不需要改的部分（view_figure 看得到原本的 prompt），寫清楚要改的地方，最後加上 no text, no labels；原本的中文標籤會保留，但位置可能要用 annotate_image 重新調整。插入的圖片、講義的圖（以及從它們微調來的版本）：先用 view_figure 看圖，描述圖的內容（主體、各個部分、構圖、顏色、風格）再寫要改的地方；圖上原本的文字預設保留（寫上 Keep all existing text, labels and numbers exactly as they are），學生要求去掉文字時才寫 no text, no labels。",
       parameters: {
         type: "object",
         properties: {
@@ -1109,23 +1109,27 @@ async function editImage(args: Record<string, unknown>, host: WhiteboardHost, mo
   const svg = host.getFigure(oldPath);
   const meta = svg ? readFigureMeta(svg) : null;
   if (!svg || !meta) return { ok: false, content: `錯誤：找不到圖檔 ${oldPath}`, summary: "AI 微調失敗" };
-  if (meta.origin !== "ai-image") return { ok: false, content: "錯誤：edit_image 只能用在 AI 產圖（generate_image 產生的圖）。", summary: "AI 微調失敗" };
+  if (!canRefine(meta)) return { ok: false, content: "錯誤：edit_image 只能用在 AI 產圖、插入的圖片、講義的圖（繪圖、化學圖、圖案視窗的圖請用原本的工具修改）。", summary: "AI 微調失敗" };
   const prompt = String(args.prompt ?? "").trim();
   if (!prompt) return { ok: false, content: "錯誤：prompt 不可為空", summary: "AI 微調失敗" };
-  const base = baseImageOf(svg, meta);
-  if (!base) return { ok: false, content: "錯誤：圖檔裡找不到底圖", summary: "AI 微調失敗" };
-  const img = await host.generateImage(prompt, base.href);
-  const labels = (meta.labels ?? []) as Label[];
+  // 插入的、講義的圖，以及從它們微調來的版本：照插入的圖片處理（參考圖、不留標籤、圖上的字預設保留）
+  const photo = refinesAsPhoto(meta);
+  // AI 產圖用不含中文標籤的底圖；插入的圖片、講義的圖用白板上看到的範圍（裁切過的就是裁切後的，SPEC §11.4）
+  const reference = photo ? await host.svgToPng(stripFigureMeta(svg)) : baseImageOf(svg, meta)?.href;
+  if (!reference) return { ok: false, content: "錯誤：圖檔裡找不到底圖", summary: "AI 微調失敗" };
+  const img = await host.generateImage(prompt, reference);
+  const labels = photo ? [] : ((meta.labels ?? []) as Label[]);
   const caption = String(args.caption ?? meta.caption ?? "AI 插圖").slice(0, 80);
   const newSvg = imageFigureSvg(img, labels);
   const path = newFigurePath("img");
-  host.saveFigure(path, wrapFigure(newSvg, derivedMeta(meta, oldPath, { prompt, caption, image: { width: img.width, height: img.height }, labels, createdBy: "agent" })));
+  const image = { width: img.width, height: img.height };
+  host.saveFigure(path, wrapFigure(newSvg, photo ? { ...refinedPhotoMeta(meta, oldPath, prompt, image), caption, createdBy: "agent" } : derivedMeta(meta, oldPath, { prompt, caption, image, labels, createdBy: "agent" })));
   const { placed, modified } = placeFigure(host, path, caption, undefined, oldPath, `AI 微調：${caption}`, mode);
   const png = await host.svgToPng(newSvg);
   return {
     ok: true,
     modified,
-    content: `已產生新版本 ${path}（取代 ${oldPath}）。${placed}${labels.length ? `\n原本的 ${labels.length} 個標籤保留了，但位置可能不對：請看附上的圖，必要時用 annotate_image（path: "${path}"）重新放置。` : ""}`,
+    content: `已產生新版本 ${path}（取代 ${oldPath}）。${placed}${labels.length ? `\n原本的 ${labels.length} 個標籤保留了，但位置可能不對：請看附上的圖，必要時用 annotate_image（path: "${path}"）重新放置。` : ""}${photo ? "\n請看附上的圖，檢查圖上的字有沒有被改錯。" : ""}`,
     images: png ? [{ label: `edit_image 結果（${path}）`, dataUrl: png }] : undefined,
     summary: `AI 微調：${caption}`,
   };

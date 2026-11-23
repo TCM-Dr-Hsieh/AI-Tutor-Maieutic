@@ -35,7 +35,15 @@ describe("圖片類圖檔", () => {
     const ai = wrapFigure(imageFigureSvg({ dataUrl: PNG, width: 400, height: 300 }, [{ text: "心臟", at: [0.2, 0.2], pointTo: [0.5, 0.5] }]), meta({ image: { width: 400, height: 300 }, labels: [{ text: "心臟", at: [0.2, 0.2], pointTo: [0.5, 0.5] }] }));
     expect(figureActionsFor(ai, true)).toEqual(["crop", "refine", "relabel"]);
     expect(figureActionsFor(ai, false)).toEqual(["crop"]);
-    expect(figureActionsFor(photoFigure(PNG, { width: 10, height: 10 }, { origin: "import", caption: "x", createdBy: "student" }), true)).toEqual(["crop"]);
+    // 插入的圖片、講義的圖也可以 AI 微調（SPEC §11.4）；沒有標籤，不能重新標註
+    const photo = photoFigure(PNG, { width: 10, height: 10 }, { origin: "import", caption: "x", createdBy: "student" });
+    const lecture = photoFigure(PNG, { width: 10, height: 10 }, { origin: "lecture", caption: "x", source: "a.png", createdBy: "student" });
+    expect(figureActionsFor(photo, true)).toEqual(["crop", "refine"]);
+    expect(figureActionsFor(lecture, true)).toEqual(["crop", "refine"]);
+    // 沒有產圖模型（免費模式）：不能微調；帶標籤的 AI 產圖照樣可以重新標註（用的是家教的模型）
+    expect(figureActionsFor(photo, true, false)).toEqual(["crop"]);
+    expect(figureActionsFor(ai, true, false)).toEqual(["crop", "relabel"]);
+    expect(figureActionsFor(photo, false)).toEqual(["crop"]);
     expect(figureActionsFor(undefined, true)).toEqual([]);
   });
   it("AI 圖裁切後標籤座標跟著換算，超出範圍的刪除", () => {
@@ -150,5 +158,22 @@ describe("家教 agent 的圖片工具", () => {
     expect(out.content).toContain("annotate_image");
     const dsl = await executeTool("edit_image", { path: "figures/fig-dsl.svg", prompt: "x" }, h, turn());
     expect(dsl.ok).toBe(false);
+  });
+  it("edit_image：插入的圖片（裁切過）用白板上看到的範圍當參考圖；結果變成 AI 產圖，不留裁切、講義路徑", async () => {
+    figures["figures/img-photo.svg"] = photoFigure(PNG, { width: 300, height: 200 }, { origin: "lecture", caption: "骨髓", source: "ch01/s01/images/a.png", crop: { x: 0, y: 0, width: 150, height: 100 }, createdBy: "student" });
+    board.text = "說明\n![骨髓](figures/img-photo.svg)\n";
+    const svgToPng = vi.fn(async (svg: string) => (svg.includes('viewBox="0 0 150 100"') && !svg.includes("wb-figure") ? "data:image/png;base64,VISIBLE" : null));
+    const h = host({ svgToPng });
+    const out = await executeTool("edit_image", { path: "figures/img-photo.svg", prompt: "bone marrow, brighter colors. Keep all existing text, labels and numbers exactly as they are." }, h, turn());
+    expect(out.ok).toBe(true);
+    expect(h.generateImage).toHaveBeenCalledWith(expect.stringContaining("brighter colors"), "data:image/png;base64,VISIBLE");
+    const path = /\((figures\/img-[^)]+)\)/.exec(board.text)![1];
+    expect(path).not.toBe("figures/img-photo.svg");
+    const m = readFigureMeta(figures[path])!;
+    expect(m).toMatchObject({ origin: "ai-image", parent: "figures/img-photo.svg", caption: "骨髓", labels: [], createdBy: "agent" });
+    expect(m.prompt).toContain("brighter colors");
+    expect(m.crop).toBeUndefined();
+    expect(m.source).toBeUndefined();
+    expect(out.content).toContain("字有沒有被改錯");
   });
 });
