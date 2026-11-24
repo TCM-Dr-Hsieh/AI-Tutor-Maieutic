@@ -8,6 +8,7 @@
  * - 寫入排進那個資料夾的存檔佇列（刪除時會擋掉晚到的寫入）；寫入前重讀並合併，同時寫的不會互相蓋掉。
  */
 import { cacheSignature, chunkKey, chunkText, dot, type EmbedFn, type SemanticConfig } from "../agent/semantic";
+import { rerankPassages, type ScoreFn } from "../agent/rerank";
 import { normalizeVPath, Vfs, type VfsOutcome } from "../agent/vfs";
 import type { PackJson } from "../pack/types";
 import { joinPath, readJsonIfExists, writeJson, type FileStore } from "../storage/fs";
@@ -83,7 +84,11 @@ async function chunksOf(vfs: Vfs, path: string, cfg: SemanticConfig): Promise<In
   const out: IndexedChunk[] = [];
   for (const f of await vfs.files(path)) {
     if (!f.text || !f.index) continue;
-    for (const c of chunkText(await vfs.text(f), cfg.chunkChars, cfg.overlapChars)) {
+    const text = await vfs.text(f);
+    // 沒有內容時讀到的那一行說明（掛載自己標的 emptyNote）不是內容：不進語意搜尋
+    // （2026-11-24：LLM Rerank 偶爾把「（這個對話還沒有訊息）」打成高分，占掉一個名額）
+    if (f.emptyNote !== undefined && text.trim() === f.emptyNote) continue;
+    for (const c of chunkText(text, cfg.chunkChars, cfg.overlapChars)) {
       out.push({ path: f.path, from: c.from, to: c.to, text: c.text, key: chunkKey(c.text), dir: f.index.dir, pack: !!f.index.pack });
     }
   }
@@ -127,8 +132,10 @@ async function ensureVectors(store: FileStore, chunks: IndexedChunk[], cfg: Sema
 }
 
 /**
- * semantic_search 工具：path 底下最相近的 top-k 段（不受讀取字數上限限制，SPEC §12.8）。
+ * semantic_search 工具：path 底下最相近的「匯入片段數量」段（不受讀取字數上限限制，SPEC §12.8）。
  * readyPacks：索引建立過的學習包（projects/<id>）；有給時，其他學習包的內容不搜，結果最後註明。
+ * rerank：LLM Rerank 的打分（cfg.rerank 有設定時）：先照向量相似度取「Rerank 數量」段打分，取分數最高的「匯入片段數量」段；
+ * 同分照向量相似度。整個不能做（服務連不上、設定變更）時改照向量相似度，結果開頭註明。
  */
 export async function semanticSearch(
   store: FileStore,
@@ -138,6 +145,7 @@ export async function semanticSearch(
   embed: EmbedFn,
   signal?: AbortSignal,
   readyPacks?: Set<string>,
+  rerank?: ScoreFn,
 ): Promise<VfsOutcome> {
   const query = String(args.query ?? "").trim();
   if (!query) return { ok: false, content: "錯誤：請給 query（用一句話描述要找的內容）。", summary: "語意搜尋參數錯誤" };
@@ -158,19 +166,52 @@ export async function semanticSearch(
     return { ok: false, content: `錯誤：${(e as Error).message}${(e as Error).name === "EmbeddingError" ? "。這一次請改用 search。" : ""}`, summary: "語意搜尋失敗" };
   }
   const scored = chunks.map((c) => ({ c, score: dot(q, byDir.get(c.dir)!.get(c.key)!) })).sort((a, b) => b.score - a.score);
-  // 同一段文字在不同位置出現時只列一次
+  // 同一段文字在不同位置出現時只列一次。開了 Rerank 時先取「Rerank 數量」段
+  const useRerank = !!(rerank && cfg.rerank);
+  const want = useRerank ? Math.max(cfg.rerank!.count, cfg.topK) : cfg.topK;
   const seen = new Set<string>();
-  const top: typeof scored = [];
+  const candidates: typeof scored = [];
   for (const s of scored) {
-    if (top.length >= cfg.topK) break;
+    if (candidates.length >= want) break;
     const k = `${s.c.path}|${s.c.from}|${s.c.to}`;
     if (seen.has(k)) continue;
     seen.add(k);
-    top.push(s);
+    candidates.push(s);
   }
-  const out = [`語意搜尋「${query}」${path === "/" ? "" : `（${path}）`}：最相近的 ${top.length} 段（相似度高的在前）。要讀更多，用 read 加上路徑與 start_line。`];
-  top.forEach((s, i) => out.push("", `[${i + 1}] ${s.c.path} 第 ${s.c.from}–${s.c.to} 行（相似度 ${s.score.toFixed(2)}）`, s.c.text));
-  return { ok: true, content: out.join("\n") + note, summary: `語意搜尋「${query}」` };
+  let top: Array<(typeof scored)[number] & { rerank?: number }> = candidates.slice(0, cfg.topK);
+  let head = `最相近的 ${top.length} 段（相似度高的在前）`;
+  let summary = `語意搜尋「${query}」`;
+  let fallback = "";
+  if (useRerank && candidates.length) {
+    try {
+      const r = await rerankPassages(
+        query,
+        candidates.map((s) => s.c.text),
+        rerank!,
+        { concurrency: cfg.rerank!.concurrency, signal },
+      );
+      // 全部失敗：照向量相似度（失敗的算 0 分，全部 0 分時順序和向量一樣，但要註明）
+      if (r.failed === candidates.length) fallback = `（Rerank 全部 ${candidates.length} 段都沒有拿到分數，這次照向量相似度）`;
+      else {
+        top = candidates
+          .map((s, i) => ({ ...s, rerank: r.scores[i] ?? 0 }))
+          .sort((a, b) => b.rerank - a.rerank || b.score - a.score)
+          .slice(0, cfg.topK);
+        head = `Rerank ${candidates.length} 段後分數最高的 ${top.length} 段（Rerank 分數高的在前；同分照相似度）`;
+      }
+      summary = `語意搜尋「${query}」：Rerank ${candidates.length} 段，${(r.ms / 1000).toFixed(1)} 秒（並行 ${r.concurrency}，失敗 ${r.failed} 段）`;
+    } catch (e) {
+      if ((e as Error).name === "AbortError") throw e;
+      // 服務連不上、設定錯誤或已經變更：這一次照向量相似度
+      fallback = `（${(e as Error).message}，這次照向量相似度）`;
+      summary = `語意搜尋「${query}」：Rerank 沒有做（${(e as Error).message}）`;
+    }
+  }
+  const out = [`${fallback}語意搜尋「${query}」${path === "/" ? "" : `（${path}）`}：${head}。要讀更多，用 read 加上路徑與 start_line。`];
+  top.forEach((s, i) =>
+    out.push("", `[${i + 1}] ${s.c.path} 第 ${s.c.from}–${s.c.to} 行（${s.rerank !== undefined ? `Rerank ${s.rerank.toFixed(2)}，` : ""}相似度 ${s.score.toFixed(2)}）`, s.c.text),
+  );
+  return { ok: true, content: out.join("\n") + note, summary };
 }
 
 /** 先在背景算好向量（例如剛存的附件）；失敗不影響其他事，查詢時再補算 */

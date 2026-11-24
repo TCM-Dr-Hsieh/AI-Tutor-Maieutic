@@ -2459,3 +2459,84 @@ body.resizing-v canvas {
 .danger-text {
   color: var(--danger, #b91c1c);
 }
+
+/* ---- ⚙ 設定（SPEC §16.1）：左邊標籤列、右邊內容；窄螢幕改成上方一排 ---- */
+.modal.settings-modal {
+  width: min(820px, 100%);
+}
+.settings-layout {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  gap: 18px;
+  min-height: min(520px, calc(100dvh - 200px));
+}
+.settings-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 10px;
+  border-right: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  align-self: start;
+}
+.settings-tabs button {
+  text-align: left;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(14px * var(--font-scale));
+  cursor: pointer;
+  white-space: nowrap;
+}
+.settings-tabs button:hover {
+  background: var(--accent-soft);
+}
+.settings-tabs button[aria-selected="true"] {
+  background: var(--accent-soft-2);
+  color: var(--accent);
+  font-weight: 600;
+}
+.settings-panel {
+  min-width: 0;
+}
+/* 沒選到的標籤：內容掛著、藏起來（.form 的 display: flex 會蓋過 hidden） */
+.settings-panel > [role="tabpanel"][hidden] {
+  display: none;
+}
+@media (max-width: 700px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .settings-tabs {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 0 0 6px;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    position: static;
+  }
+}
+/* 勾選框、單選鈕在說明的左邊，同一行開始（.form label 是直排，這裡改回橫排；SPEC §16.1） */
+.form label.inline-check {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.form label.inline-check > input {
+  flex: 0 0 auto;
+  margin: 3px 0 0;
+}
+.form label.inline-check > span {
+  flex: 1;
+  min-width: 0;
+}
+/* 功能的開關：那一區的第一行 */
+.form .feature-switch {
+  padding: 2px 0 4px;
+}

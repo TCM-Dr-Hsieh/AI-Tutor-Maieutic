@@ -70,16 +70,22 @@ function headers(cfg: LlmConfig): Record<string, string> {
   };
 }
 
+const REDIRECT_HINT_PREFIX = "連線失敗：";
+/** 連不上時的說明：網址會轉到別的地方時，App 不跟過去（瀏覽器分不出這兩種情況） */
+export const REDIRECT_HINT = "如果這個 API 網址會轉到別的網址，App 不會跟過去（你同意的是這個網址）：請在設定填轉過去之後的最終 API 網址，並重新同意。";
+
 async function postJson(cfg: LlmConfig, path: string, body: unknown, attempt = 0): Promise<Record<string, unknown>> {
   cfg.guard?.();
   const url = `${cfg.baseUrl.replace(/\/$/, "")}${path}`;
   let res: Response;
   try {
-    res = await fetch(url, { method: "POST", headers: headers(cfg), body: JSON.stringify(body), signal: cfg.signal });
+    // 不跟隨重新導向：使用者同意的是這個 API 網址，轉到別的網址時不把白板、對話送過去（SPEC §16.4；
+    // LLM Rerank 第二輪複查）。要重新導向時 fetch 丟出 TypeError，和連不上一樣處理
+    res = await fetch(url, { method: "POST", headers: headers(cfg), body: JSON.stringify(body), signal: cfg.signal, redirect: "error" });
   } catch (e) {
     if ((e as Error).name === "AbortError") throw e;
     if (attempt < 1) return postJson(cfg, path, body, attempt + 1);
-    throw new LlmError(`連線失敗：${(e as Error).message}`);
+    throw new LlmError(`${REDIRECT_HINT_PREFIX}${(e as Error).message}。${REDIRECT_HINT}`);
   }
   const text = await res.text();
   let json: Record<string, unknown> = {};

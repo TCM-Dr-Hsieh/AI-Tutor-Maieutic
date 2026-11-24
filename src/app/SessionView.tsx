@@ -86,7 +86,7 @@ import { cacheAvailable as pythonAvailable } from "../python/cache";
 import { PythonEngine } from "../python/runtime";
 import { AppPython } from "../python/appTasks";
 import { downloadOutput } from "../python/download";
-import { guardedEmbed } from "../session/indexJobs";
+import { guardedEmbed, guardedRerank } from "../session/indexJobs";
 import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
 import { openAttemptAt, saveAttemptAt, SaveConflictError, uid } from "../session/attempts";
 import { placeAttempt, placeDir, placeKey, placeOwner, placeSession, type HandleOwner, type SessionPlace } from "../session/place";
@@ -1120,7 +1120,7 @@ export default function SessionView(props: SessionViewProps) {
       if (sem) {
         if (saved.length) void warmVectors(store, vfs, "/this/attachments", sem, guardedEmbed(sem));
         // 快速學習沒有要先建的學習包索引：共用資源、其他筆記和附件一樣，查詢時補算向量
-        if (quickPlace || (await packIndexReady(store, projectId, sem))) host.semanticSearch = (args) => semanticSearch(store, vfs, args, sem, guardedEmbed(sem), conn.llm.signal);
+        if (quickPlace || (await packIndexReady(store, projectId, sem))) host.semanticSearch = (args) => semanticSearch(store, vfs, args, sem, guardedEmbed(sem), conn.llm.signal, undefined, guardedRerank(sem));
       }
       // AI 塗鴉牆：讀不到時這一輪不提供（免得 AI 以為是空的、整理時蓋掉原本的內容）
       let scratchpad: string | undefined;

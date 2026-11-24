@@ -31,7 +31,7 @@ import { cacheAvailable as pythonAvailable } from "../python/cache";
 import { PythonEngine } from "../python/runtime";
 import { AppPython } from "../python/appTasks";
 import { downloadOutput } from "../python/download";
-import { guardedEmbed } from "../session/indexJobs";
+import { guardedEmbed, guardedRerank } from "../session/indexJobs";
 import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
 import { SaveConflictError, uid } from "../session/attempts";
 import type { AgentTraceItem, Attempt, ChatMessage } from "../session/types";
@@ -466,7 +466,7 @@ export default function MentorView(props: MentorViewProps) {
         const ready = new Set<string>();
         for (const p of projects) if (await packIndexReady(store, p.id, sem)) ready.add(projectDir(p.id));
         // 快速學習沒有要先建的索引（和附件一樣，查詢時補算向量）：有章節就提供
-        if (ready.size || quickChapters.length) host.semanticSearch = (args) => semanticSearch(store, vfs, args, sem, guardedEmbed(sem), conn.llm.signal, ready);
+        if (ready.size || quickChapters.length) host.semanticSearch = (args) => semanticSearch(store, vfs, args, sem, guardedEmbed(sem), conn.llm.signal, ready, guardedRerank(sem));
       }
       // AI 塗鴉牆（這個對話專用，SPEC §12.8）：讀不到時這一輪不提供，免得整理時蓋掉原本的內容
       let scratchpad: string | undefined;

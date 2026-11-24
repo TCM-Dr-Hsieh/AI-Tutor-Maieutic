@@ -18,6 +18,8 @@ export default function Modal(props: {
   onClose(): void;
   children: ReactNode;
   wide?: boolean;
+  /** 另外加在視窗上的 class（例如設定視窗的寬度） */
+  className?: string;
   footer?: ReactNode;
   closeOnBackdrop?: boolean;
   /** 處理中（例如刪除正在等存檔）：Esc、右上角的關閉、點背景都不能關（第三輪審查） */
@@ -88,7 +90,7 @@ export default function Modal(props: {
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => props.closeOnBackdrop !== false && !props.locked && e.target === e.currentTarget && props.onClose()}>
-      <div ref={ref} tabIndex={-1} className={`modal ${props.wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-label={props.title}>
+      <div ref={ref} tabIndex={-1} className={`modal ${props.wide ? "wide" : ""} ${props.className ?? ""}`} role="dialog" aria-modal="true" aria-label={props.title}>
         <div className="modal-head">
           <h3>{props.title}</h3>
           <button type="button" className="icon-btn" onClick={props.onClose} disabled={props.locked} aria-label="關閉">

@@ -3,6 +3,7 @@
  * 金鑰由玩家自己提供（BYOK），只存在本機，請求直接送到玩家設定的 API（預設 OpenRouter），不經過我們的伺服器。
  */
 import { defaultQueryPrefix, isLocalUrl, SEMANTIC_DEFAULTS, type SemanticConfig } from "../agent/semantic";
+import { RERANK_DEFAULTS, RERANK_RANGE, type RerankConfig } from "../agent/rerank";
 import { DEFAULT_FONT_SIZE, DEFAULT_THEME, type FontSize, type ThemeId } from "./theme";
 
 export type ToolProtocol = "auto" | "native" | "json";
@@ -65,6 +66,17 @@ export interface Settings {
   semanticPrefix?: string;
   /** 同意把資料送去算向量的外部服務網址（本機不用同意） */
   semanticConsentUrl?: string;
+  /** LLM Rerank（SPEC §12.8），預設關閉：OpenAI 相容的 /chat/completions */
+  rerankEnabled: boolean;
+  rerankUrl: string;
+  rerankModel: string;
+  /** Rerank 服務的金鑰（選填）：桌面版存在系統的安全儲存，不寫進設定 */
+  rerankKey: string;
+  /** Rerank 數量（先照向量相似度取幾段來打分；要大於匯入片段數量）、並行數 */
+  rerankCount: number;
+  rerankConcurrency: number;
+  /** 同意把問題與片段送去打分的外部服務網址（本機不用同意） */
+  rerankConsentUrl?: string;
   /** 休息提醒（SPEC §7.4）：App 畫面看得到的時間累計到 breakInterval 分鐘，就跳出休息畫面（休息 breakLength 分鐘） */
   breakEnabled: boolean;
   breakInterval: number;
@@ -106,6 +118,12 @@ export const DEFAULT_SETTINGS: Settings = {
   semanticChunk: SEMANTIC_DEFAULTS.chunkChars,
   semanticOverlap: SEMANTIC_DEFAULTS.overlapChars,
   semanticTopK: SEMANTIC_DEFAULTS.topK,
+  rerankEnabled: false,
+  rerankUrl: SEMANTIC_DEFAULTS.baseUrl,
+  rerankModel: "",
+  rerankKey: "",
+  rerankCount: RERANK_DEFAULTS.count,
+  rerankConcurrency: RERANK_DEFAULTS.concurrency,
   breakEnabled: true,
   breakInterval: 45,
   breakLength: 10,
@@ -150,15 +168,47 @@ export function semanticConfig(s: Settings): SemanticConfig | null {
   if (!isLocalUrl(url) && s.semanticConsentUrl !== url) return null;
   const clamp = (v: unknown, lo: number, hi: number, d: number) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.min(hi, Math.max(lo, Math.round(Number(v)))) : d);
   const chunkChars = clamp(s.semanticChunk, SEMANTIC_RANGE.chunk.min, SEMANTIC_RANGE.chunk.max, SEMANTIC_DEFAULTS.chunkChars);
+  const topK = semanticTopK(s);
+  const rerank = rerankConfig(s);
   return {
     baseUrl: url,
     model,
     apiKey: s.semanticKey || undefined,
     chunkChars,
     overlapChars: Math.min(Math.floor(chunkChars / 2), Math.max(0, Math.round(Number(s.semanticOverlap) || 0))),
-    topK: clamp(s.semanticTopK, SEMANTIC_RANGE.topK.min, SEMANTIC_RANGE.topK.max, SEMANTIC_DEFAULTS.topK),
+    topK,
     queryPrefix: s.semanticPrefix ?? defaultQueryPrefix(model),
+    ...(rerank ? { rerank } : {}),
   };
+}
+
+/** Rerank 數量：至少「匯入片段數量 + 1」，最多 100 */
+export function rerankCount(s: Pick<Settings, "rerankCount" | "semanticTopK">): number {
+  const topK = semanticTopK(s);
+  const n = Number(s.rerankCount);
+  const v = Number.isFinite(n) && n > 0 ? Math.round(n) : RERANK_DEFAULTS.count;
+  return Math.min(RERANK_RANGE.count.max, Math.max(topK + 1, v));
+}
+
+/** 並行數：1～20 */
+export function rerankConcurrency(s: Pick<Settings, "rerankConcurrency">): number {
+  const n = Number(s.rerankConcurrency);
+  return Number.isFinite(n) && n > 0 ? Math.min(RERANK_RANGE.concurrency.max, Math.max(RERANK_RANGE.concurrency.min, Math.round(n))) : RERANK_DEFAULTS.concurrency;
+}
+
+/** 匯入片段數量（原本的 top-k）：1～50 */
+export function semanticTopK(s: Pick<Settings, "semanticTopK">): number {
+  const n = Number(s.semanticTopK);
+  return Number.isFinite(n) && n > 0 ? Math.min(SEMANTIC_RANGE.topK.max, Math.max(SEMANTIC_RANGE.topK.min, Math.round(n))) : SEMANTIC_DEFAULTS.topK;
+}
+
+/** LLM Rerank 的設定：沒有開啟、沒有模型，或外部服務還沒同意時 null */
+export function rerankConfig(s: Settings): RerankConfig | null {
+  const url = (s.rerankUrl ?? "").trim();
+  const model = (s.rerankModel ?? "").trim();
+  if (!s.rerankEnabled || !url || !model) return null;
+  if (!isLocalUrl(url) && s.rerankConsentUrl !== url) return null;
+  return { baseUrl: url, model, apiKey: s.rerankKey || undefined, count: rerankCount(s), concurrency: rerankConcurrency(s) };
 }
 
 const KEY = "wb.settings.v1";
@@ -297,7 +347,7 @@ export function saveSettings(s: Settings): void {
   try {
     // 桌面版的金鑰存在 Windows 認證管理員（lib/secrets.ts），不寫進設定
     const tauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-    localStorage.setItem(KEY, JSON.stringify(tauri ? { ...s, apiKey: "", semanticKey: "" } : s));
+    localStorage.setItem(KEY, JSON.stringify(tauri ? { ...s, apiKey: "", semanticKey: "", rerankKey: "" } : s));
   } catch {
     /* 私密模式等情況存不了，就只在這次使用 */
   }

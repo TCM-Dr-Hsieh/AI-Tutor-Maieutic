@@ -19,6 +19,10 @@ import type { FileStore } from "../storage/fs";
 import { noteFolderNames } from "./material";
 import { chapterDir, listNotes, listResources, loadNote, noteDir, noteStarted, readIntro, type QuickNoteMeta } from "./store";
 
+/** 沒有內容時讀到的說明（語意搜尋不搜它們：VFile.emptyNote） */
+const NO_CHAT = "（這個筆記沒有 AI 對話）";
+const NO_INTRO = "（沒有寫課程簡介）";
+
 export interface ChapterRef {
   id: string;
   name: string;
@@ -57,7 +61,7 @@ async function noteFiles(o: ChapterMountOptions, note: QuickNoteMeta, base: stri
   dirs.push({ path: base, title: `筆記：${note.name}` });
   files.push(
     { path: `${base}/note.md`, title: "學習目標、白板、紅筆、涵蓋度、口試、評分、附件清單", text: async () => quickNoteText(store, chapter, note, await attempt(), await o.records(), base), index },
-    { path: `${base}/chat.md`, title: "這個筆記的 AI 對話", text: async () => chatTranscript((await attempt()).chat, "家教") || "（這個筆記沒有 AI 對話）", index },
+    { path: `${base}/chat.md`, title: "這個筆記的 AI 對話", text: async () => chatTranscript((await attempt()).chat, "家教") || NO_CHAT, emptyNote: NO_CHAT, index },
   );
   let full: Attempt;
   try {
@@ -91,7 +95,7 @@ async function noteFiles(o: ChapterMountOptions, note: QuickNoteMeta, base: stri
 async function chapterContent(o: ChapterMountOptions): Promise<Mount> {
   const { store, chapter, root } = o;
   const index = { dir: chapterDir(chapter.id) };
-  const files: VFile[] = [{ path: `${root}/intro.md`, title: `課程簡介：${chapter.name}`, text: async () => (await readIntro(store, chapter.id)).trim() || "（沒有寫課程簡介）", index }];
+  const files: VFile[] = [{ path: `${root}/intro.md`, title: `課程簡介：${chapter.name}`, text: async () => (await readIntro(store, chapter.id)).trim() || NO_INTRO, emptyNote: NO_INTRO, index }];
   const dirs: VDir[] = [{ path: root, title: `快速學習的章節：${chapter.name}` }];
   const resources = await listResources(store, chapter.id).catch(() => []);
   if (resources.length) {

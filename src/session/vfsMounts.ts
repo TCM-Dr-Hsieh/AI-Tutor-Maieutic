@@ -125,12 +125,15 @@ export function thisMount(opts: {
 }): MountLoader {
   return async () => {
     const index = { dir: opts.dir };
-    const files: VFile[] = [{ path: "/this/chat.md", title: "這個對話的全部訊息", text: async () => chatTranscript(opts.chat(), opts.assistant) || "（這個對話還沒有訊息）", index }];
+    const empty = "（這個對話還沒有訊息）";
+    const files: VFile[] = [{ path: "/this/chat.md", title: "這個對話的全部訊息", text: async () => chatTranscript(opts.chat(), opts.assistant) || empty, emptyNote: empty, index }];
     const all = opts.attachments();
     if (all.length) files.push(...attachmentFiles(opts.store, opts.dir, all, "/this/attachments", { renderPdfPage: opts.renderPdfPage, local: true }).map((f) => ({ ...f, index })));
     return { files, dirs: [{ path: "/this", title: "這個對話" }, ...(all.length ? [{ path: "/this/attachments", title: "這個對話的附件" }] : [])] };
   };
 }
+
+const NO_CHAT = "（這一刷沒有 AI 對話）";
 
 /** 刷名在資料夾裡的名稱：同名的加「（2）」 */
 function attemptNames(names: string[]): string[] {
@@ -182,7 +185,7 @@ export function projectsMount(opts: {
           const attempt = () => (loaded ??= loadAttempt(opts.store, d.id, s.ref, a.id));
           files.push(
             { path: `${base}/attempt.md`, title: "題目、白板、紅筆、涵蓋度、口試、評分、附件清單", text: () => attemptText(opts.store, d, s.code, a.id, true, false, base), index },
-            { path: `${base}/chat.md`, title: "這一刷的 AI 對話", text: async () => chatTranscript((await attempt()).chat, "家教") || "（這一刷沒有 AI 對話）", index },
+            { path: `${base}/chat.md`, title: "這一刷的 AI 對話", text: async () => chatTranscript((await attempt()).chat, "家教") || NO_CHAT, emptyNote: NO_CHAT, index },
           );
           let full: Awaited<ReturnType<typeof loadAttempt>>;
           try {

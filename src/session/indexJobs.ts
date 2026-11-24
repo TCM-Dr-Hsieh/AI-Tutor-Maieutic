@@ -7,6 +7,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { cacheSignature, EMBEDDING_REVOKED, EmbeddingError, httpEmbed, type EmbedFn, type SemanticConfig } from "../agent/semantic";
+import { httpRerankScore, RERANK_REVOKED, RerankUnavailable, type ScoreFn } from "../agent/rerank";
 import type { PackJson } from "../pack/types";
 import type { FileStore } from "../storage/fs";
 import { buildPackIndex } from "./semanticIndex";
@@ -38,8 +39,22 @@ let current: string | null | undefined;
 let version = 0;
 let versionStop = new AbortController();
 
+/** LLM Rerank 送資料的對象（網址、模型、金鑰）：和向量服務分開記（改了 Rerank 不會停掉建索引） */
+const rerankTargetOf = (cfg: SemanticConfig) => (cfg.rerank ? `${cfg.rerank.baseUrl.trim().replace(/\/+$/, "")}|${cfg.rerank.model.trim()}|${cfg.rerank.apiKey ?? ""}` : null);
+let currentRerank: string | null | undefined;
+let rerankVersion = 0;
+let rerankStop = new AbortController();
+
 /** App 在設定改變時呼叫：用舊設定的索引工作立刻停止（undefined：不限制，測試用） */
 export function setCurrentSemantic(cfg: SemanticConfig | null | undefined): void {
+  // Rerank：撤回同意、關閉、換了服務或模型時，送到一半的打分立刻中止，之後不再送
+  const nextRerank = cfg === undefined ? undefined : cfg ? rerankTargetOf(cfg) : null;
+  if (nextRerank !== currentRerank) {
+    rerankVersion++;
+    rerankStop.abort();
+    rerankStop = new AbortController();
+  }
+  currentRerank = nextRerank;
   const next = cfg === undefined ? undefined : cfg ? targetOf(cfg) : null;
   if (next !== current) {
     version++;
@@ -68,6 +83,26 @@ export function guardedEmbed(cfg: SemanticConfig): EmbedFn {
       return await inner(inputs, signal ? AbortSignal.any([signal, bornStop]) : bornStop);
     } catch (e) {
       if (bornStop.aborted && !signal?.aborted) throw new EmbeddingError(EMBEDDING_REVOKED);
+      throw e;
+    }
+  };
+}
+
+/**
+ * LLM Rerank 的打分函式（建立時的設定版本；SPEC §12.8）：每一段送出前確認版本沒變、設定還有效；版本一變，送到一半的請求也中止，
+ * 丟出 RerankUnavailable（語意搜尋改照向量相似度，不是停止整輪 AI）。沒有開啟 Rerank 時 undefined
+ */
+export function guardedRerank(cfg: SemanticConfig): ScoreFn | undefined {
+  if (!cfg.rerank) return undefined;
+  const target = rerankTargetOf(cfg);
+  const born = rerankVersion;
+  const bornStop = rerankStop.signal;
+  const inner = httpRerankScore(cfg.rerank, () => rerankVersion === born && (currentRerank === undefined || currentRerank === target));
+  return async (query, passage, signal) => {
+    try {
+      return await inner(query, passage, signal ? AbortSignal.any([signal, bornStop]) : bornStop);
+    } catch (e) {
+      if (bornStop.aborted && !signal?.aborted) throw new RerankUnavailable(RERANK_REVOKED);
       throw e;
     }
   };

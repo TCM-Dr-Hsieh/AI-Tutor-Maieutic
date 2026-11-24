@@ -34,6 +34,11 @@ export interface VFile {
   unsearchable?: string;
   /** 語意搜尋的向量快取放在哪個資料夾（App 的檔案路徑）；pack：學習包的內容（由「重建索引」建立） */
   index?: { dir: string; pack?: boolean };
+  /**
+   * 沒有內容時 text() 回的那一行說明（例如「（這個對話還沒有訊息）」）：讀到的正好是它時不進語意搜尋
+   * （LLM Rerank 第一輪複查：原本用「一行全形括號」判斷，使用者寫的「（繳交期限是 9 月 12 日）」也被擋掉）
+   */
+  emptyNote?: string;
   /** 這個檔案代表一支影片（影片附件；學習包影片的字幕檔） */
   video?: VFileVideo;
   /**

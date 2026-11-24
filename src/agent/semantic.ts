@@ -7,6 +7,7 @@
  * - 相似度：向量先正規化，比內積（餘弦相似度），直接逐段算。
  */
 import { textLines } from "./paging";
+import type { RerankConfig } from "./rerank";
 
 export interface SemanticConfig {
   baseUrl: string;
@@ -19,6 +20,8 @@ export interface SemanticConfig {
   topK: number;
   /** 查詢前綴（Qwen3 的向量模型建議加一句檢索指令） */
   queryPrefix: string;
+  /** LLM Rerank（開啟、有模型、本機或已同意時才有） */
+  rerank?: RerankConfig;
 }
 
 export const SEMANTIC_DEFAULTS = { baseUrl: "http://127.0.0.1:1234/v1", chunkChars: 500, overlapChars: 100, topK: 10 } as const;
@@ -154,12 +157,18 @@ export function httpEmbed(cfg: Pick<SemanticConfig, "baseUrl" | "model" | "apiKe
           headers: { "Content-Type": "application/json", ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}) },
           body: JSON.stringify({ model: cfg.model, input: batch }),
           signal,
+          // 不跟隨重新導向：同意的是這個網址（LLM Rerank 第一輪複查，向量服務一起改）
+          redirect: "error",
         });
       } catch (e) {
         if ((e as Error).name === "AbortError") throw e;
-        throw new EmbeddingError(`向量服務連不上（${cfg.baseUrl}；LM Studio 有開嗎？）`);
+        throw new EmbeddingError(`向量服務連不上（${cfg.baseUrl}；LM Studio 有開嗎？網址會轉到別的地方時也不送）`);
       }
-      const json = (await res.json().catch(() => ({}))) as { data?: Array<{ embedding?: number[]; index?: number }>; error?: { message?: string } | string };
+      // 讀回應內容時被中止：照樣往外丟
+      const json = (await res.json().catch((e: unknown) => {
+        if ((e as Error).name === "AbortError") throw e;
+        return {};
+      })) as { data?: Array<{ embedding?: number[]; index?: number }>; error?: { message?: string } | string };
       if (!res.ok || !json.data) {
         const msg = typeof json.error === "string" ? json.error : json.error?.message;
         throw new EmbeddingError(`向量服務回傳錯誤 ${res.status}${msg ? `：${msg}` : ""}`);
@@ -174,7 +183,7 @@ export function httpEmbed(cfg: Pick<SemanticConfig, "baseUrl" | "model" | "apiKe
 
 /** 服務上的模型清單（設定頁用） */
 export async function listEmbeddingModels(baseUrl: string, apiKey?: string): Promise<string[]> {
-  const res = await fetch(`${baseUrl.replace(/\/$/, "")}/models`, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {} });
+  const res = await fetch(`${baseUrl.replace(/\/$/, "")}/models`, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}, redirect: "error" });
   const json = (await res.json()) as { data?: Array<{ id?: string }> };
   return (json.data ?? []).map((m) => String(m.id ?? "")).filter(Boolean);
 }

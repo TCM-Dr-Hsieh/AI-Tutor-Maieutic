@@ -8,6 +8,8 @@ import { loadSettings, saveSettings, SETTINGS_KEY, type Settings } from "./setti
 const NAME = "api-key";
 /** 語意搜尋的向量服務金鑰（選填） */
 const EMBEDDING_NAME = "embedding-key";
+/** LLM Rerank 服務的金鑰（選填） */
+const RERANK_NAME = "rerank-key";
 
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -30,6 +32,11 @@ export function storeEmbeddingKey(key: string): Promise<void> {
   return storeApiKey(key, EMBEDDING_NAME);
 }
 
+/** 存 Rerank 服務的金鑰（空字串＝刪除）。 */
+export function storeRerankKey(key: string): Promise<void> {
+  return storeApiKey(key, RERANK_NAME);
+}
+
 /**
  * 啟動時讀設定：桌面版從認證管理員讀金鑰。
  * 舊版存在 localStorage 的金鑰搬進認證管理員，然後從 localStorage 移除。
@@ -37,14 +44,16 @@ export function storeEmbeddingKey(key: string): Promise<void> {
 export async function loadSettingsWithKey(): Promise<Settings> {
   const s = loadSettings();
   if (!isTauri()) return s;
-  if (s.apiKey || s.semanticKey) {
+  if (s.apiKey || s.semanticKey || s.rerankKey) {
     if (s.apiKey) await storeApiKey(s.apiKey);
     if (s.semanticKey) await storeEmbeddingKey(s.semanticKey);
+    if (s.rerankKey) await storeRerankKey(s.rerankKey);
     saveSettings(s); // 桌面版的 saveSettings 不會寫入金鑰
   }
   const key = (await invoke<string | null>("secret_get", { name: NAME })) ?? "";
   const embeddingKey = (await invoke<string | null>("secret_get", { name: EMBEDDING_NAME }).catch(() => null)) ?? "";
-  return { ...s, apiKey: key, semanticKey: embeddingKey };
+  const rerankKey = (await invoke<string | null>("secret_get", { name: RERANK_NAME }).catch(() => null)) ?? "";
+  return { ...s, apiKey: key, semanticKey: embeddingKey, rerankKey };
 }
 
 /** 設定裡有沒有殘留的金鑰（測試用）。 */

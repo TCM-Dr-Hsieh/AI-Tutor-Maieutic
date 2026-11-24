@@ -572,11 +572,11 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
     function: {
       name: "semantic_search",
       description:
-        "用意思找（字面不同也找得到，例如問「為什麼血球會變少」找到寫「造血功能低下」的段落）。query 用一句完整的話描述要找的內容；回傳最相近的幾段，每段附檔案路徑、行號與相似度，要讀更多用 read 加上 start_line。找特定的詞、名稱、數字時用 search 比較準。",
+        "用意思找（字面不同也找得到，例如問「為什麼血球會變少」找到寫「造血功能低下」的段落）。query 用一句完整的話描述要找的內容，而且要自己看得懂：把對話裡指的東西寫出來，不要用「它」「這個」（例如寫「為什麼骨髓抑制會讓白血球下降」，不要寫「它為什麼會這樣」）。回傳最相近的幾段，每段附檔案路徑、行號與相似度（開了 LLM Rerank 時另有 Rerank 分數），要讀更多用 read 加上 start_line。找特定的詞、名稱、數字時用 search 比較準。",
       parameters: {
         type: "object",
         properties: {
-          query: { type: "string", description: "要找的內容（一句完整的話）" },
+          query: { type: "string", description: "要找的內容（一句完整、自己看得懂的話，不要用代名詞）" },
           path: { type: "string", description: "選填：只找這個資料夾或檔案（預設全部）" },
         },
         required: ["query"],

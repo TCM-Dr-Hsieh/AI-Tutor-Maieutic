@@ -157,6 +157,9 @@ describe("設定視窗的「外觀」", () => {
 
   const open = async (onSave = vi.fn(), onClose = vi.fn()) => {
     await act(async () => r!.render(createElement(SettingsDialog, { settings: saved, onSave, onClose })));
+    // 外觀在「🎨 外觀與休息」標籤（設定分標籤，SPEC §16.1）
+    const look = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent?.includes("外觀與休息"))!;
+    await act(async () => look.click());
     return { onSave, onClose };
   };
   const tile = (name: string) => [...document.querySelectorAll<HTMLLabelElement>(".theme-tile")].find((b) => b.textContent === name)!;

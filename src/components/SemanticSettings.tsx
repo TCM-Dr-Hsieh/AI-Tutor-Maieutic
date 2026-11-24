@@ -1,28 +1,43 @@
-/** 設定頁的「語意搜尋」（SPEC §12.8）：開關、向量服務、模型、金鑰、切段與 top-k、查詢前綴、測試連線。 */
+/**
+ * 設定頁的「🔎 語意搜尋」標籤（SPEC §12.8、§16.1）：開關、向量模型（服務、模型、金鑰、查詢前綴、測試連線、同意）、
+ * 切段、匯入片段數量、LLM Rerank（服務、模型、金鑰、Rerank 數量、並行數、測試、同意）。
+ */
 import { useState } from "react";
 import { defaultQueryPrefix, httpEmbed, isLocalUrl, listEmbeddingModels } from "../agent/semantic";
-import { DEFAULT_SETTINGS, SEMANTIC_RANGE, type Settings } from "../lib/settings";
+import { httpRerankScore, listRerankModels, RERANK_RANGE, RERANK_SAMPLE, RerankUnavailable } from "../agent/rerank";
+import { DEFAULT_SETTINGS, rerankConcurrency, rerankCount, SEMANTIC_RANGE, semanticTopK, type Settings } from "../lib/settings";
 
-export default function SemanticSettings(props: { s: Settings; up<K extends keyof Settings>(k: K, v: Settings[K]): void }) {
-  const { s, up } = props;
+type Up = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
+type Msg = { ok: boolean; text: string } | null;
+
+/** 服務上的模型清單（讀取按鈕＋datalist） */
+function useModelList(load: () => Promise<string[]>) {
   const [models, setModels] = useState<string[] | null>(null);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const url = (s.semanticUrl ?? "").trim();
-  const external = !!url && !isLocalUrl(url);
-  const prefix = s.semanticPrefix ?? defaultQueryPrefix(s.semanticModel ?? "");
-  const perSearch = (Number(s.semanticTopK) || 0) * (Number(s.semanticChunk) || 0);
-
-  const loadModels = async () => {
+  const [msg, setMsg] = useState<Msg>(null);
+  const read = async () => {
     setMsg(null);
     try {
-      const list = await listEmbeddingModels(url, s.semanticKey || undefined);
+      const list = await load();
       setModels(list);
       if (!list.length) setMsg({ ok: false, text: "服務沒有回傳任何模型。" });
     } catch (e) {
       setMsg({ ok: false, text: `讀不到模型清單：${(e as Error).message}` });
     }
   };
+  return { models, msg, read };
+}
+
+export default function SemanticSettings(props: { s: Settings; up: Up }) {
+  const { s, up } = props;
+  const url = (s.semanticUrl ?? "").trim();
+  const external = !!url && !isLocalUrl(url);
+  const prefix = s.semanticPrefix ?? defaultQueryPrefix(s.semanticModel ?? "");
+  const topK = semanticTopK(s);
+  const perSearch = topK * (Number(s.semanticChunk) || 0);
+  const embedModels = useModelList(() => listEmbeddingModels(url, s.semanticKey || undefined));
+  const [msg, setMsg] = useState<Msg>(null);
+  const [busy, setBusy] = useState(false);
+
   const test = async () => {
     setBusy(true);
     setMsg(null);
@@ -38,65 +53,195 @@ export default function SemanticSettings(props: { s: Settings; up<K extends keyo
   };
 
   return (
-    <fieldset className="speech-group">
-      <legend>🔎 語意搜尋（用意思找，字面不同也找得到）</legend>
-      <label className="inline-check">
-        <input type="checkbox" checked={!!s.semanticEnabled} onChange={(e) => up("semanticEnabled", e.target.checked)} /> 開啟語意搜尋（需要一個向量模型服務，例如本機的 LM Studio）
+    <>
+      <label className="inline-check feature-switch">
+        <input type="checkbox" checked={!!s.semanticEnabled} onChange={(e) => up("semanticEnabled", e.target.checked)} />
+        <span>
+          <b>開啟語意搜尋</b>：用意思找，字面不同也找得到（例如問「為什麼血球會變少」，找到寫「造血功能低下」的段落）。需要一個向量模型服務，例如本機的 LM Studio。
+        </span>
       </label>
       {s.semanticEnabled && (
         <>
+          <fieldset className="speech-group">
+            <legend>向量模型</legend>
+            <label>
+              向量服務網址（OpenAI 相容的 /embeddings）
+              <input value={s.semanticUrl} placeholder={DEFAULT_SETTINGS.semanticUrl} onChange={(e) => up("semanticUrl", e.target.value.trim())} />
+            </label>
+            <label>
+              模型
+              <span className="row">
+                <input list="semantic-models" value={s.semanticModel} placeholder="例如 text-embedding-qwen3-embedding-4b@q4_k_m" onChange={(e) => up("semanticModel", e.target.value.trim())} />
+                <button type="button" className="btn small" onClick={() => void embedModels.read()} disabled={!url}>
+                  讀取模型清單
+                </button>
+              </span>
+              {embedModels.models && (
+                <datalist id="semantic-models">
+                  {embedModels.models.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              )}
+              {embedModels.msg && <span className="warn small">{embedModels.msg.text}</span>}
+            </label>
+            <label>
+              金鑰（選填；本機的服務通常不用）
+              <input type="password" value={s.semanticKey} autoComplete="off" onChange={(e) => up("semanticKey", e.target.value.trim())} />
+            </label>
+            <label title="有些向量模型（例如 Qwen3）建議在問題前面加一句檢索指令，找得比較準。">
+              查詢前綴（進階）
+              <textarea rows={2} value={prefix} onChange={(e) => up("semanticPrefix", e.target.value)} />
+            </label>
+            {external && (
+              <label className="inline-check">
+                <input type="checkbox" checked={s.semanticConsentUrl === url} onChange={(e) => up("semanticConsentUrl", e.target.checked ? url : undefined)} />
+                <span>我同意把講義、附件、白板與對話送到這個向量服務（不是本機的服務）</span>
+              </label>
+            )}
+            <p className="row">
+              <button type="button" className="btn small" onClick={() => void test()} disabled={busy || !url || !s.semanticModel}>
+                {busy ? "測試中…" : "測試連線"}
+              </button>
+            </p>
+            {msg && <p className={msg.ok ? "muted small" : "warn small"}>{msg.text}</p>}
+          </fieldset>
+
+          <fieldset className="speech-group">
+            <legend>切段與匯入</legend>
+            <div className="row">
+              <label>
+                每段長度（字）
+                <input type="number" min={SEMANTIC_RANGE.chunk.min} max={SEMANTIC_RANGE.chunk.max} step={50} value={s.semanticChunk} onChange={(e) => up("semanticChunk", Number(e.target.value) || DEFAULT_SETTINGS.semanticChunk)} />
+              </label>
+              <label>
+                重疊（字）
+                <input type="number" min={0} max={Math.floor((Number(s.semanticChunk) || 500) / 2)} step={10} value={s.semanticOverlap} onChange={(e) => up("semanticOverlap", Math.max(0, Number(e.target.value) || 0))} />
+              </label>
+              <label title="每次搜尋給 AI 幾段（最符合的那幾段）">
+                匯入片段數量（{SEMANTIC_RANGE.topK.min}～{SEMANTIC_RANGE.topK.max}）
+                <input
+                  type="number"
+                  min={SEMANTIC_RANGE.topK.min}
+                  max={SEMANTIC_RANGE.topK.max}
+                  value={s.semanticTopK}
+                  onChange={(e) => up("semanticTopK", Number(e.target.value) || DEFAULT_SETTINGS.semanticTopK)}
+                  onBlur={() => up("semanticTopK", semanticTopK(s))}
+                />
+              </label>
+            </div>
+            <p className="muted small">
+              每次搜尋大約送給 AI {perSearch.toLocaleString()} 字（匯入片段數量 × 每段長度），這些內容都會給模型，不受「每次讀取的字數上限」限制。改了模型或切段設定後，各專案的索引要重建。
+            </p>
+          </fieldset>
+
+          <RerankSettings s={s} up={up} />
+        </>
+      )}
+    </>
+  );
+}
+
+/** LLM Rerank（SPEC §12.8）：先照向量相似度取「Rerank 數量」段，請 LLM 打分，取分數最高的「匯入片段數量」段 */
+function RerankSettings(props: { s: Settings; up: Up }) {
+  const { s, up } = props;
+  const url = (s.rerankUrl ?? "").trim();
+  const external = !!url && !isLocalUrl(url);
+  const topK = semanticTopK(s);
+  const count = Number(s.rerankCount);
+  const tooFew = Number.isFinite(count) && count <= topK;
+  const models = useModelList(() => listRerankModels(url, s.rerankKey || undefined));
+  const [msg, setMsg] = useState<Msg>(null);
+  const [busy, setBusy] = useState(false);
+
+  /** 測試 Rerank：用內建的範例（不用學習資料）各打一次分 */
+  const test = async () => {
+    setBusy(true);
+    setMsg(null);
+    const score = httpRerankScore({ baseUrl: url, model: s.rerankModel, apiKey: s.rerankKey || undefined });
+    const parts: string[] = [];
+    try {
+      for (const p of RERANK_SAMPLE.passages) {
+        const t0 = performance.now();
+        const v = await score(RERANK_SAMPLE.query, p.text);
+        parts.push(`${p.label} ${v === null ? "（沒有回數字）" : v.toFixed(2)}（${Math.round(performance.now() - t0)} 毫秒）`);
+      }
+      setMsg({ ok: true, text: `範例問題「${RERANK_SAMPLE.query}」：${parts.join("、")}。三段的分數應該是由高到低。` });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof RerankUnavailable ? e.message : `測試失敗：${(e as Error).message}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <fieldset className="speech-group">
+      <legend>LLM Rerank</legend>
+      <label className="inline-check feature-switch">
+        <input type="checkbox" checked={!!s.rerankEnabled} onChange={(e) => up("rerankEnabled", e.target.checked)} />
+        <span>
+          <b>開啟 LLM Rerank</b>：先照向量相似度取「Rerank 數量」段，每段請 LLM 打一個 0～1 的分數，再把分數最高的「匯入片段數量」段給 AI。找得比較準，但每次搜尋要多花幾秒。
+        </span>
+      </label>
+      {s.rerankEnabled && (
+        <>
           <label>
-            向量服務網址（OpenAI 相容的 /embeddings）
-            <input value={s.semanticUrl} placeholder={DEFAULT_SETTINGS.semanticUrl} onChange={(e) => up("semanticUrl", e.target.value.trim())} />
+            Rerank 服務網址（OpenAI 相容的 /chat/completions）
+            <input value={s.rerankUrl} placeholder={DEFAULT_SETTINGS.rerankUrl} onChange={(e) => up("rerankUrl", e.target.value.trim())} />
           </label>
           <label>
-            模型
+            模型（建議用 instruct 的模型，不要用 thinking 的）
             <span className="row">
-              <input list="semantic-models" value={s.semanticModel} placeholder="例如 text-embedding-qwen3-embedding-4b@q4_k_m" onChange={(e) => up("semanticModel", e.target.value.trim())} />
-              <button type="button" className="btn small" onClick={() => void loadModels()} disabled={!url}>
+              <input list="rerank-models" value={s.rerankModel} placeholder="例如 qwen_qwen3-4b-instruct-2507" onChange={(e) => up("rerankModel", e.target.value.trim())} />
+              <button type="button" className="btn small" onClick={() => void models.read()} disabled={!url}>
                 讀取模型清單
               </button>
             </span>
-            {models && (
-              <datalist id="semantic-models">
-                {models.map((m) => (
+            {models.models && (
+              <datalist id="rerank-models">
+                {models.models.map((m) => (
                   <option key={m} value={m} />
                 ))}
               </datalist>
             )}
+            {models.msg && <span className="warn small">{models.msg.text}</span>}
           </label>
           <label>
             金鑰（選填；本機的服務通常不用）
-            <input type="password" value={s.semanticKey} autoComplete="off" onChange={(e) => up("semanticKey", e.target.value.trim())} />
+            <input type="password" value={s.rerankKey} autoComplete="off" onChange={(e) => up("rerankKey", e.target.value.trim())} />
           </label>
           <div className="row">
-            <label>
-              每段長度（字）
-              <input type="number" min={SEMANTIC_RANGE.chunk.min} max={SEMANTIC_RANGE.chunk.max} step={50} value={s.semanticChunk} onChange={(e) => up("semanticChunk", Number(e.target.value) || DEFAULT_SETTINGS.semanticChunk)} />
+            <label title="先照向量相似度取幾段來打分；要大於匯入片段數量">
+              Rerank 數量（{topK + 1}～{RERANK_RANGE.count.max}）
+              <input type="number" min={topK + 1} max={RERANK_RANGE.count.max} value={s.rerankCount} onChange={(e) => up("rerankCount", Number(e.target.value))} onBlur={() => up("rerankCount", rerankCount(s))} />
             </label>
-            <label>
-              重疊（字）
-              <input type="number" min={0} max={Math.floor((Number(s.semanticChunk) || 500) / 2)} step={10} value={s.semanticOverlap} onChange={(e) => up("semanticOverlap", Math.max(0, Number(e.target.value) || 0))} />
-            </label>
-            <label>
-              最相近的幾段（top-k）
-              <input type="number" min={SEMANTIC_RANGE.topK.min} max={SEMANTIC_RANGE.topK.max} value={s.semanticTopK} onChange={(e) => up("semanticTopK", Number(e.target.value) || DEFAULT_SETTINGS.semanticTopK)} />
+            <label title="同時送出幾段；本機的服務同時送比較快，服務撐不住（很多段失敗）時調回 1">
+              並行數（{RERANK_RANGE.concurrency.min}～{RERANK_RANGE.concurrency.max}）
+              <input
+                type="number"
+                min={RERANK_RANGE.concurrency.min}
+                max={RERANK_RANGE.concurrency.max}
+                value={s.rerankConcurrency}
+                onChange={(e) => up("rerankConcurrency", Number(e.target.value))}
+                onBlur={() => up("rerankConcurrency", rerankConcurrency(s))}
+              />
             </label>
           </div>
-          <p className="muted small">每次搜尋大約送給 AI {perSearch.toLocaleString()} 字（top-k × 每段長度），這些內容都會給模型，不受「每次讀取的字數上限」限制。改了模型或切段設定後，各專案的索引要重建。</p>
-          <label title="有些向量模型（例如 Qwen3）建議在問題前面加一句檢索指令，找得比較準。">
-            查詢前綴（進階）
-            <textarea rows={2} value={prefix} onChange={(e) => up("semanticPrefix", e.target.value)} />
-          </label>
+          {tooFew && <p className="warn small">Rerank 數量要大於匯入片段數量（{topK}），儲存時會調成 {topK + 1}。</p>}
+          <p className="muted small">
+            每次搜尋多送 {rerankCount(s)} 個請求給 Rerank 服務（每段一個，同時送 {rerankConcurrency(s)} 個）。AI 對話的步驟紀錄會寫花了幾秒、失敗幾段：很多段失敗時把並行數調低。
+          </p>
           {external && (
             <label className="inline-check">
-              <input type="checkbox" checked={s.semanticConsentUrl === url} onChange={(e) => up("semanticConsentUrl", e.target.checked ? url : undefined)} /> 我同意把講義、附件、白板與對話送到這個向量服務（不是本機的服務）
+              <input type="checkbox" checked={s.rerankConsentUrl === url} onChange={(e) => up("rerankConsentUrl", e.target.checked ? url : undefined)} />
+              <span>我同意把搜尋的問題與找到的片段（講義、附件、白板、對話的內容）送到這個 Rerank 服務（不是本機的服務）</span>
             </label>
           )}
           <p className="row">
-            <button type="button" className="btn small" onClick={() => void test()} disabled={busy || !url || !s.semanticModel}>
-              {busy ? "測試中…" : "測試連線"}
+            <button type="button" className="btn small" onClick={() => void test()} disabled={busy || !url || !s.rerankModel}>
+              {busy ? "測試中…" : "測試 Rerank"}
             </button>
+            <span className="muted small">用內建的範例（一段答得到、一段有關、一段無關），不會用到你的學習資料。</span>
           </p>
           {msg && <p className={msg.ok ? "muted small" : "warn small"}>{msg.text}</p>}
         </>

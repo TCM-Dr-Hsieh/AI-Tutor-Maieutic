@@ -15,7 +15,7 @@ import { t } from "../i18n";
 import { aiAccessChanged, DEFAULT_SETTINGS, effectiveApiKey, hasAiConsent, isDefaultEndpoint, loadDevKey, loadSettings, saveSettings, semanticConfig, type Settings } from "../lib/settings";
 import { cancelPackIndex, restartPackIndex, setCurrentSemantic } from "../session/indexJobs";
 import { applyAppearance } from "../lib/theme";
-import { loadSettingsWithKey, storeApiKey, storeEmbeddingKey } from "../lib/secrets";
+import { loadSettingsWithKey, storeApiKey, storeEmbeddingKey, storeRerankKey } from "../lib/secrets";
 import { filesFromZip } from "../pack/sources";
 import type { PackFiles } from "../pack/validate";
 import { loadProjectIndex } from "../projects/projectIndex";
@@ -1221,6 +1221,7 @@ export default function App() {
             // 換了 API 網址、金鑰或撤回同意：進行中的 AI 請求在送出下一個請求前會停止（見 connect 的 guard）
             const keyChanged = s.apiKey !== settingsRef.current.apiKey;
             const embeddingKeyChanged = s.semanticKey !== settingsRef.current.semanticKey;
+            const rerankKeyChanged = s.rerankKey !== settingsRef.current.rerankKey;
             updateSettingsRef(s);
             // 撤回向量服務的同意、關閉或換了服務：進行中的索引工作立刻停止，不等畫面更新
             setCurrentSemantic(semanticConfig(s));
@@ -1229,6 +1230,7 @@ export default function App() {
             setDialog(null);
             if (keyChanged) void storeApiKey(s.apiKey).catch((e: unknown) => setError(`儲存金鑰失敗：${(e as Error).message}`));
             if (embeddingKeyChanged) void storeEmbeddingKey(s.semanticKey).catch((e: unknown) => setError(`儲存向量服務的金鑰失敗：${(e as Error).message}`));
+            if (rerankKeyChanged) void storeRerankKey(s.rerankKey).catch((e: unknown) => setError(`儲存 Rerank 服務的金鑰失敗：${(e as Error).message}`));
           }}
           onClose={() => setDialog(null)}
         />
