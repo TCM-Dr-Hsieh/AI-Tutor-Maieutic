@@ -59,7 +59,7 @@ export function videoDuration(blob: Blob, timeoutMs = 8000): Promise<number | un
 export type HeicToJpeg = (heic: Uint8Array, signal?: AbortSignal) => Promise<Uint8Array>;
 
 /** signal：按了 ⏹ 時停止 HEIC 轉檔（2026-11-24 第二輪複查：原本等轉檔做完才停） */
-export async function savePending(store: FileStore, dir: string, files: PendingFile[], opts: { heicToJpeg?: HeicToJpeg; signal?: AbortSignal } = {}): Promise<Attachment[]> {
+export async function savePending(store: FileStore, dir: string, files: PendingFile[], opts: { heicToJpeg?: HeicToJpeg; signal?: AbortSignal; pdfMaxBytes?: number } = {}): Promise<Attachment[]> {
   const out: Attachment[] = [];
   try {
     for (const f of files) {
@@ -76,7 +76,7 @@ export async function savePending(store: FileStore, dir: string, files: PendingF
         name = name.replace(/\.(heic|heif)$/i, "") + ".jpg";
         type = "image/jpeg";
       }
-      out.push(await saveAttachment(store, dir, { name, type, bytes }, { prepareImage: prepareImage(!!f.sketch), sketch: f.sketch }));
+      out.push(await saveAttachment(store, dir, { name, type, bytes }, { prepareImage: prepareImage(!!f.sketch), sketch: f.sketch, pdfMaxBytes: opts.pdfMaxBytes }));
     }
   } catch (e) {
     // 中途有一個失敗：這次已經存好的也刪掉（不留下沒有對話紀錄的檔案），草稿與附件留在輸入框

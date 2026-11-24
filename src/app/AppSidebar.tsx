@@ -1,7 +1,8 @@
-/** 左欄：學習總導師（對話清單、學習者畫像）、我的專案（目前的專案底下展開章節樹）、匯入學習包、設定。 */
+/** 左欄：學習總導師（對話清單、學習者畫像）、快速學習（章節與筆記）、我的專案（目前的專案底下展開章節樹）、匯入學習包、設定。 */
 import { useState } from "react";
 import { t } from "../i18n";
 import type { ConversationMeta } from "../mentor/store";
+import type { ChapterMeta, QuickNoteMeta } from "../quick/store";
 import type { OrphanSession } from "../session/orphans";
 import type { AttemptMeta } from "../session/types";
 import type { ProjectInfo } from "../projects/projects";
@@ -127,6 +128,161 @@ function MentorSection({ m, locked }: { m: SidebarMentor; locked?: boolean }) {
   );
 }
 
+/** 快速學習開著的畫面（SPEC §8.4.1）：首頁、章節主頁、某個筆記 */
+export type QuickTarget = { kind: "home" } | { kind: "chapter"; id: string } | { kind: "note"; chapterId: string; noteId: string };
+
+/** 左欄的快速學習：active 是開著的畫面；null = 沒有開著（清單收起） */
+export interface SidebarQuick {
+  active: QuickTarget | null;
+  chapters: ChapterMeta[];
+  /** 目前章節的筆記（還沒讀到時 null） */
+  notes: { chapterId: string; list: QuickNoteMeta[] } | null;
+  /** 筆記 id → 最近一次的分數 */
+  scores: Map<string, number>;
+  onOpen(): void;
+  onChapter(id: string): void;
+  onNote(chapterId: string, noteId: string): void;
+  onNewChapter(): void;
+  onNewNote(chapterId: string): void;
+  onRenameChapter(id: string, name: string): void;
+  onDeleteChapter(id: string, name: string): void;
+  onRenameNote(chapterId: string, id: string, name: string): void;
+  onDeleteNote(chapterId: string, id: string, name: string): void;
+}
+
+/** 左欄的一列：名稱（點了打開）、✎ 改名（就地編輯）、🗑 刪除 */
+function EditableRow(props: {
+  name: string;
+  on: boolean;
+  locked?: boolean;
+  className?: string;
+  indent?: number;
+  icon?: string;
+  dot?: boolean;
+  badge?: string;
+  renameLabel: string;
+  deleteLabel: string;
+  onOpen(): void;
+  onRename(name: string): void;
+  onDelete(): void;
+}) {
+  const [editing, setEditing] = useState<string | null>(null);
+  return (
+    <div className={`tree-row ${props.className ?? ""} ${props.on ? "on" : ""}`} style={props.indent ? { paddingLeft: props.indent } : undefined}>
+      {editing !== null ? (
+        <input
+          className="tree-rename"
+          autoFocus
+          value={editing}
+          maxLength={40}
+          aria-label={props.renameLabel}
+          onChange={(e) => setEditing(e.target.value)}
+          onBlur={() => {
+            if (editing.trim() && editing.trim() !== props.name) props.onRename(editing);
+            setEditing(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) (e.target as HTMLInputElement).blur();
+            if (e.key === "Escape") setEditing(null);
+          }}
+        />
+      ) : (
+        <button type="button" className="tree-label" disabled={props.locked && !props.on} onClick={props.onOpen} title={props.locked && !props.on ? t("tree.locked") : props.name}>
+          {props.icon && <span className="tree-icon">{props.icon}</span>}
+          {props.dot && <span className="tree-dot" />}
+          <span className="tree-text">{props.name}</span>
+          {props.badge && <span className="tree-badge">{props.badge}</span>}
+        </button>
+      )}
+      {editing === null && (
+        <span className="tree-actions">
+          <button type="button" className="icon-btn small" title={props.locked ? t("tree.locked") : t("tree.rename")} aria-label={`${t("tree.rename")}：${props.name}`} disabled={props.locked} onClick={() => setEditing(props.name)}>
+            ✎
+          </button>
+          <button type="button" className="icon-btn small" title={props.deleteLabel} aria-label={`${props.deleteLabel}：${props.name}`} disabled={props.locked} onClick={props.onDelete}>
+            🗑
+          </button>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function QuickSection({ q, locked }: { q: SidebarQuick; locked?: boolean }) {
+  const open = q.active !== null;
+  const currentChapter = q.active?.kind === "chapter" ? q.active.id : q.active?.kind === "note" ? q.active.chapterId : null;
+  const currentNote = q.active?.kind === "note" ? q.active.noteId : null;
+  return (
+    <section className="mentor-side quick-side">
+      <button type="button" className={`side-btn mentor-btn ${open ? "on" : ""}`} disabled={locked && !open} onClick={q.onOpen}>
+        {t("quick.side")}
+      </button>
+      {open && (
+        <ul className="tree mentor-list quick-list">
+          {q.chapters.map((c) => {
+            const expanded = c.id === currentChapter;
+            const notes = expanded && q.notes?.chapterId === c.id ? q.notes.list : null;
+            return (
+              <li key={c.id}>
+                <EditableRow
+                  name={c.name}
+                  on={q.active?.kind === "chapter" && q.active.id === c.id}
+                  locked={locked}
+                  icon={expanded ? "▾" : "▸"}
+                  renameLabel={t("quick.renameChapterLabel")}
+                  deleteLabel={t("quick.deleteChapter")}
+                  onOpen={() => q.onChapter(c.id)}
+                  onRename={(name) => q.onRenameChapter(c.id, name)}
+                  onDelete={() => q.onDeleteChapter(c.id, c.name)}
+                />
+                {expanded && (
+                  <ul>
+                    {(notes ?? []).map((n) => {
+                      const score = q.scores.get(n.id);
+                      return (
+                        <li key={n.id}>
+                          <EditableRow
+                            name={n.name}
+                            on={n.id === currentNote}
+                            locked={locked}
+                            className="tree-attempt"
+                            indent={22}
+                            dot
+                            badge={score !== undefined ? t("tree.done", { n: score }) : undefined}
+                            renameLabel={t("quick.renameNoteLabel")}
+                            deleteLabel={t("quick.deleteNote")}
+                            onOpen={() => q.onNote(c.id, n.id)}
+                            onRename={(name) => q.onRenameNote(c.id, n.id, name)}
+                            onDelete={() => q.onDeleteNote(c.id, n.id, n.name)}
+                          />
+                        </li>
+                      );
+                    })}
+                    <li>
+                      <div className="tree-row" style={{ paddingLeft: 22 }}>
+                        <button type="button" className="tree-label tree-new" disabled={locked || !notes} onClick={() => q.onNewNote(c.id)}>
+                          <span className="tree-text">{t("quick.newNote")}</span>
+                        </button>
+                      </div>
+                    </li>
+                  </ul>
+                )}
+              </li>
+            );
+          })}
+          <li>
+            <div className="tree-row">
+              <button type="button" className="tree-label tree-new" disabled={locked} onClick={q.onNewChapter}>
+                <span className="tree-text">{t("quick.newChapter")}</span>
+              </button>
+            </div>
+          </li>
+        </ul>
+      )}
+    </section>
+  );
+}
+
 /** 已移除的節點：學習包更新後不在了的節點，紀錄保留在這裡（唯讀） */
 function OrphanSection({ o, locked }: { o: NonNullable<Parameters<typeof AppSidebar>[0]["orphans"]>; locked?: boolean }) {
   const [open, setOpen] = useState(!!o.active);
@@ -194,6 +350,7 @@ export default function AppSidebar(props: {
   /** 已移除的節點（學習包更新後不在了的節點的紀錄）；active 是目前開著的那一刷 */
   orphans?: { list: OrphanSession[]; active?: string; onSelect(o: OrphanSession, a: AttemptMeta): void };
   mentor: SidebarMentor;
+  quick?: SidebarQuick;
 }) {
   const [folded, setFolded] = useState(loadFolded);
   const toggleFold = (id: string) =>
@@ -227,6 +384,8 @@ export default function AppSidebar(props: {
       </div>
 
       <MentorSection m={props.mentor} locked={props.locked} />
+
+      {props.quick && <QuickSection q={props.quick} locked={props.locked} />}
 
       <section>
         <h4>{t("side.projects")}</h4>

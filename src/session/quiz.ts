@@ -15,8 +15,18 @@ export type QuizStatus = "active" | "finished" | "ended";
 
 export interface QuizQuestion {
   n: number;
-  /** 對應第幾個學習目標（1 起算）；沒有對應時是 null */
+  /** 對應第幾個學習目標（1 起算，出題當時的清單）；沒有對應時是 null */
   objective: number | null;
+  /**
+   * 出題當時那個學習目標的文字（2026-11-24 快速學習第四輪複查：學習目標改了之後，舊的口試照序號算到新的目標上，
+   * 答對「直線斜率」替「圓面積公式」加了分）。之前的紀錄沒有，照序號
+   */
+  objectiveText?: string;
+  /**
+   * 出題當時清單上同一段文字的第幾個（0 起算；0 時不記）：兩個目標文字完全一樣時各自算，換了順序也一樣
+   * （快速學習第五、六輪複查）
+   */
+  objectiveNth?: number;
   question: string;
   answer?: string;
   result?: QuizResult;
@@ -60,16 +70,48 @@ export function latestDoneQuiz(quizzes: QuizRecord[]): QuizRecord | undefined {
   return undefined;
 }
 
-/** 答對的學習目標（1 起算，不重複）：評分時涵蓋度至少算 partial */
-export function correctObjectives(q: QuizRecord | undefined): number[] {
-  if (!q) return [];
-  return [...new Set(answered(q).filter((x) => x.result === "correct" && x.objective).map((x) => x.objective!))].sort((a, b) => a - b);
+/**
+ * 這一題現在對應第幾個學習目標（1 起算）：記著出題當時的文字，就在現在的學習目標裡找同一段文字的第幾個
+ * （出題當時是同文字的第幾個就找第幾個：兩個目標文字完全一樣時各自算，換了順序也一樣；第五、六輪複查）；
+ * 找不到（改掉了、同文字的少了）就是 null。之前的紀錄沒有文字、或沒給現在的學習目標時，照序號
+ */
+export function currentObjective(x: QuizQuestion, objectives?: string[]): number | null {
+  if (!x.objective) return null;
+  if (x.objectiveText === undefined || !objectives) return x.objective;
+  const at = objectives.flatMap((o, i) => (o === x.objectiveText ? [i + 1] : []));
+  return at[x.objectiveNth ?? 0] ?? null;
 }
 
-/** 口試紀錄的文字版（給家教 agent、評分員看） */
-export function quizForPrompt(q: QuizRecord): string {
+/** 答對的學習目標（現在的序號）：objectives 是現在的學習目標，對不上的（改掉了）不算 */
+export function correctObjectives(q: QuizRecord | undefined, objectives?: string[]): number[] {
+  if (!q) return [];
+  const ids = answered(q)
+    .filter((x) => x.result === "correct")
+    .map((x) => currentObjective(x, objectives))
+    .filter((n): n is number => n !== null);
+  return [...new Set(ids)].sort((a, b) => a - b);
+}
+
+/** 出題當時記下那個學習目標的文字，以及它是清單上同一段文字的第幾個（第一個時不記） */
+function objectiveTextOf(objective: number | null, objectives?: string[]): { objectiveText?: string; objectiveNth?: number } {
+  const text = objective ? objectives?.[objective - 1] : undefined;
+  if (text === undefined) return {};
+  const nth = objectives!.slice(0, objective! - 1).filter((o) => o === text).length;
+  return nth ? { objectiveText: text, objectiveNth: nth } : { objectiveText: text };
+}
+
+/** 這一題對應的學習目標（給 AI 看的說明）：照現在的學習目標標序號；已經改掉的註明當時的目標 */
+function objectiveLabel(x: QuizQuestion, objectives?: string[]): string {
+  if (!x.objective) return "";
+  if (x.objectiveText !== undefined && !objectives) return `（學習目標：${x.objectiveText}）`;
+  const now = currentObjective(x, objectives);
+  return now ? `（學習目標 ${now}）` : `（當時的學習目標「${x.objectiveText}」，現在已經改了，不算現在的哪一個）`;
+}
+
+/** 口試紀錄的文字版（給家教 agent、評分員看）。objectives：現在的學習目標（照它標序號） */
+export function quizForPrompt(q: QuizRecord, objectives?: string[]): string {
   const rows = answered(q).map(
-    (x) => `第 ${x.n} 題${x.objective ? `（學習目標 ${x.objective}）` : ""} ${RESULT_BADGE[x.result!]}\n  問：${x.question}\n  答：${(x.answer ?? "").slice(0, 400)}${x.feedback ? `\n  回饋：${x.feedback}` : ""}`,
+    (x) => `第 ${x.n} 題${objectiveLabel(x, objectives)} ${RESULT_BADGE[x.result!]}\n  問：${x.question}\n  答：${(x.answer ?? "").slice(0, 400)}${x.feedback ? `\n  回饋：${x.feedback}` : ""}`,
   );
   const tail = q.summary ? `\n摘要：${q.summary.text}${q.summary.weak.length ? `\n不穩的概念：${q.summary.weak.join("、")}` : ""}` : "";
   return `${q.status === "ended" ? "（學生提早結束）\n" : ""}${rows.join("\n")}${tail}`;
@@ -260,14 +302,16 @@ export async function examinerSummarize(llm: LlmConfig, model: string, input: Ex
 // 套用結果（純函式）
 // ---------------------------------------------------------------------------
 
-export function newQuiz(id: string, model: string, now: string, first: NextQuestion): QuizRecord {
-  return { id, startedAt: now, status: "active", model, questions: [{ n: 1, objective: first.objective, question: first.question }] };
+/** objectives：出題時給口試官的學習目標（記下這一題對應的目標的文字） */
+export function newQuiz(id: string, model: string, now: string, first: NextQuestion, objectives?: string[]): QuizRecord {
+  return { id, startedAt: now, status: "active", model, questions: [{ n: 1, objective: first.objective, ...objectiveTextOf(first.objective, objectives), question: first.question }] };
 }
 
-/** 回答目前這一題：記下判定；有下一題就加上，結束就寫摘要。 */
-export function applyAnswer(q: QuizRecord, answer: string, step: AnswerStep, now: string): QuizRecord {
+/** 回答目前這一題：記下判定；有下一題就加上，結束就寫摘要。objectives：這一次給口試官的學習目標 */
+export function applyAnswer(q: QuizRecord, answer: string, step: AnswerStep, now: string, objectives?: string[]): QuizRecord {
   const questions = q.questions.map((x, i) => (i === q.questions.length - 1 ? { ...x, answer, result: step.result, feedback: step.feedback } : x));
-  if (step.next) return { ...q, questions: [...questions, { n: questions.length + 1, objective: step.next.objective, question: step.next.question }] };
+  if (step.next)
+    return { ...q, questions: [...questions, { n: questions.length + 1, objective: step.next.objective, ...objectiveTextOf(step.next.objective, objectives), question: step.next.question }] };
   return { ...q, questions, status: "finished", endedAt: now, summary: step.summary };
 }
 

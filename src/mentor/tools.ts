@@ -10,6 +10,7 @@ import type { ToolOutcome } from "../agent/tools";
 import type { FileStore } from "../storage/fs";
 import { capText, loadAllProjects, loadProjectData, progressText, projectsOverview, scoresText, type ProjectData } from "./data";
 import { guideSection, type GuideSection } from "./guide";
+import { loadAllQuick, QUICK_ID_PREFIX, quickOverview, quickProgressText, quickScoresText, type QuickChapterData } from "../quick/mentorData";
 import { PROFILE_LIMIT, readProfile, writeProfile } from "./store";
 
 export interface ProfileUpdate {
@@ -37,17 +38,22 @@ const fn = (name: string, description: string, properties: Record<string, unknow
   function: { name, description, parameters: { type: "object", properties, required } },
 });
 
-const PROJECT_ID = { type: "string", description: "專案 id（list_projects 或【專案概況】裡的 id）" };
+const PROJECT_ID = { type: "string", description: "專案 id（list_projects 或【專案概況】裡的 id）；快速學習的章節是 quick/<章節 id>" };
 
 export const MENTOR_TOOL_DEFS: ToolDef[] = [
-  fn("list_projects", "列出所有專案與整體進度（已開始、已完成的 session 數、評分次數、最近活動）。"),
-  fn("get_progress", "某個專案各節點的完成狀態與最近分數，以及各章摘要。回傳的節點代碼用在對話的連結；各節點的講義與各刷在虛擬檔案系統的 /projects/<專案 id>/course/<節點>/ 與 /projects/<專案 id>/attempts/<節點>/。", { project_id: PROJECT_ID }, ["project_id"]),
+  fn("list_projects", "列出所有專案與整體進度（已開始、已完成的 session 數、評分次數、最近活動），以及快速學習的章節（id 是 quick/<章節 id>）。"),
+  fn(
+    "get_progress",
+    "某個專案各節點的完成狀態與最近分數，以及各章摘要。回傳的節點代碼用在對話的連結；各節點的講義與各刷在虛擬檔案系統的 /projects/<專案 id>/course/<節點>/ 與 /projects/<專案 id>/attempts/<節點>/。快速學習的章節（project_id 是 quick/<章節 id>）回傳各筆記的狀態、學習目標與檔案位置（/quick/<章節名>/）。",
+    { project_id: PROJECT_ID },
+    ["project_id"],
+  ),
   fn(
     "get_scores",
     "評分紀錄，以及程式算好的統計：同一個 session 的進步（分數變化與間隔天數）、各章最近分數、學習習慣（用了哪些功能、求助次數的變化、自己寫的比例）、每週學習時間。不給 project_id 時列出所有專案。",
     {
       project_id: PROJECT_ID,
-      node: { type: "string", description: "選填：只看某個節點，例如 notes:ch01/s01、problem:ch01/s01/p01、ch01（整章）" },
+      node: { type: "string", description: "選填：只看某個節點，例如 notes:ch01/s01、problem:ch01/s01/p01、ch01（整章）；快速學習是筆記 id" },
       since: { type: "string", description: "選填：只看這一天之後，YYYY-MM-DD" },
     },
   ),
@@ -80,24 +86,44 @@ export function mentorTools(env: MentorEnv): { defs: ToolDef[]; run(name: string
     }
     return p;
   };
+  // 這一輪內讀過的快速學習（同一輪多次查詢不重讀）
+  let quickCache: Promise<QuickChapterData[]> | null = null;
+  const quickAll = () => (quickCache ??= loadAllQuick(env.store));
+  const quickChapter = async (id: unknown) => {
+    const key = String(id ?? "").trim().slice(QUICK_ID_PREFIX.length);
+    const c = (await quickAll()).find((x) => x.id === key);
+    if (!c) throw new Error(`找不到快速學習的章節「${String(id)}」，請用 list_projects 查 id`);
+    return c;
+  };
+  const isQuick = (id: unknown) => String(id ?? "").trim().startsWith(QUICK_ID_PREFIX);
   const ok = (content: string, summary: string): ToolOutcome => ({ ok: true, content: capText(content, env.limit), summary });
   const run = async (name: string, args: Record<string, unknown>): Promise<ToolOutcome> => {
     try {
       switch (name) {
         case "list_projects":
-          return ok(projectsOverview(await loadAllProjects(env.store), env.now), "讀取專案清單");
+          return ok(`${projectsOverview(await loadAllProjects(env.store), env.now)}\n\n${quickOverview(await quickAll())}`, "讀取專案清單");
         case "get_progress": {
+          if (isQuick(args.project_id)) {
+            const c = await quickChapter(args.project_id);
+            return ok(quickProgressText(c), `讀取快速學習「${c.name}」的進度`);
+          }
           const d = await project(args.project_id);
           return ok(progressText(d), `讀取「${d.pack.title}」的進度`);
         }
         case "get_scores": {
           const filter = { node: args.node ? String(args.node) : undefined, since: args.since ? String(args.since) : undefined };
+          if (isQuick(args.project_id)) {
+            const c = await quickChapter(args.project_id);
+            return ok(quickScoresText(c, filter), `讀取快速學習「${c.name}」的評分紀錄`);
+          }
           if (args.project_id) {
             const d = await project(args.project_id);
             return ok(scoresText(d, filter), `讀取「${d.pack.title}」的評分紀錄`);
           }
           const all = await loadAllProjects(env.store);
-          return ok(all.length ? all.map((d) => scoresText(d, filter)).join("\n\n---\n\n") : "目前沒有任何專案。", "讀取所有專案的評分紀錄");
+          const quick = (await quickAll()).filter((c) => c.records.length);
+          const parts = [...all.map((d) => scoresText(d, filter)), ...quick.map((c) => quickScoresText(c, { since: filter.since }))];
+          return ok(parts.length ? parts.join("\n\n---\n\n") : "目前沒有任何專案。", "讀取所有專案的評分紀錄");
         }
         case "read_guide":
           return ok(guideSection(env.guide, String(args.section ?? "")), `讀取使用教學${args.section ? `「${String(args.section)}」` : "目錄"}`);

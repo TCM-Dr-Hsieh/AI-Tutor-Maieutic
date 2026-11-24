@@ -30,6 +30,11 @@ export interface CoverageResult {
   model: string;
   /** 檢查當時白板的指紋：白板改過就標示「結果可能過時」，評分前也用它判斷要不要重新檢查 */
   boardHash: string;
+  /**
+   * 檢查當時教材（學習目標＋講義；快速學習是課程簡介與整份放進來的資源）的指紋：教材改了也算過時
+   * （2026-11-24 快速學習第二輪複查：原本只看白板，改了課程簡介之後提示、評分照樣用舊的結果）。之前存的結果沒有，只看白板
+   */
+  materialHash?: string;
   items: CoverageItem[];
 }
 
@@ -53,8 +58,14 @@ export function coveredAmount(levels: CoverageLevel[]): number {
   return levels.reduce((s, l) => s + (l === "full" ? 1 : l === "partial" ? 0.5 : 0), 0);
 }
 
-export function isStale(c: CoverageResult, text: string): boolean {
-  return c.boardHash !== boardHash(text);
+/** 教材的指紋（materialHash） */
+export function materialHash(objectives: string[], body: string | undefined): string {
+  return boardHash(JSON.stringify([objectives, body ?? ""]));
+}
+
+/** 結果過時了：白板改過，或教材改過（給了現在教材的指紋、結果也有記的時候） */
+export function isStale(c: CoverageResult, text: string, material?: string): boolean {
+  return c.boardHash !== boardHash(text) || (!!material && !!c.materialHash && c.materialHash !== material);
 }
 
 /** 讀檔後整理；學習目標改過（學習包更新）時結果作廢 */

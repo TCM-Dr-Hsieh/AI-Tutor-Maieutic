@@ -16,7 +16,7 @@ import { attemptDir, loadAttempt, readIndex } from "../session/attempts";
 import { locateActive, markLine } from "../session/annotations";
 import { coverageForPrompt } from "../session/coverage";
 import { quizForPrompt } from "../session/quiz";
-import { sessionKey, type AttemptMeta, type SessionRef } from "../session/types";
+import { sessionKey, type Attempt, type AttemptMeta, type SessionRef } from "../session/types";
 import { blameCheckpoints, NON_STUDENT_SOURCES } from "../lib/history";
 import { joinPath, readText, type FileStore } from "../storage/fs";
 import { chatTranscript, MODE_NAME } from "../session/chatText";
@@ -362,6 +362,18 @@ export async function attemptText(store: FileStore, data: ProjectData, code: str
       /* 題目讀不到就略過 */
     }
   }
+  const recs = data.records.filter((r) => r.attemptId === att.id && keyOf(r) === sessionKey(s.ref));
+  out.push(...attemptDetails(a, recs, { full, withChat, base }));
+  return out.join("\n");
+}
+
+/**
+ * 一刷（或快速學習的一個筆記）給 AI 讀的內容（SPEC §12.8、§8.4.4）：白板（標出 AI 寫的、貼上的行）、紅筆、涵蓋度、
+ * 口試、評分、附件清單；withChat 時附上 AI 對話（否則註明在 base/chat.md）。
+ */
+export function attemptDetails(a: Attempt, recs: AssessmentRecord[], opts: { full: boolean; withChat: boolean; base: string }): string[] {
+  const { full, withChat, base } = opts;
+  const out: string[] = [];
   // 白板：AI 寫的、貼上的行加上標記，方便判斷哪些是學生自己寫的
   const blame = blameCheckpoints(a.checkpoints);
   const lines = a.markdown.split("\n");
@@ -383,7 +395,6 @@ export async function attemptText(store: FileStore, data: ProjectData, code: str
   const shownQuizzes = full ? quizzes : quizzes.slice(-2);
   if (shownQuizzes.length < quizzes.length) out.push("", `（還有 ${quizzes.length - shownQuizzes.length} 次較早的口試沒有列出）`);
   for (const q of shownQuizzes) out.push("", `【口試】（${md(q.startedAt)}）`, quizForPrompt(q));
-  const recs = data.records.filter((r) => r.attemptId === att.id && keyOf(r) === sessionKey(s.ref));
   const shownRecs = full ? recs : recs.slice(-2);
   if (shownRecs.length < recs.length) out.push("", `（還有 ${recs.length - shownRecs.length} 次較早的評分沒有列出）`);
   for (const r of shownRecs) {
@@ -398,7 +409,24 @@ export async function attemptText(store: FileStore, data: ProjectData, code: str
   const chat = a.chat.filter((m) => !m.error);
   if (withChat) out.push("", `【AI 對話】（${chat.length} 則）`, chatTranscript(a.chat, "家教"));
   else if (chat.length) out.push("", `（AI 對話共 ${chat.length} 則，在 ${base}/chat.md）`);
-  return out.join("\n");
+  return out;
+}
+
+/**
+ * 快速學習的連結（SPEC §8.4.5）：#quick/<章節 id>（章節主頁）、#quick/<章節 id>/<筆記 id>（筆記）。
+ * 不放在 #go/ 底下（第一輪複查：quick 是合法的學習包 id，#go/quick/project 原本是那個學習包的封面）
+ */
+export function parseQuickLink(href: string): { chapterId: string; noteId?: string } | null {
+  const m = /^#quick\/([^/#?\s]+)(?:\/([^/#?\s]+))?\/?$/.exec(href.trim());
+  if (!m) return null;
+  const dec = (s: string) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  return { chapterId: dec(m[1]), ...(m[2] ? { noteId: dec(m[2]) } : {}) };
 }
 
 // ---------------------------------------------------------------------------

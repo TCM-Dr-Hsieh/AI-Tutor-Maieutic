@@ -129,10 +129,7 @@ function mountSession(store: MemoryStore, projectId: string, meta: Awaited<Retur
     root.render(
       createElement(SessionView, {
         store,
-        projectId,
-        pack: { title: "測試", tree: [] } as unknown as PackJson,
-        session: REF,
-        attempt: meta,
+        place: { kind: "pack", projectId: projectId, pack: { title: "測試", tree: [] } as unknown as PackJson, session: REF, attempt: meta },
         ai: AI,
         onBusyChange: () => undefined,
         onHandle: (h) => void (h && (handle = h)),

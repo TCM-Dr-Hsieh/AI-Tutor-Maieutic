@@ -106,10 +106,7 @@ function mount(store: MemoryStore, projectId: string, meta: Awaited<ReturnType<t
     root.render(
       createElement(SessionView, {
         store,
-        projectId,
-        pack: { title: "測試", tree: [] } as unknown as PackJson,
-        session: REF,
-        attempt: meta,
+        place: { kind: "pack", projectId: projectId, pack: { title: "測試", tree: [] } as unknown as PackJson, session: REF, attempt: meta },
         ai: { hasKey: false, settings: DEFAULT_SETTINGS, connect: async () => Promise.reject(new Error("沒有金鑰")), openSettings: () => undefined },
         onBusyChange: () => undefined,
         onHandle: (h) => void (h && (handle = h)),

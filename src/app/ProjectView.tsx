@@ -138,10 +138,7 @@ export default function ProjectView(props: {
             <SessionView
               key={`${sessionKey(sref)}@${attempt.id}`}
               store={store}
-              projectId={project.id}
-              pack={pack}
-              session={sref}
-              attempt={attempt}
+              place={{ kind: "pack", projectId: project.id, pack, session: sref, attempt }}
               ai={props.session.ai}
               onBusyChange={props.session.onBusyChange}
               onHandle={props.session.onHandle}

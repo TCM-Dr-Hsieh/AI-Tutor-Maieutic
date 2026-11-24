@@ -1,10 +1,11 @@
 /**
- * 評分紀錄（SPEC §13.5）：projects/<id>/analytics/<deviceId>.jsonl
- * 只新增、不修改；每台裝置寫自己的檔案，同步時直接合併，不會衝突。刪除一刷時紀錄保留。
+ * 評分紀錄（SPEC §13.5）：projects/<id>/analytics/<deviceId>.jsonl；快速學習的在 quick/<章節 id>/analytics/（SPEC §8.4.8）
+ * 只新增、不修改；每台裝置寫自己的檔案，同步時直接合併，不會衝突。刪除一刷（筆記）時紀錄保留。
  */
 import { joinPath, readText, tryReadJson, writeJson, writeText, type FileStore } from "../storage/fs";
 import { enqueueSave } from "../storage/saveQueue";
 import { PROJECTS_DIR } from "../projects/projects";
+import { QUICK_DIR } from "../quick/paths";
 import { uid } from "./attempts";
 import { sessionKey } from "./types";
 
@@ -24,7 +25,10 @@ export interface AssessmentItem {
 export interface AssessmentRecord {
   id: string;
   deviceId: string;
+  /** 專案 id；快速學習是章節 id（source = quick） */
   projectId: string;
+  /** 快速學習的筆記（SPEC §8.4）：nodePath、attemptId 都是筆記 id */
+  source?: "quick";
   packVersion: string;
   nodePath: string;
   sessionKind: "notes" | "problem";
@@ -43,7 +47,7 @@ export interface AssessmentRecord {
   checkpointSeq: number;
 }
 
-const analyticsDir = (projectId: string) => joinPath(PROJECTS_DIR, projectId, "analytics");
+const analyticsDir = (projectId: string, quick = false) => joinPath(quick ? QUICK_DIR : PROJECTS_DIR, projectId, "analytics");
 
 let deviceIdPromise: Promise<string> | null = null;
 
@@ -66,7 +70,7 @@ export function resetDeviceIdCache(): void {
 
 /** 加一筆評分紀錄。beforeWrite：讀完舊檔、真正寫入前的檢查（已經按了 ⏹ 就丟出錯誤，不寫入） */
 export function appendRecord(store: FileStore, record: AssessmentRecord, beforeWrite?: () => void): Promise<void> {
-  const path = joinPath(analyticsDir(record.projectId), `${record.deviceId}.jsonl`);
+  const path = joinPath(analyticsDir(record.projectId, record.source === "quick"), `${record.deviceId}.jsonl`);
   // 排進寫入佇列：同一個檔一次寫一筆；刪除專案時會等它，也會擋掉刪除後才到的寫入
   return enqueueSave(path, async () => {
     const old = (await store.exists(path)) ? await readText(store, path) : "";
@@ -76,11 +80,20 @@ export function appendRecord(store: FileStore, record: AssessmentRecord, beforeW
 }
 
 /** 讀出專案的所有評分紀錄（合併所有裝置），依時間排序。壞掉的行略過。 */
-export async function loadRecords(store: FileStore, projectId: string): Promise<AssessmentRecord[]> {
+export function loadRecords(store: FileStore, projectId: string): Promise<AssessmentRecord[]> {
+  return loadRecordsIn(store, analyticsDir(projectId));
+}
+
+/** 快速學習的章節的評分紀錄 */
+export function loadQuickRecords(store: FileStore, chapterId: string): Promise<AssessmentRecord[]> {
+  return loadRecordsIn(store, analyticsDir(chapterId, true));
+}
+
+async function loadRecordsIn(store: FileStore, dir: string): Promise<AssessmentRecord[]> {
   const out: AssessmentRecord[] = [];
-  for (const e of await store.list(analyticsDir(projectId))) {
+  for (const e of await store.list(dir)) {
     if (e.kind !== "file" || !e.name.endsWith(".jsonl")) continue;
-    for (const line of (await readText(store, joinPath(analyticsDir(projectId), e.name))).split("\n")) {
+    for (const line of (await readText(store, joinPath(dir, e.name))).split("\n")) {
       if (!line.trim()) continue;
       try {
         out.push(JSON.parse(line) as AssessmentRecord);

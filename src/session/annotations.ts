@@ -38,6 +38,11 @@ export interface ReviewRun {
   model: string;
   /** 批改當時白板的指紋：評分前用來判斷白板有沒有變過 */
   boardHash: string;
+  /**
+   * 批改當時教材（學習目標＋講義；快速學習是課程簡介與整份放進來的資源）的指紋：教材改了，評分前也重新批改
+   * （2026-11-24 快速學習第三輪複查：原本只看白板，改了課程簡介之後評分照樣算舊的紅筆）。之前存的沒有，只看白板
+   */
+  materialHash?: string;
   added: number;
 }
 
@@ -79,9 +84,10 @@ export function boardHash(text: string): string {
 }
 
 /** 白板在最近一次批改之後是否變過（從沒批改過也算） */
-export function needsReview(a: Annotations, text: string): boolean {
+/** 評分前要不要重新批改：沒批改過、白板改過，或教材改過（給了現在教材的指紋、上一次也有記的時候） */
+export function needsReview(a: Annotations, text: string, material?: string): boolean {
   const last = a.runs[a.runs.length - 1];
-  return !last || last.boardHash !== boardHash(text);
+  return !last || last.boardHash !== boardHash(text) || (!!material && !!last.materialHash && last.materialHash !== material);
 }
 
 // ---------------------------------------------------------------------------

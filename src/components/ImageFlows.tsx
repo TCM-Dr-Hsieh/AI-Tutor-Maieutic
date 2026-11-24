@@ -16,6 +16,9 @@ import { isHeic } from "../attach/types";
 import Modal from "./Modal";
 
 export interface LectureImageSource {
+  /** 工具列按鈕的文字與說明（預設「📘 從講義插入」；快速學習是共用資源的圖） */
+  label?: string;
+  tip?: string;
   list(): Promise<LectureImageGroup[]>;
   /** 學習包內的路徑 → data URL */
   load(path: string): Promise<string>;
@@ -458,7 +461,7 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
     <>
       {insert && (
         <ImageDialog
-          title={insert.origin === "lecture" ? "📘 從講義插入" : "🖼 插入圖片"}
+          title={insert.origin === "lecture" ? (p.lecture?.label ?? "📘 從講義插入") : "🖼 插入圖片"}
           src={insert.src}
           size={insert.size}
           caption={insert.caption}
@@ -628,11 +631,11 @@ function LecturePicker(props: { groups: LectureImageGroup[] | "loading"; lecture
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groups]);
   return (
-    <Modal title="📘 從講義插入" wide onClose={props.onClose}>
+    <Modal title={props.lecture.label ?? "📘 從講義插入"} wide onClose={props.onClose}>
       {groups === "loading" ? (
-        <p className="muted">讀取講義的圖片…</p>
+        <p className="muted">讀取圖片…</p>
       ) : !groups.length ? (
-        <p className="muted">這個學習包的講義沒有圖片。</p>
+        <p className="muted">{props.lecture.label ? "共用學習資源裡沒有圖片。" : "這個學習包的講義沒有圖片。"}</p>
       ) : (
         <div className="lecture-images">
           {groups.map((g) => (

@@ -30,7 +30,8 @@ export interface PdfSource {
   /** 原本的檔名 */
   name: string;
   pages?: number;
-  from: "document" | "attachment";
+  /** 插入過的、對話附件裡的，或快速學習本章的共用資源（path 是 shared:<id>，插入前先複製到 documents/；SPEC §8.4.4） */
+  from: "document" | "attachment" | "shared";
   /** 這一份轉好的文字（掃描頁沒有） */
   textPath?: string;
   /** 沒有文字層的頁（可能是掃描頁），1 起算 */

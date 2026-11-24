@@ -10,8 +10,10 @@ import type { PythonEngine, PythonStatus } from "../python/runtime";
 import { listDocuments, pageText, pdfSources, safePdfPath, saveDocument, type PdfSource } from "./documents";
 
 export interface WhiteboardPdf {
-  /** 可以插入的 PDF：插入過的、對話附件裡的 */
+  /** 可以插入的 PDF：插入過的、對話附件裡的、快速學習本章的共用資源 */
   sources(): Promise<PdfSource[]>;
+  /** 快速學習本章的共用 PDF：複製一份到這個筆記的 documents/（同一份只存一次），回傳複製好的（SPEC §8.4.4） */
+  adopt?(src: PdfSource): Promise<PdfSource>;
   /** 電腦裡的 PDF：存進 documents/ */
   importFile(file: File): Promise<PdfSource>;
   /** 原檔（path：documents/x.pdf 或 attachments/x.pdf） */
@@ -38,14 +40,41 @@ export function heicConverter(pdf: WhiteboardPdf): ((heic: Uint8Array, signal?: 
   };
 }
 
-/** python：App 自己的 Python（AppPython；不是 AI 的那個） */
-export function boardPdf(o: { store: FileStore; dir: string; chat(): ReadonlyArray<{ attachments?: Attachment[] }>; python?: () => Pick<PythonEngine, "run"> | null }): WhiteboardPdf {
+/**
+ * python：App 自己的 Python（AppPython；不是 AI 的那個）。
+ * shared：快速學習本章的共用資源（資料夾與清單）；插入時先複製到這個筆記的 documents/，之後刪掉共用資源也不會壞
+ */
+export function boardPdf(o: {
+  store: FileStore;
+  dir: string;
+  chat(): ReadonlyArray<{ attachments?: Attachment[] }>;
+  python?: () => Pick<PythonEngine, "run"> | null;
+  shared?: () => Promise<{ dir: string; list: Attachment[] }>;
+}): WhiteboardPdf {
   const { store, dir } = o;
   const records = async () => [...(await listDocuments(store, dir).catch(() => [] as Attachment[])), ...allAttachments(o.chat()).filter((a) => a.kind === "pdf")];
+  const sharedKey = (a: Attachment) => `shared:${a.id}`;
   return {
     async sources() {
-      return pdfSources(await listDocuments(store, dir).catch(() => []), allAttachments(o.chat()));
+      const own = pdfSources(await listDocuments(store, dir).catch(() => []), allAttachments(o.chat()));
+      const sh = o.shared ? await o.shared().catch(() => null) : null;
+      if (!sh) return own;
+      const shared = sh.list
+        .filter((a) => a.kind === "pdf")
+        .map((a): PdfSource => ({ path: sharedKey(a), name: a.name, from: "shared", ...(a.parts ? { pages: a.parts } : {}), ...(a.blankPages?.length ? { blankPages: a.blankPages } : {}) }));
+      return [...own, ...shared];
     },
+    ...(o.shared
+      ? {
+          async adopt(src: PdfSource) {
+            const sh = await o.shared!();
+            const a = sh.list.find((x) => sharedKey(x) === src.path);
+            if (!a) throw new Error(`「${src.name}」已經不在共用學習資源裡了。`);
+            const rec = await saveDocument(store, dir, { name: a.name, bytes: await store.readBytes(joinPath(sh.dir, a.path)) });
+            return pdfSources([rec], [])[0];
+          },
+        }
+      : {}),
     async importFile(file) {
       const rec = await saveDocument(store, dir, { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
       return pdfSources([rec], [])[0];

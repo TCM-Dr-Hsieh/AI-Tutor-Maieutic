@@ -164,6 +164,25 @@ const PdfFlows = forwardRef<PdfFlowsHandle, PdfFlowsProps>(function PdfFlows(p, 
     }
   };
 
+  /** 快速學習本章的共用 PDF：先複製一份到這個筆記的 documents/（同一份只存一次），再選頁（SPEC §8.4.4） */
+  const adoptShared = (src: PdfSource) => {
+    const adopt = propsRef.current.pdf.adopt;
+    if (!adopt) return;
+    const ticket = ++openSeq.current;
+    setState({ kind: "picker", sources: "loading" });
+    adopt(src)
+      .then((doc) => {
+        if (openSeq.current !== ticket) return;
+        setState(null);
+        return openPages(doc);
+      })
+      .catch((e: unknown) => {
+        if (openSeq.current !== ticket) return;
+        setState(null);
+        setNotice((e as Error).message);
+      });
+  };
+
   /** 電腦裡的 PDF：存進 documents/（同一份只存一次），再選頁 */
   const importFile = (file: File) => {
     const ticket = ++openSeq.current;
@@ -409,10 +428,10 @@ const PdfFlows = forwardRef<PdfFlowsHandle, PdfFlowsProps>(function PdfFlows(p, 
                 <ul className="pdf-source-list">
                   {state.sources.map((s) => (
                     <li key={s.path}>
-                      <button type="button" className="chip" onClick={() => void openPages(s)}>
+                      <button type="button" className="chip" onClick={() => (s.from === "shared" ? adoptShared(s) : void openPages(s))}>
                         📄 {s.name}
                         <span className="muted small">
-                          {s.pages ? `　${s.pages} 頁` : ""}　{s.from === "attachment" ? "對話附件" : "插入過的"}
+                          {s.pages ? `　${s.pages} 頁` : ""}　{s.from === "attachment" ? "對話附件" : s.from === "shared" ? "共用學習資源" : "插入過的"}
                         </span>
                       </button>
                     </li>

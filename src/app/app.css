@@ -2313,3 +2313,149 @@ body.resizing-v canvas {
 .sketch-body > .fe-panel {
   top: 8px;
 }
+
+/* ---- 快速學習（SPEC §8.4）---- */
+.quick-list .tree-icon {
+  width: 12px;
+  color: var(--side-muted);
+}
+.quick-home .quick-steps {
+  margin: 10px 0 0;
+  padding-left: 22px;
+  line-height: 1.8;
+}
+.quick-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-top: 10px;
+  font-size: calc(13.5px * var(--font-scale));
+}
+.quick-settings label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.quick-settings select,
+.quick-settings input,
+.quick-rename {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+.quick-audience input {
+  width: min(320px, 60vw);
+}
+.quick-rename {
+  display: block;
+  width: min(520px, 100%);
+  margin: 4px 0 8px;
+  font-size: calc(22px * var(--font-scale));
+}
+.quick-count {
+  margin-left: 10px;
+  font-weight: 400;
+}
+.quick-intro {
+  width: 100%;
+  min-height: 180px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  font-size: calc(14.5px * var(--font-scale));
+  line-height: 1.7;
+  resize: vertical;
+  background: #fff;
+  color: var(--ink);
+}
+.quick-resources {
+  border-radius: 10px;
+  outline: none;
+}
+.quick-resources.drag-over {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.quick-import-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 6px 0 10px;
+}
+.quick-import-row label.btn.disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+.quick-resource-list,
+.quick-note-list {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.quick-resource-list:empty,
+.quick-note-list:empty {
+  display: none;
+}
+.quick-resource-list li,
+.quick-note-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding: 2px 6px;
+}
+.quick-resource-list li:first-child,
+.quick-note-list li:first-child {
+  border-top: none;
+}
+.quick-resource-list .tree-label,
+.quick-note-list .tree-label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 6px;
+  border: none;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.quick-resource-list .tree-label:hover:not(:disabled),
+.quick-note-list .tree-label:hover:not(:disabled) {
+  background: var(--accent-soft, #eef4ff);
+}
+.quick-note-list .tree-badge {
+  margin-left: 8px;
+}
+.quick-objectives-input {
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  line-height: 1.6;
+  resize: vertical;
+  background: #fff;
+  color: var(--ink);
+}
+.quick-objectives-actions {
+  margin-top: 6px;
+}
+.quick-no-objectives {
+  margin: 2px 0;
+}
+.danger-text {
+  color: var(--danger, #b91c1c);
+}

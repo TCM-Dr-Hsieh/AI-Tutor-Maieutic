@@ -60,7 +60,7 @@ export interface ChatPanelProps {
   badges?: string[];
   /** 輸入框的提示文字 */
   placeholder?: string;
-  /** 點了回覆裡的 #go/ 連結（學習總導師：跳到某一講、某一題） */
+  /** 點了回覆裡的 #go/ 連結（學習總導師：跳到某一講、某一題）或 #quick/ 連結（快速學習的章節、筆記） */
   onLink?(href: string): void;
   /** 附件與手寫：停用時給原因（例如口試中）；沒給 attachments 就不提供 */
   attachments?: { disabled?: string; access: AttachmentAccessUi };
@@ -268,7 +268,7 @@ export default function ChatPanel(p: ChatPanelProps) {
         onClick={(e) => {
           const a = (e.target as HTMLElement).closest("a");
           const href = a?.getAttribute("href") ?? "";
-          if (!href.startsWith("#go/")) return;
+          if (!href.startsWith("#go/") && !href.startsWith("#quick/")) return;
           e.preventDefault();
           if (!p.busy) p.onLink?.(href);
         }}

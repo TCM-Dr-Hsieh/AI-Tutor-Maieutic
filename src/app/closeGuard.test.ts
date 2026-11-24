@@ -176,8 +176,9 @@ describe("關窗前先存好", () => {
     expect(app).toContain("flush: () => sessionHandle.current?.flush() ?? Promise.resolve(),");
     expect(app).toContain("waitAll: waitForAllSaves,");
     expect(app).toContain("pending: () => sessionHandle.current?.pending() ?? false,");
-    expect(app).toContain("saveLeft: (stopped) => resaveLeftUnsaved(store, stopped),");
-    expect(app).toContain("leftover: hasLeftToResave,");
+    // 已經離開的白板，加上章節主頁沒存成功的課程簡介（快速學習；第一輪複查）
+    expect(app).toContain("saveLeft: async (stopped) => [...(await resaveLeftUnsaved(store, stopped)), ...(await resaveLeftIntros(store, stopped))],");
+    expect(app).toContain("leftover: () => hasLeftToResave() || hasLeftIntros(),");
     expect(app).toMatch(/cancelLabel=\{t\("app\.closeWait"\)\}\s+danger\s+onCancel=\{\(\) => closeAsk\.answer\(false\)\}\s+onConfirm=\{\(\) => closeAsk\.answer\(true\)\}/);
     for (const f of ["src/app/SessionView.tsx", "src/mentor/MentorView.tsx"]) expect(readFileSync(f, "utf8"), f).toContain("pending: () => dirty.current && !discarded.current });");
     // 匯出前和關窗前用同一套重存

@@ -178,7 +178,7 @@ describe("讀磁碟和接手待存稿在同一步：背景的重存插不進來"
 
   it("家教、總導師打開時都用 openAttempt／openConversation，沒打開就還回去", () => {
     for (const [f, call] of [
-      ["src/app/SessionView.tsx", "openAttempt(store, projectId, session, attempt.id)"],
+      ["src/app/SessionView.tsx", "openAttemptAt(store, dir, attempt.id)"],
       ["src/mentor/MentorView.tsx", "openConversation(store, conversation.id)"],
     ]) {
       const s = readFileSync(f, "utf8");

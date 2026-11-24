@@ -584,7 +584,7 @@ describe("createConversationIfEmpty：在寫入佇列內原子地檢查＋建立
     const { readFileSync } = require("node:fs") as typeof import("node:fs");
     const app = readFileSync("src/app/App.tsx", "utf8");
     // 畫面換了就加一；還算數 = 沒換畫面、沒開始 AI
-    expect(app).toMatch(/useLayoutEffect\(\(\) => \{\s+viewSeq\.current \+= 1;\s+\}, \[currentId, targetKey, mentor, orphanOpen\]\);/);
+    expect(app).toMatch(/useLayoutEffect\(\(\) => \{\s+viewSeq\.current \+= 1;\s+\}, \[currentId, targetKey, mentor, orphanOpen, quickKey\]\);/);
     expect(app).toMatch(/return \(\) => viewSeq\.current === seq && !aiBusyRef\.current;/);
     expect(app).toContain("const flushBoard = () => flushUntilClean(() => sessionHandle.current);");
     // 側邊欄、＋ 新對話、點總導師：按下去時記下 switchGuard，排進同一條 mentorChain

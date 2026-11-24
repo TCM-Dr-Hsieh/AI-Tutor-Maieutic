@@ -31,11 +31,14 @@ export function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
   return `data:${mime};base64,${bytesToBase64(bytes)}`;
 }
 
-/** 檢查能不能附上：格式、大小。可以的話回傳 null，不行就回傳說明 */
-export function checkFile(name: string, type: string, size: number): string | null {
+/**
+ * 檢查能不能附上：格式、大小。可以的話回傳 null，不行就回傳說明。
+ * pdfMaxBytes：PDF 另外的大小上限（快速學習的共用資源和插入白板的 PDF 一樣是 100 MB；SPEC §8.4.2）
+ */
+export function checkFile(name: string, type: string, size: number, opts: { pdfMaxBytes?: number } = {}): string | null {
   const kind = classifyFile(name, type);
   if (!kind) return unsupportedMessage(name);
-  const max = maxBytesOf(kind);
+  const max = kind === "pdf" && opts.pdfMaxBytes ? opts.pdfMaxBytes : maxBytesOf(kind);
   if (size > max) return `「${name}」超過 ${Math.round(max / 1024 / 1024)} MB，請${kind === "video" ? "剪短或壓縮" : "縮小或只附需要的部分"}。`;
   return null;
 }
@@ -72,8 +75,8 @@ export function saveVideoAttachment(store: FileStore, dir: string, file: { name:
  * 刪不掉的記進待刪清單，下次打開時再刪（不會留下沒人用的檔案）。
  * 排進這個附件資料夾的寫入佇列（刪除專案時會等它，也會擋掉刪除後才到的寫入）。
  */
-export function saveAttachment(store: FileStore, dir: string, file: IncomingFile, opts: { prepareImage?: PrepareImage; sketch?: boolean } = {}): Promise<Attachment> {
-  const problem = checkFile(file.name, file.type, file.bytes.length);
+export function saveAttachment(store: FileStore, dir: string, file: IncomingFile, opts: { prepareImage?: PrepareImage; sketch?: boolean; pdfMaxBytes?: number } = {}): Promise<Attachment> {
+  const problem = checkFile(file.name, file.type, file.bytes.length, opts);
   if (problem) return Promise.reject(new Error(problem));
   if (classifyFile(file.name, file.type) === "video") return Promise.reject(new Error("影片要用 saveVideoAttachment 存。"));
   return enqueueSave(joinPath(dir, ATTACH_DIR), async () => {

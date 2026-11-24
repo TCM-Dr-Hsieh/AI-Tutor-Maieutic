@@ -5,8 +5,10 @@
  *   口試中：學生的訊息交給口試官，白板唯讀、講義收起。
  * - 經典題目：上方是題目卡（可收合）與自己加的教學方針；快捷按鈕 💡 提示、✍️ 寫一步、📖 看詳解、📝 評分。
  *
+ * - 快速學習的筆記（SPEC §8.4）：和教學筆記一樣；教材是章節的課程簡介與共用學習資源，學習目標是筆記自己的（選填，可以請 AI 擬）。
+ *
  * 儲存：修改後 500 毫秒存一次；切到背景、關頁、離開這一刷時立刻存。只看不改不會寫入。
- * 父元件以「sessionKey@刷 id」當 key：換一刷就是重新掛載。
+ * 父元件以 placeKey（「sessionKey@刷 id」或快速學習的筆記）當 key：換一刷就是重新掛載。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Whiteboard from "../components/Whiteboard";
@@ -18,14 +20,14 @@ import { makeSummarizer } from "../agent/summarize";
 import { readSummary, writeSummary, type ConversationSummary } from "../session/summary";
 import { ensureActive, type LlmConfig } from "../agent/openrouter";
 import { QUICK_PROMPTS } from "../agent/prompt";
-import { buildContext, buildSystemPrompt, type SessionPromptInput } from "../agent/sessionPrompt";
+import { buildContext, buildSystemPrompt, type PromptPack, type SessionPromptInput } from "../agent/sessionPrompt";
 import { executeTool, type AgentMode, type WhiteboardHost } from "../agent/tools";
 import { imageNaturalSize, prepareRaster, svgToPngDataUrl } from "../figure/browser";
 import type { FigureAi } from "../figure/FigureEditor";
 // 動畫圖轉成四格並排的靜態圖（SPEC §11.3），其他圖只拿掉 metadata
 import { stillFigureSvg } from "../figure/animate";
 import { t, tOr } from "../i18n";
-import { iterLectures, type PackJson } from "../pack/types";
+import { iterLectures } from "../pack/types";
 import { appendRecord, getDeviceId, type AssessmentRecord } from "../session/analytics";
 import { runAssessment } from "../session/assess";
 import {
@@ -46,7 +48,7 @@ import {
   type ReviewTrigger,
 } from "../session/annotations";
 import { runRedPenReview } from "../session/redPenReview";
-import { coverageForPrompt, isStale, normalizeCoverage, runCoverageCheck, type CoverageResult, type CoverageTrigger } from "../session/coverage";
+import { coverageForPrompt, isStale, materialHash, normalizeCoverage, runCoverageCheck, type CoverageResult, type CoverageTrigger } from "../session/coverage";
 import {
   activeQuiz,
   answered,
@@ -86,7 +88,15 @@ import { AppPython } from "../python/appTasks";
 import { downloadOutput } from "../python/download";
 import { guardedEmbed } from "../session/indexJobs";
 import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
-import { attemptDir, openAttempt, saveAttempt, SaveConflictError, uid } from "../session/attempts";
+import { openAttemptAt, saveAttemptAt, SaveConflictError, uid } from "../session/attempts";
+import { placeAttempt, placeDir, placeKey, placeOwner, placeSession, type HandleOwner, type SessionPlace } from "../session/place";
+import { loadQuickMaterial, quickSessionMaterial, type QuickMaterial } from "../quick/material";
+import { draftObjectives } from "../quick/objectives";
+import { chapterDir, listResources, setNoteObjectives } from "../quick/store";
+import { chapterMount } from "../quick/vfs";
+import { loadQuickRecords } from "../session/analytics";
+import { quickLectureImages, quickResourceImage } from "../quick/images";
+import QuickNotesHeader from "../quick/QuickNotesHeader";
 import { boardVideo } from "../session/boardVideo";
 import { attachmentUi, renderPdfPageForAi, savePending, videoAsr, voiceAccess } from "../attach/browser";
 import { videoViewer } from "../session/videoView";
@@ -99,7 +109,7 @@ import { interruptedMessage, outputsField, STOPPED_HISTORY_REPLY } from "../sess
 import { allAttachments, removeAttachments, retryPendingRemovals } from "../attach/store";
 import type { PendingFile } from "./ChatAttachments";
 import { imagesAsDataUrls, loadOverrides, loadSessionMaterial, saveSessionGuidance, type SessionMaterial } from "../session/material";
-import { sessionKey, type AgentTraceItem, type Attempt, type AttemptMeta, type ChatMessage, type RedPenSummary, type SessionRef } from "../session/types";
+import { sessionKey, type AgentTraceItem, type Attempt, type ChatMessage, type RedPenSummary, type SessionRef } from "../session/types";
 import type { FileStore } from "../storage/fs";
 import { ConsentDeclinedError, type AiAccess, type AiConnection } from "./ai";
 import ChatPanel, { type QuickAction } from "./ChatPanel";
@@ -109,11 +119,7 @@ import { usePackMarkdown } from "./usePackMarkdown";
 import { lookupCompound } from "../chem/pubchem";
 import { checkStructureAnswer, findStudentStructures } from "../chem/answer";
 
-/**
- * 這個存檔 handle 屬於哪個畫面。刪除時依它判斷要停止哪一個畫面的存檔——不看導覽位置：
- * 學習總導師開著時，導覽位置還是上次的白板，但目前的 handle 是總導師的（第三輪審查）。
- */
-export type HandleOwner = { kind: "attempt"; projectId: string; session: SessionRef; attemptId: string } | { kind: "conversation"; id: string };
+export type { HandleOwner };
 
 export interface SessionHandle {
   /** 立刻存下目前的內容 */
@@ -135,17 +141,20 @@ export interface SessionHandle {
 
 export interface SessionViewProps {
   store: FileStore;
-  projectId: string;
-  pack: PackJson;
-  session: SessionRef;
-  attempt: AttemptMeta;
+  /** 學習包的某一刷，或快速學習的一個筆記 */
+  place: SessionPlace;
   ai: AiAccess;
   onBusyChange(busy: boolean): void;
   onHandle(h: SessionHandle | null): void;
   onAssessed(record: AssessmentRecord): void;
+  /** 快速學習：筆記清單上的內容改了（存了學習目標；第一輪複查：原本章節主頁還是舊的數量） */
+  onQuickNoteChanged?(): void;
 }
 
 const MODE_ICON: Record<string, string> = { teach: "🎓", feynman: "🧑‍🏫", hint: "💡", step: "✍️", reveal: "📖", assess: "📝", quiz: "🙋", review: "🖍" };
+
+/** 教材的指紋：涵蓋度的結果記下它，教材改了就算過時（快速學習第二輪複查） */
+const materialKey = (m: SessionMaterial) => materialHash(m.lecture.objectives, m.lecture.body);
 
 /** 之前的對話（給 agent 當記憶）：一問一答成對，略過錯誤與評分。 */
 function historyFrom(chat: ChatMessage[]): HistoryTurn[] {
@@ -165,9 +174,26 @@ function historyFrom(chat: ChatMessage[]): HistoryTurn[] {
 }
 
 export default function SessionView(props: SessionViewProps) {
-  const { store, projectId, pack, session, attempt, ai } = props;
+  const { store, place, ai } = props;
+  const session = placeSession(place);
+  const attempt = placeAttempt(place);
+  /** 學習包的一刷（快速學習的筆記是 null） */
+  const packPlace = place.kind === "pack" ? place : null;
+  /** 快速學習的筆記（學習包的一刷是 null） */
+  const quickPlace = place.kind === "quick" ? place : null;
+  const projectId = packPlace?.projectId ?? "";
+  const pack = packPlace?.pack ?? null;
   const key = sessionKey(session);
   const [material, setMaterial] = useState<SessionMaterial | null>(null);
+  /** 目前的教材（白板修改時判斷涵蓋度過時用） */
+  const materialRef = useRef<SessionMaterial | null>(null);
+  materialRef.current = material;
+  /** 快速學習：章節的設定、課程簡介、共用資源、其他筆記（打開時讀，每一輪 AI 前重讀） */
+  const [quick, setQuick] = useState<QuickMaterial | null>(null);
+  /** 學習者、科目、語言（學習包的 pack.json；快速學習是章節的設定） */
+  const info: PromptPack = pack
+    ? { title: pack.title, language: pack.language, subjectProfile: pack.subjectProfile, audience: pack.audience }
+    : { title: quickPlace!.chapter.name, language: "zh-TW", subjectProfile: quick?.settings.subjectProfile ?? "general", audience: quick?.settings.audience ?? "" };
   const [userGuidance, setUserGuidance] = useState("");
   const [initial, setInitial] = useState<Attempt | null>(null);
   const [chat, setChat] = useState<ChatMessage[]>([]);
@@ -214,8 +240,8 @@ export default function SessionView(props: SessionViewProps) {
     if (imageSetting.current.model !== props.ai.settings.imageModel) imageSetting.current = { model: props.ai.settings.imageModel, rev: imageSetting.current.rev + 1 };
   }, [props.ai.settings.imageModel]);
   const currentImage = () => imageSetting.current;
-  /** 這一刷的資料夾（附件存在 attachments/） */
-  const dir = attemptDir(projectId, session, attempt.id);
+  /** 這一刷（筆記）的資料夾（附件存在 attachments/） */
+  const dir = placeDir(place);
   // 換刷、關掉這一刷：結束這一刷的 Python（變數清空；App 自己的也一起）
   useEffect(
     () => () => {
@@ -253,7 +279,7 @@ export default function SessionView(props: SessionViewProps) {
     // 讀磁碟時一起接手上次離開時沒存成功的內容（磁碟上還是同一個版本就恢復它，並重新存檔）：
     // 讀和接手在同一步，講義載入比較慢也不會讓背景的重存插進來（第 55 輪審查）。
     // 白板一讀到就準備好存檔（不等講義）：講義還在載入時關窗、切走，或講義讀不到，接手的內容照樣存（第 56 輪審查）
-    const opening = openAttempt(store, projectId, session, attempt.id).then(({ disk, restored, release }) => {
+    const opening = openAttemptAt(store, dir, attempt.id).then(({ disk, restored, release }) => {
       if (!alive) {
         release();
         return null;
@@ -271,18 +297,25 @@ export default function SessionView(props: SessionViewProps) {
       }
       return a;
     });
-    Promise.all([loadSessionMaterial(store, projectId, session), loadOverrides(store, projectId), opening])
-      .then(([m, o, a]) => {
+    // 教材：學習包的講義（或題目）與使用者加的教學方針；快速學習的課程簡介、共用資源與這個筆記的學習目標
+    const loading: Promise<[SessionMaterial, string]> = quickPlace
+      ? loadQuickMaterial(store, quickPlace.chapter.id, quickPlace.note.id).then((q) => {
+          if (alive) setQuick(q);
+          return [quickSessionMaterial(q, q.note ?? quickPlace.note), ""];
+        })
+      : Promise.all([loadSessionMaterial(store, projectId, session), loadOverrides(store, projectId)]).then(([m, o]) => [m, o.guidance?.[key] ?? ""]);
+    Promise.all([loading, opening])
+      .then(([[m, guidance], a]) => {
         if (!alive || !a) return;
         setMaterial(m);
-        setUserGuidance(o.guidance?.[key] ?? "");
+        setUserGuidance(guidance);
         setChat(a.chat);
         setAnnotations(a.annotations);
         // 學習目標改過（學習包更新）時，舊的涵蓋度結果作廢
         const cov = normalizeCoverage(a.coverage, m.lecture.objectives);
         attRef.current = { ...a, coverage: cov };
         setCoverage(cov);
-        setCoverageStale(!!cov && isStale(cov, a.markdown));
+        setCoverageStale(!!cov && isStale(cov, a.markdown, materialKey(m)));
         setQuizzes(a.quizzes);
         setInitial(a);
       })
@@ -314,7 +347,7 @@ export default function SessionView(props: SessionViewProps) {
     const snap: Attempt = { ...a, figures: { ...a.figures }, chat: [...a.chat], checkpoints: [...a.checkpoints], undo: boardRef.current?.undoSnapshot() ?? a.undo };
     const p = propsRef.current;
     // 當下就排進這一刷的共用佇列（版本號排到時才讀），新畫面讀取前一定會等到這一筆
-    const job = saveAttempt(p.store, p.projectId, p.session, snap, written.current, { rev: revRef, skip: () => discarded.current, closed: () => closed.current }).then(() => undefined);
+    const job = saveAttemptAt(p.store, placeDir(p.place), snap, written.current, { rev: revRef, skip: () => discarded.current, closed: () => closed.current }).then(() => undefined);
     void job.catch((e: unknown) => {
       if (e instanceof SaveConflictError) {
         // 這一刷在別處已經存了比較新的內容（例如離開後又回來寫）：舊畫面不覆蓋、不重試
@@ -364,9 +397,8 @@ export default function SessionView(props: SessionViewProps) {
 
   useEffect(() => {
     closed.current = false;
-    const { projectId, session, attempt } = propsRef.current;
     // 停止存檔（刪除前）的畫面不會再存：不算還有沒存的（第 58 輪審查：存檔失敗後刪除時關窗，一直等它）
-    propsRef.current.onHandle({ flush, discard, resume, stop: stopAi, owner: { kind: "attempt", projectId, session, attemptId: attempt.id }, saves: () => saveCount.current, pending: () => dirty.current && !discarded.current });
+    propsRef.current.onHandle({ flush, discard, resume, stop: stopAi, owner: placeOwner(propsRef.current.place), saves: () => saveCount.current, pending: () => dirty.current && !discarded.current });
     const onHide = () => {
       if (document.visibilityState === "hidden") void flush().catch(() => undefined);
     };
@@ -416,7 +448,7 @@ export default function SessionView(props: SessionViewProps) {
       if (!a) return;
       attRef.current = { ...a, coverage: c };
       setCoverage(c);
-      setCoverageStale(isStale(c, a.markdown));
+      setCoverageStale(isStale(c, a.markdown, materialRef.current ? materialKey(materialRef.current) : undefined));
       schedule();
     },
     [schedule],
@@ -441,8 +473,8 @@ export default function SessionView(props: SessionViewProps) {
       const ann = relocate(a.annotations, c.markdown);
       attRef.current = { ...a, markdown: c.markdown, checkpoints: [...c.checkpoints], annotations: ann };
       if (ann !== a.annotations) setAnnotations(ann);
-      // 涵蓋度：白板改過就標示「結果可能過時」（只在狀態改變時重繪）
-      if (a.coverage) setCoverageStale(isStale(a.coverage, c.markdown));
+      // 涵蓋度：白板（或教材）改過就標示「結果可能過時」（只在狀態改變時重繪）
+      if (a.coverage) setCoverageStale(isStale(a.coverage, c.markdown, materialRef.current ? materialKey(materialRef.current) : undefined));
       schedule();
     },
     [schedule],
@@ -505,35 +537,46 @@ export default function SessionView(props: SessionViewProps) {
     };
   }, [addFigure, getFigure]);
 
-  const subjectHint = tOr(`subject.${pack.subjectProfile}`, pack.subjectProfile);
-  /** 自然科學的學習包提供化學工具與化學模組 */
-  const chem = pack.subjectProfile === "science";
+  const subjectHint = tOr(`subject.${info.subjectProfile}`, info.subjectProfile);
+  /** 自然科學（學習包或快速學習的章節）提供化學工具與化學模組 */
+  const chem = info.subjectProfile === "science";
 
   /** 白板、圖案視窗的 AI 圖片功能（figureAi.ts：停用產圖之後什麼都不送出） */
   const figureAi: FigureAi | null = useMemo(() => makeFigureAi(ai, t("session.purposeImage"), currentImage), [ai]);
 
   /** 「📘 從講義插入」的圖片來源（本節在最前面） */
   const lectureGroups = useRef<Promise<LectureImageGroup[]> | null>(null);
-  const loadLectureGroups = useCallback(() => (lectureGroups.current ??= listLectureImages(store, projectId, pack, session.node)), [store, projectId, pack, session.node]);
+  const loadLectureGroups = useCallback(() => (lectureGroups.current ??= pack ? listLectureImages(store, projectId, pack, session.node) : Promise.resolve([])), [store, projectId, pack, session.node]);
+  /** 快速學習：「📘 插入共用資源的圖」（SPEC §8.4.4） */
+  const quickChapterId = quickPlace?.chapter.id;
   const lectureImages: LectureImageSource = useMemo(
-    () => ({ list: loadLectureGroups, load: (path) => packImageDataUrl(store, projectId, path) }),
-    [loadLectureGroups, store, projectId],
+    () => (quickChapterId ? quickLectureImages(store, quickChapterId) : { list: loadLectureGroups, load: (path) => packImageDataUrl(store, projectId, path) }),
+    [loadLectureGroups, store, projectId, quickChapterId],
   );
 
   /** 白板裡的影片（SPEC §9.2）：播放、插入（電腦的影片檔、學習包的影片、對話附件的影片） */
   const boardVideoAccess = useMemo(
-    () => boardVideo({ store, dir, chat: () => attRef.current?.chat ?? [], pack: { projectId, json: pack, node: session.node } }),
+    () => boardVideo({ store, dir, chat: () => attRef.current?.chat ?? [], pack: pack ? { projectId, json: pack, node: session.node } : undefined }),
     [store, dir, projectId, pack, session.node],
   );
 
   /** 白板上的 PDF（SPEC §11.5）：插入的存在這一刷的 documents/，對話附件裡的直接引用 */
   const boardPdfAccess = useMemo(
-    () => boardPdf({ store, dir, chat: () => attRef.current?.chat ?? [], python: () => (pythonAvailable() ? (appPythonRef.current ??= new AppPython()) : null) }),
-    [store, dir],
+    () =>
+      boardPdf({
+        store,
+        dir,
+        chat: () => attRef.current?.chat ?? [],
+        python: () => (pythonAvailable() ? (appPythonRef.current ??= new AppPython()) : null),
+        // 快速學習：本章的共用 PDF 也可以插入（複製一份到這個筆記；SPEC §8.4.4）
+        ...(quickChapterId ? { shared: async () => ({ dir: chapterDir(quickChapterId), list: await listResources(store, quickChapterId) }) } : {}),
+      }),
+    [store, dir, quickChapterId],
   );
   /** 各講有幾支影片（家教的各講清單用；學習包換了就重新讀） */
   const videoCountCache = useMemo(() => ({ value: null as Promise<Map<string, number>> | null }), [pack, projectId, store]);
   const promptLectures = async () => {
+    if (!pack) return [];
     const lectures = iterLectures(pack);
     const counts = await (videoCountCache.value ??= videoCounts(store, projectId, lectures).catch(() => new Map<string, number>()));
     return lectures.map((l) => ({ node: l.nodePath, title: l.title, videos: counts.get(l.nodePath), problems: l.problems }));
@@ -584,11 +627,18 @@ export default function SessionView(props: SessionViewProps) {
         return r;
       },
       boardVideoPath: (rel) => boardVideoAccess.boardVideoPath(rel),
-      // 從講義插入圖片：路徑相對於這一講（或學習包內的完整路徑）；點陣圖縮到長邊 1600
+      // 從講義插入圖片：路徑相對於這一講（或學習包內的完整路徑）；快速學習是共用資源的圖（/chapter/resources/<檔名>）。點陣圖縮到長邊 1600
       lectureImage: async (ref) => {
-        const hit = resolveLectureImage(await loadLectureGroups(), session.node, ref);
+        let hit: { path: string; caption: string; src: string } | null = null;
+        if (quickChapterId) {
+          const q = await quickResourceImage(store, quickChapterId, ref);
+          hit = q && { path: q.path, caption: q.caption, src: q.dataUrl };
+        } else {
+          const h = resolveLectureImage(await loadLectureGroups(), session.node, ref);
+          hit = h && { ...h, src: await packImageDataUrl(store, projectId, h.path) };
+        }
         if (!hit) return null;
-        const src = await packImageDataUrl(store, projectId, hit.path);
+        const src = hit.src;
         ensureActive(llm);
         if (src.startsWith("data:image/svg+xml")) return { path: hit.path, caption: hit.caption, dataUrl: src, ...(await imageNaturalSize(src)) };
         const r = await prepareRaster(src);
@@ -597,16 +647,33 @@ export default function SessionView(props: SessionViewProps) {
     };
   };
 
-  const promptInput = (m: SessionMaterial): SessionPromptInput => ({
+  const promptInput = (m: SessionMaterial, q: QuickMaterial | null = quick): SessionPromptInput => ({
     kind: session.kind,
-    pack: { title: pack.title, language: pack.language, subjectProfile: pack.subjectProfile, audience: pack.audience },
+    pack: q ? { title: info.title, language: info.language, subjectProfile: q.settings.subjectProfile, audience: q.settings.audience } : info,
+    ...(q ? { quick: q.prompt } : {}),
     guidance: m.guidance,
-    lecture: { title: m.lecture.title, objectives: m.lecture.objectives, body: session.kind === "notes" ? m.lecture.body : undefined, node: session.node },
+    lecture: { title: m.lecture.title, objectives: m.lecture.objectives, body: session.kind === "notes" ? m.lecture.body : undefined, node: pack ? session.node : undefined },
     problem: m.problem && { title: m.problem.title, type: m.problem.type, source: m.problem.source, question: m.problem.question, answer: m.problem.answer, guidance: m.problem.guidance },
     userGuidance,
-    chem,
-    lectures: iterLectures(pack).map((l) => ({ node: l.nodePath, title: l.title })),
+    chem: q ? q.settings.subjectProfile === "science" : chem,
+    lectures: pack ? iterLectures(pack).map((l) => ({ node: l.nodePath, title: l.title })) : undefined,
   });
+
+  /**
+   * 快速學習：重讀章節的教材（課程簡介、共用資源、其他筆記，SPEC §8.4.4）。這個筆記的學習目標以畫面上的為準
+   * （剛改的已經存好），名稱以清單上的為準。學習包的一刷照原本的教材
+   */
+  const freshMaterial = async (): Promise<{ m: SessionMaterial; q: QuickMaterial | null }> => {
+    if (!quickPlace || !material) return { m: material!, q: null };
+    const q = await loadQuickMaterial(store, quickPlace.chapter.id, quickPlace.note.id);
+    const m = quickSessionMaterial(q, { ...quickPlace.note, name: q.note?.name ?? quickPlace.note.name, objectives: material.lecture.objectives });
+    setQuick(q);
+    setMaterial(m);
+    // 教材改了：涵蓋度標示「可能過時」（提示、評分前會重新檢查）
+    const a = attRef.current;
+    if (a?.coverage) setCoverageStale(isStale(a.coverage, a.markdown, materialKey(m)));
+    return { m, q };
+  };
 
   /** 開始一輪：確認金鑰與同意。回傳連線設定與這一輪的 AbortController；不能開始時回傳 null。 */
   const begin = async (purpose: string, label?: string) => {
@@ -638,10 +705,9 @@ export default function SessionView(props: SessionViewProps) {
 
   /**
    * 紅筆批改一次（SPEC §10）：呼叫批改員、套用標記（取代上一次的）。回傳對話卡片用的摘要與文字。
-   * 失敗時丟出錯誤，什麼都不寫。
+   * 失敗時丟出錯誤，什麼都不寫。m：這一輪用的教材（家教的回合裡是那一輪重讀的，和家教同一版；第一輪複查）
    */
-  const doReview = async (conn: AiConnection, blame: LineBlame[], trigger: ReviewTrigger, focus?: string): Promise<{ summary: RedPenSummary; text: string }> => {
-    const m = material!;
+  const doReview = async (conn: AiConnection, blame: LineBlame[], trigger: ReviewTrigger, focus?: string, m: SessionMaterial = material!): Promise<{ summary: RedPenSummary; text: string }> => {
     const text = blame.map((b) => b.text).join("\n");
     const model = roleModel(conn.settings, "redPen");
     const runId = uid();
@@ -652,7 +718,7 @@ export default function SessionView(props: SessionViewProps) {
       model,
       {
         kind: session.kind,
-        language: pack.language,
+        language: info.language,
         lectureTitle: m.lecture.title,
         objectives: m.lecture.objectives,
         lectureBody: session.kind === "notes" ? m.lecture.body : undefined,
@@ -667,7 +733,7 @@ export default function SessionView(props: SessionViewProps) {
     );
     ensureActive(conn.llm);
     if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
-    updateAnnotations((a) => commitReview(a, out.marks, { id: runId, time: now, trigger, model, boardHash: boardHash(text), added: out.marks.length }));
+    updateAnnotations((a) => commitReview(a, out.marks, { id: runId, time: now, trigger, model, boardHash: boardHash(text), materialHash: materialKey(m), added: out.marks.length }));
     const summary: RedPenSummary = {
       runId,
       trigger,
@@ -677,15 +743,14 @@ export default function SessionView(props: SessionViewProps) {
     return { summary, text: `🖍 ${summaryText(out.marks)}${list ? `\n\n${list}` : ""}` };
   };
 
-  /** 涵蓋度檢查一次（SPEC §8.1）：呼叫檢查員、存下結果。失敗時丟出錯誤，什麼都不寫。 */
-  const doCoverage = async (conn: AiConnection, blame: LineBlame[], trigger: CoverageTrigger): Promise<CoverageResult> => {
-    const m = material!;
+  /** 涵蓋度檢查一次（SPEC §8.1）：呼叫檢查員、存下結果。失敗時丟出錯誤，什麼都不寫。m：這一輪用的教材（同上） */
+  const doCoverage = async (conn: AiConnection, blame: LineBlame[], trigger: CoverageTrigger, m: SessionMaterial = material!): Promise<CoverageResult> => {
     const text = blame.map((b) => b.text).join("\n");
     const model = roleModel(conn.settings, "coverage");
-    const items = await runCoverageCheck(conn.llm, model, { language: pack.language, lectureTitle: m.lecture.title, objectives: m.lecture.objectives, lectureBody: m.lecture.body, blame });
+    const items = await runCoverageCheck(conn.llm, model, { language: info.language, lectureTitle: m.lecture.title, objectives: m.lecture.objectives, lectureBody: m.lecture.body, blame });
     ensureActive(conn.llm);
     if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
-    const result: CoverageResult = { version: 1, time: new Date().toISOString(), trigger, model, boardHash: boardHash(text), items };
+    const result: CoverageResult = { version: 1, time: new Date().toISOString(), trigger, model, boardHash: boardHash(text), materialHash: materialKey(m), items };
     updateCoverage(result);
     return result;
   };
@@ -698,7 +763,9 @@ export default function SessionView(props: SessionViewProps) {
     const started = await begin(t("session.purposeCoverage"), t("coverage.running"));
     if (!started) return;
     try {
-      await doCoverage(started.conn, board.currentBlame(), "button");
+      // 快速學習：先重讀章節的教材（筆記開著時改了課程簡介也用新版；第三輪複查）
+      const { m } = await freshMaterial();
+      await doCoverage(started.conn, board.currentBlame(), "button", m);
     } catch (e) {
       if ((e as Error).name !== "AbortError") setBanner((e as Error).message);
     } finally {
@@ -713,8 +780,7 @@ export default function SessionView(props: SessionViewProps) {
   };
 
   /** 給口試官的資料：講義、白板、最近的涵蓋度與紅筆、最近幾輪對話 */
-  const examinerInput = (blame: LineBlame[]): ExaminerInput => {
-    const m = material!;
+  const examinerInput = (blame: LineBlame[], m: SessionMaterial = material!): ExaminerInput => {
     const a = attRef.current!;
     const text = blame.map((b) => b.text).join("\n");
     const recent = a.chat
@@ -723,8 +789,8 @@ export default function SessionView(props: SessionViewProps) {
       .map((x) => `${x.role === "user" ? "學生" : "家教"}：${x.text.replace(/\s+/g, " ").slice(0, 300)}`)
       .join("\n");
     return {
-      language: pack.language,
-      audience: pack.audience,
+      language: info.language,
+      audience: info.audience,
       lectureTitle: m.lecture.title,
       objectives: m.lecture.objectives,
       lectureBody: m.lecture.body,
@@ -736,7 +802,7 @@ export default function SessionView(props: SessionViewProps) {
   };
 
   /** 🙋 開始口試（按鈕，或學生在對話中要求、家教 agent 呼叫 start_quiz） */
-  const startQuiz = async (source: "button" | "agent") => {
+  const startQuiz = async (source: "button" | "agent", m?: SessionMaterial) => {
     if (session.kind !== "notes") return;
     if (activeQuiz(attRef.current?.quizzes ?? [])) {
       setChatOpen(true); // 口試還在進行：接著考
@@ -754,10 +820,13 @@ export default function SessionView(props: SessionViewProps) {
       const model = roleModel(conn.settings, "quiz");
       const id = uid();
       const now = new Date().toISOString();
-      const first = await examinerStart(conn.llm, model, examinerInput(board.currentBlame()), { id, startedAt: now, status: "active", model, questions: [] });
+      // 家教排的口試用那一輪的教材；按鈕開始的先重讀（第三輪複查）
+      const mm = m ?? (await freshMaterial()).m;
+      const first = await examinerStart(conn.llm, model, examinerInput(board.currentBlame(), mm), { id, startedAt: now, status: "active", model, questions: [] });
       ensureActive(conn.llm);
       if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
-      updateQuizzes((qs) => [...qs, newQuiz(id, model, now, first)]);
+      // 記下每一題對應的學習目標的文字（之後學習目標改了，評分不會照序號算到新的目標上；第四輪複查）
+      updateQuizzes((qs) => [...qs, newQuiz(id, model, now, first, mm.lecture.objectives)]);
       updateChat((c) => [
         ...c,
         { id: uid(), role: "assistant", text: `${t("quiz.intro", { min: MIN_QUESTIONS, max: MAX_QUESTIONS })}\n\n${examinerText({ next: first, n: 1 })}`, time: new Date().toISOString(), quiz: { id, n: 1, kind: "examiner" } },
@@ -783,11 +852,12 @@ export default function SessionView(props: SessionViewProps) {
     accepted?.();
     updateChat((c) => [...c, { id: uid(), role: "user", text, time: new Date().toISOString(), quiz: { id: q.id, n, kind: "answer" } }]);
     try {
-      const step = await examinerAnswer(conn.llm, roleModel(conn.settings, "quiz"), examinerInput(board.currentBlame()), q, text);
+      const mq = (await freshMaterial()).m;
+      const step = await examinerAnswer(conn.llm, roleModel(conn.settings, "quiz"), examinerInput(board.currentBlame(), mq), q, text);
       ensureActive(conn.llm);
       if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
       const now = new Date().toISOString();
-      updateQuizzes((qs) => qs.map((x) => (x.id === q.id ? applyAnswer(x, text, step, now) : x)));
+      updateQuizzes((qs) => qs.map((x) => (x.id === q.id ? applyAnswer(x, text, step, now, mq.lecture.objectives) : x)));
       updateChat((c) => [
         ...c,
         {
@@ -824,7 +894,7 @@ export default function SessionView(props: SessionViewProps) {
     let summary: { text: string; weak: string[] } | undefined;
     let error: string | null = null;
     try {
-      summary = await examinerSummarize(conn.llm, roleModel(conn.settings, "quiz"), examinerInput(board.currentBlame()), q);
+      summary = await examinerSummarize(conn.llm, roleModel(conn.settings, "quiz"), examinerInput(board.currentBlame(), (await freshMaterial()).m), q);
       ensureActive(conn.llm);
     } catch (e) {
       if ((e as Error).name === "AbortError") {
@@ -863,7 +933,8 @@ export default function SessionView(props: SessionViewProps) {
     if (!started) return;
     updateChat((c) => [...c, { id: uid(), role: "user", text: t("redpen.request"), mode: "review", time: new Date().toISOString() }]);
     try {
-      const r = await doReview(started.conn, blame, "button");
+      const { m } = await freshMaterial();
+      const r = await doReview(started.conn, blame, "button", undefined, m);
       updateChat((c) => [...c, { id: uid(), role: "assistant", text: r.text, time: new Date().toISOString(), redPen: r.summary }]);
     } catch (e) {
       const err = e as Error;
@@ -879,7 +950,7 @@ export default function SessionView(props: SessionViewProps) {
     if (!started) return;
     if (files.length) setBusyLabel(t("attach.saving"));
     const { conn } = started;
-    const m = material!;
+    let m = material!;
     const board = boardRef.current!;
     board.flushTyping();
     const history = historyFrom(attRef.current!.chat);
@@ -914,7 +985,10 @@ export default function SessionView(props: SessionViewProps) {
     /** 這一輪 Python 產生的檔案（outputs/ 裡的相對路徑） */
     const turnOutputs: string[] = [];
     try {
-      const input = { ...promptInput(m), lectures: await promptLectures() };
+      // 快速學習：每一輪重讀章節的教材（改了課程簡介、共用資源，下一輪就用新的；SPEC §8.4.4）
+      const fresh = await freshMaterial();
+      m = fresh.m;
+      const input = { ...promptInput(m, fresh.q ?? quick), lectures: await promptLectures() };
       const ctx = buildContext(input);
       const images = m.problem ? await imagesAsDataUrls(store, projectId, m.problem.images) : [];
       // 學生在對話中要求批改時，家教 agent 透過工具呼叫同一個紅筆批改員
@@ -926,7 +1000,8 @@ export default function SessionView(props: SessionViewProps) {
         if (!b || discarded.current) throw new DOMException(t("session.closed"), "AbortError");
         const blame = b.currentBlame();
         if (!hasReviewableLines(blame)) return "白板上還沒有學生自己寫的內容，不需要批改。請在 reply 中鼓勵學生先寫一些。";
-        const r = await doReview(conn, blame, "agent", focus);
+        // 和家教同一版的教材（快速學習每一輪重讀，見 freshMaterial）
+        const r = await doReview(conn, blame, "agent", focus, m);
         turnReview = r.summary;
         return `${r.text}\n\n（學生在白板上看得到這些紅筆。請在 reply 中引導學生先處理最重要的一個，不要直接給正確答案。）`;
       };
@@ -941,7 +1016,7 @@ export default function SessionView(props: SessionViewProps) {
       if (session.kind === "notes" && mode === "hint" && m.lecture.objectives.length && board.getText().trim()) {
         try {
           const cur = attRef.current!.coverage;
-          const cov = cur && !isStale(cur, board.getText()) ? cur : await doCoverage(conn, board.currentBlame(), "hint");
+          const cov = cur && !isStale(cur, board.getText(), materialKey(m)) ? cur : await doCoverage(conn, board.currentBlame(), "hint", m);
           coverageText = coverageForPrompt(cov);
           setLiveTrace((cur2) => [...cur2, { kind: "observation", title: t("coverage.done") }]);
         } catch (e) {
@@ -970,7 +1045,7 @@ export default function SessionView(props: SessionViewProps) {
             const verdict = await reviewContent(conn.llm, model, {
               mode: writeMode,
               kind: session.kind,
-              language: pack.language,
+              language: info.language,
               lectureTitle: m.lecture.title,
               objectives: m.lecture.objectives,
               lectureBody: m.lecture.body,
@@ -1003,7 +1078,20 @@ export default function SessionView(props: SessionViewProps) {
       };
       const vfs = new Vfs(
         [
-          courseMount(store, projectId, pack, "/course", packImage),
+          // 學習包（/course）；快速學習是這一章的課程簡介、共用資源與其他筆記（/chapter，唯讀；SPEC §8.4.4）
+          ...(pack ? [courseMount(store, projectId, pack, "/course", packImage)] : []),
+          ...(quickPlace
+            ? [
+                chapterMount({
+                  store,
+                  chapter: quickPlace.chapter,
+                  skipNote: quickPlace.note.id,
+                  records: () => loadQuickRecords(store, quickPlace.chapter.id),
+                  renderPdfPage: renderPdfPageForAi,
+                  svgToPng: (svg) => svgToPngDataUrl(stillFigureSvg(svg)),
+                }),
+              ]
+            : []),
           thisMount({ store, dir, chat: () => attRef.current?.chat ?? [], assistant: "家教", attachments: () => all, renderPdfPage: renderPdfPageForAi }),
           outputsMount(store, dir),
           documentsMount(store, dir, { renderPdfPage: renderPdfPageForAi }),
@@ -1031,7 +1119,8 @@ export default function SessionView(props: SessionViewProps) {
       const sem = semanticConfig(conn.settings);
       if (sem) {
         if (saved.length) void warmVectors(store, vfs, "/this/attachments", sem, guardedEmbed(sem));
-        if (await packIndexReady(store, projectId, sem)) host.semanticSearch = (args) => semanticSearch(store, vfs, args, sem, guardedEmbed(sem), conn.llm.signal);
+        // 快速學習沒有要先建的學習包索引：共用資源、其他筆記和附件一樣，查詢時補算向量
+        if (quickPlace || (await packIndexReady(store, projectId, sem))) host.semanticSearch = (args) => semanticSearch(store, vfs, args, sem, guardedEmbed(sem), conn.llm.signal);
       }
       // AI 塗鴉牆：讀不到時這一輪不提供（免得 AI 以為是空的、整理時蓋掉原本的內容）
       let scratchpad: string | undefined;
@@ -1079,14 +1168,15 @@ export default function SessionView(props: SessionViewProps) {
         redPen: redPen || undefined,
         imageGen: !!conn.settings.imageModel.trim(),
         coverage: coverageText,
-        quiz: lastQuiz ? quizForPrompt(lastQuiz) : undefined,
+        quiz: lastQuiz ? quizForPrompt(lastQuiz, m.lecture.objectives) : undefined,
         attachments: att?.text || undefined,
         userImages: att?.images,
         scratchpad,
         contextLimit: conn.settings.contextLimit,
         memory,
         host,
-        chem,
+        // 工具清單和 system prompt 用同一個科目（快速學習每一輪重讀章節的設定；第二輪複查：原本用畫面那一次的科目）
+        chem: !!input.chem,
         onTrace: (item) => {
           turnTrace.push(item);
           setLiveTrace((cur) => [...cur, item]);
@@ -1100,12 +1190,17 @@ export default function SessionView(props: SessionViewProps) {
     } finally {
       end();
     }
-    if (startQuizAfter) await startQuiz("agent");
+    if (startQuizAfter) await startQuiz("agent", m);
   };
 
   const assess = async () => {
     const board = boardRef.current;
     if (!board) return;
+    // 快速學習的筆記沒有學習目標時不能評分（教學筆記的評分看學習目標的涵蓋度；SPEC §8.4.3）
+    if (quickPlace && !material?.lecture.objectives.length) {
+      setBanner(t("quick.assessNeedsObjectives"));
+      return;
+    }
     board.flushTyping();
     const blame = board.currentBlame();
     if (!blame.some((b) => b.text.trim())) {
@@ -1115,18 +1210,21 @@ export default function SessionView(props: SessionViewProps) {
     const started = await begin(t("session.purposeAssess"), t("assess.running"));
     if (!started) return;
     const { conn } = started;
-    const m = material!;
+    let m = material!;
     updateChat((c) => [...c, { id: uid(), role: "user", text: t("assess.request"), mode: "assess", time: new Date().toISOString() }]);
     try {
+      // 快速學習：評分前重讀章節的教材（批改、涵蓋度、評分員都用這一版；第二輪複查）
+      m = (await freshMaterial()).m;
       // 評分前先用紅筆批改、檢查涵蓋度（兩個同時跑；白板在上次之後沒變就沿用）；任何一個失敗就不評分（fail-closed）
       const reviewable = hasReviewableLines(blame);
       const text = board.getText();
-      const needRed = reviewable && needsReview(attRef.current!.annotations, text);
+      // 白板或教材改過就重新批改（第三輪複查：原本只看白板）
+      const needRed = reviewable && needsReview(attRef.current!.annotations, text, materialKey(m));
       const curCov = attRef.current!.coverage;
-      const needCov = session.kind === "notes" && m.lecture.objectives.length > 0 && (!curCov || isStale(curCov, text));
+      const needCov = session.kind === "notes" && m.lecture.objectives.length > 0 && (!curCov || isStale(curCov, text, materialKey(m)));
       if (needRed || needCov) {
         setBusyLabel(t(needRed && needCov ? "assess.preparing" : needRed ? "assess.reviewing" : "assess.covering"));
-        const [r] = await Promise.all([needRed ? doReview(conn, blame, "assess") : Promise.resolve(null), needCov ? doCoverage(conn, blame, "assess") : Promise.resolve(null)]);
+        const [r] = await Promise.all([needRed ? doReview(conn, blame, "assess", undefined, m) : Promise.resolve(null), needCov ? doCoverage(conn, blame, "assess", m) : Promise.resolve(null)]);
         if (r) updateChat((c) => [...c, { id: uid(), role: "assistant", text: `${t("redpen.beforeAssess")}\n\n${r.text}`, time: new Date().toISOString(), redPen: r.summary }]);
         setBusyLabel(t("assess.running"));
       }
@@ -1151,14 +1249,17 @@ export default function SessionView(props: SessionViewProps) {
         structure,
         redPen: reviewable ? marksForPrompt(ann, board.getText()) : undefined,
         coverage: cov?.items,
-        quiz: lastQuiz && { text: quizForPrompt(lastQuiz), correctObjectives: correctObjectives(lastQuiz), questions: answered(lastQuiz).length },
+        // 口試答對的目標照當時記下的文字對到現在的學習目標（改掉的不算；第四輪複查）
+        quiz: lastQuiz && { text: quizForPrompt(lastQuiz, m.lecture.objectives), correctObjectives: correctObjectives(lastQuiz, m.lecture.objectives), questions: answered(lastQuiz).length },
       });
       const counts = countMarks(shownMarks);
       const rec: AssessmentRecord = {
         id: uid(),
         deviceId: await getDeviceId(store),
-        projectId,
-        packVersion: pack.version,
+        // 快速學習：專案 id 是章節 id，節點與這一刷都是筆記（SPEC §8.4.8）
+        projectId: quickPlace ? quickPlace.chapter.id : projectId,
+        ...(quickPlace ? { source: "quick" as const } : {}),
+        packVersion: pack?.version ?? "",
         nodePath: session.node,
         sessionKind: session.kind,
         ...(session.pid ? { problemId: session.pid } : {}),
@@ -1193,6 +1294,49 @@ export default function SessionView(props: SessionViewProps) {
     }
   };
 
+  // ---- 快速學習：學習目標（SPEC §8.4.3）----
+  /** 存學習目標；改了之後舊的涵蓋度結果作廢（目標對不上了，和學習包更新時一樣） */
+  const saveObjectives = async (list: string[]) => {
+    if (!quickPlace || !material) return;
+    const saved = await setNoteObjectives(store, quickPlace.chapter.id, quickPlace.note.id, list);
+    setMaterial((m) => (m ? { ...m, lecture: { ...m.lecture, objectives: saved } } : m));
+    propsRef.current.onQuickNoteChanged?.();
+    const a = attRef.current;
+    if (a?.coverage && !normalizeCoverage(a.coverage, saved)) {
+      attRef.current = { ...a, coverage: null };
+      setCoverage(null);
+      setCoverageStale(false);
+    }
+  };
+
+  /** 🪄 請 AI 擬學習目標：和 AI 回答一樣鎖定、可以按 ⏹；結果放進編輯框，學生按「儲存」才存 */
+  const draftObjectivesTurn = async (): Promise<string[] | null> => {
+    const board = boardRef.current;
+    if (!quickPlace || !board) return null;
+    board.flushTyping();
+    const started = await begin(t("quick.purposeDraft"), t("quick.drafting"));
+    if (!started) return null;
+    try {
+      const { q } = await freshMaterial();
+      const qm = q ?? quick;
+      if (!qm) return null;
+      const list = await draftObjectives(started.conn.llm, started.conn.settings.agentModel, {
+        chapter: info.title,
+        note: qm.note?.name ?? quickPlace.note.name,
+        audience: qm.settings.audience,
+        quick: qm.prompt,
+        board: board.getText(),
+      });
+      ensureActive(started.conn.llm);
+      return discarded.current ? null : list;
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") setBanner((e as Error).message);
+      return null;
+    } finally {
+      end();
+    }
+  };
+
   // ---- 快捷按鈕（口試中全部停用）----
   const quiz = activeQuiz(quizzes);
   const baseActions: QuickAction[] =
@@ -1203,7 +1347,8 @@ export default function SessionView(props: SessionViewProps) {
           { id: "hint", icon: "💡", label: t("notes.hint") },
           { id: "review", icon: "🖍", label: t("redpen.button"), title: t("redpen.tip") },
           { id: "quiz", icon: "🙋", label: t("notes.quiz"), title: t("notes.quizTip") },
-          { id: "assess", icon: "📝", label: t("assess.button") },
+          // 快速學習的筆記沒有學習目標時不能評分（SPEC §8.4.3）
+          { id: "assess", icon: "📝", label: t("assess.button"), ...(quickPlace && !material?.lecture.objectives.length ? { disabled: true, title: t("quick.assessNeedsObjectives") } : {}) },
         ]
       : [
           { id: "hint", icon: "💡", label: t("problem.hint") },
@@ -1243,7 +1388,21 @@ export default function SessionView(props: SessionViewProps) {
       <PaneDivider which="chat" />
       <div className="session-main">
         <div className="session-bar">
-          {session.kind === "notes" ? (
+          {quickPlace ? (
+            <QuickNotesHeader
+              name={quickPlace.note.name}
+              intro={quick?.intro ?? ""}
+              objectives={material.lecture.objectives}
+              coverage={coverage}
+              coverageStale={coverageStale}
+              busy={busy}
+              quizActive={!!quiz}
+              onCheck={() => void checkCoverage()}
+              onJumpLine={jumpToLine}
+              onSave={saveObjectives}
+              onDraft={draftObjectivesTurn}
+            />
+          ) : session.kind === "notes" ? (
             <NotesHeader
               store={store}
               projectId={projectId}
@@ -1282,7 +1441,7 @@ export default function SessionView(props: SessionViewProps) {
           </div>
         )}
         <Whiteboard
-          workspaceKey={`${key}@${attempt.id}`}
+          workspaceKey={placeKey(place)}
           initialText={initial.markdown}
           initialCheckpoints={initial.checkpoints}
           initialUndo={initial.undo}
@@ -1306,7 +1465,7 @@ export default function SessionView(props: SessionViewProps) {
       <ChatPanel
         title={`🤖 ${t("session.tutor")}`}
         subtitle={session.kind === "notes" ? t("notes.chatSub") : t("problem.chatSub")}
-        intro={session.kind === "notes" ? <NotesIntro /> : <ProblemIntro />}
+        intro={session.kind === "notes" ? <NotesIntro quick={!!quickPlace} /> : <ProblemIntro />}
         messages={chat}
         summary={summary}
         busy={busy}
@@ -1353,10 +1512,10 @@ export default function SessionView(props: SessionViewProps) {
   );
 }
 
-function NotesIntro() {
+function NotesIntro({ quick }: { quick?: boolean }) {
   return (
     <>
-      <p>{t("notes.intro1")}</p>
+      <p>{t(quick ? "quick.chatIntro" : "notes.intro1")}</p>
       <ul>
         <li>🎓 {t("notes.introTeach")}</li>
         <li>🧑‍🏫 {t("notes.introFeynman")}</li>

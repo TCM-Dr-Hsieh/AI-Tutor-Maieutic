@@ -373,7 +373,7 @@ export default function Whiteboard(p: WhiteboardProps) {
               }}
             />
           </label>
-          {p.lectureImages && tb("📘 從講義插入", "從這個專案的講義挑一張圖插入", () => imagesRef.current?.openLecturePicker())}
+          {p.lectureImages && tb(p.lectureImages.label ?? "📘 從講義插入", p.lectureImages.tip ?? "從這個專案的講義挑一張圖插入", () => imagesRef.current?.openLecturePicker())}
           {p.video && tb("🎬 影片", "插入影片：電腦裡的影片檔、這一講的影片、對話附件的影片、線上影片網址（也可以把影片檔拖到白板上）", () => setDialog({ type: "video" }))}
           {p.pdf && tb("📄 插入 PDF", "插入 PDF（老師的講義等）：放頁面（可以在上面手寫）、轉成文字、框選一塊，或只放連結（也可以把 PDF 檔拖到白板上）", () => pdfRef.current?.openPicker())}
           {tb("⧉ 工具圖", "流程圖、心智圖、樹狀圖…（Mermaid）", () => setDialog({ type: "mermaid" }))}

@@ -26,6 +26,10 @@ export interface CollectedAttempt {
   readFile?(rel: string): Promise<Uint8Array>;
   /** 這一刷資料夾裡的影片（白板影片、影片附件）：截圖、複製 */
   media?: AttemptMedia;
+  /** 只有白板（快速學習的課程簡介）：完整版也不寫 chat.md、analysis.md，PDF 不列評分 */
+  boardOnly?: boolean;
+  /** 完整版另外附上的檔案（快速學習的共用資源原檔：學習資源/<檔名>），路徑相對於這一刷的資料夾 */
+  files?: Array<{ to: string; read(): Promise<Uint8Array> }>;
 }
 
 /**
@@ -216,7 +220,21 @@ export async function exportMarkdown(opts: {
     }
     await sink.write(`${dir}/note.md`, lines.join("\n"));
     for (const f of files) if (!dropped.has(f.path)) await sink.write(`${dir}/${f.path}`, f.data);
-    if (full) {
+    if (full && items[i].files?.length) {
+      // 快速學習的共用資源原檔（SPEC §8.4.6）：同名的加編號；讀不到的列出來
+      const taken = new Set<string>();
+      for (const f of items[i].files!) {
+        let to = f.to;
+        for (let n = 2; taken.has(to.toLowerCase()); n++) to = f.to.replace(/(\.[^./]+)?$/, (ext) => `（${n}）${ext}`);
+        taken.add(to.toLowerCase());
+        try {
+          await sink.write(`${dir}/${to}`, await f.read());
+        } catch (e) {
+          warnings.push(`${dir}：${to.split("/").pop()} 沒有匯出（${reasonOf(e)}）`);
+        }
+      }
+    }
+    if (full && !items[i].boardOnly) {
       const title = [...unit.crumbs, meta.name].join(" › ");
       // 對話附件（含手寫圖）放在 appendix/，chat.md 用連結指過去（SPEC §14.2）
       const links = new Map<string, string>();

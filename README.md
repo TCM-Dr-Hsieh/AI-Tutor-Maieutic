@@ -4,6 +4,8 @@
 
 > Maieutic（產婆術）：蘇格拉底不直接給答案，而是用提問引導學生自己「生出」理解。
 
+沒有學習包也能學：左欄的 **⚡ 快速學習** 可以自己建章節、寫課程簡介、匯入手上的文件，再開學習筆記和 AI 一起學（SPEC §8.4）。
+
 完整規格見 [SPEC.md](SPEC.md)。
 
 ## 目前進度
@@ -25,7 +27,8 @@ src/
   export/                  匯出 Markdown（資料夾或 .zip）與 PDF（列印版面）
   session/                 每一刷的儲存、學習包內容讀取、評分（程式計算＋LLM 評分員）與評分紀錄
   chem/                    化學：RDKit 引擎、反應式與機構圖的畫法、化學編輯視窗（Ketcher）、3D 模型、PubChem 名稱查詢、結構答案
-  agent/                   AI 家教：ReAct 迴圈、工具、system prompt 模組（教學筆記／經典題目）
+  quick/                   快速學習：章節、筆記、共用學習資源、AI 的教材與預算、章節主頁
+  agent/                   AI 家教：ReAct 迴圈、工具、system prompt 模組（教學筆記／經典題目／快速學習）
   editor/ figure/          白板編輯器（逐行來源、diff 點）與圖案
   pack/                    學習包格式：型別、Markdown 解析、檢查器、匯入來源
   projects/                專案（匯入的學習包）

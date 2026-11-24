@@ -4,6 +4,7 @@
  * 檢查點 2：專案樹、麵包屑、講義、教學影片。
  * 檢查點 3：教學筆記與經典題目的 session（白板＋AI 家教、多刷）、評分與「已完成(n)」。
  * M3 檢查點 6：學習總導師（左欄最上方；對話、學習者畫像、跳到節點的連結）。
+ * 快速學習（SPEC §8.4）：沒有學習包，自訂章節、課程簡介、共用學習資源、學習筆記。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -19,7 +20,11 @@ import { filesFromZip } from "../pack/sources";
 import type { PackFiles } from "../pack/validate";
 import { loadProjectIndex } from "../projects/projectIndex";
 import { deleteProject, listProjects, setLastNav, touchProject, type ProjectInfo } from "../projects/projects";
-import { latestScores, loadRecords, type AssessmentRecord } from "../session/analytics";
+import { latestScores, loadQuickRecords, loadRecords, type AssessmentRecord } from "../session/analytics";
+import QuickView from "../quick/QuickView";
+import { collectQuick } from "../quick/export";
+import { forgetIntroDraft, hasLeftIntros, resaveLeftIntros } from "../quick/introSave";
+import { createChapter, createNote, deleteChapter, deleteNote, listChapters, listNotes, renameChapter, renameNote, type ChapterMeta, type QuickNoteMeta } from "../quick/store";
 import { attemptDir, attemptsIndexPath, createAttempt, createAttemptIfEmpty, deleteAttempt, hasLeftToResave, listAttempts, onLeftUnsaved, renameAttempt, resaveLeftUnsaved, setLastAttempt } from "../session/attempts";
 import { sessionKey, type AttemptMeta, type SessionRef } from "../session/types";
 import { getStore } from "../storage";
@@ -31,7 +36,7 @@ import { flushUntilClean, leaveDeletedConversation, listApplier, openExistingCon
 import { saveEverything, type SaveAllDeps } from "./saveEverything";
 import { deleteWithView } from "./deleteWithView";
 import { ConsentDeclinedError, type AiAccess, type AiConnection } from "./ai";
-import AppSidebar from "./AppSidebar";
+import AppSidebar, { type QuickTarget } from "./AppSidebar";
 import ConfirmDialog from "./ConfirmDialog";
 import ExportDialog, { type ExportSource } from "./ExportDialog";
 import { scopeLabel } from "../export/paths";
@@ -40,7 +45,7 @@ import OrphanView from "./OrphanView";
 import { findOrphanSessions, type OrphanSession } from "../session/orphans";
 import PaneDivider, { applyLayout, loadLayout, saveLayout } from "./PaneDivider";
 import ProfileEditor from "../mentor/ProfileEditor";
-import { parseGoLink } from "../mentor/data";
+import { parseGoLink, parseQuickLink } from "../mentor/data";
 import { collectConversation } from "../mentor/export";
 import { reportPrompt, type MentorAction } from "../mentor/prompt";
 import {
@@ -71,7 +76,9 @@ type Dialog =
   | { kind: "export" }
   | { kind: "delete"; project: ProjectInfo }
   | { kind: "deleteAttempt"; session: SessionRef; id: string; name: string }
-  | { kind: "deleteConversation"; id: string; name: string };
+  | { kind: "deleteConversation"; id: string; name: string }
+  | { kind: "deleteChapter"; id: string; name: string }
+  | { kind: "deleteNote"; chapterId: string; id: string; name: string };
 
 /** 報告對話的名稱「<專案> 完整分析 11/18」：名稱最多 40 字，太長時縮短專案名稱、保留後面的日期 */
 function reportName(title: string, date: string): string {
@@ -131,9 +138,10 @@ export default function App() {
       flush: () => sessionHandle.current?.flush() ?? Promise.resolve(),
       waitAll: waitForAllSaves,
       pending: () => sessionHandle.current?.pending() ?? false,
-      saveLeft: (stopped) => resaveLeftUnsaved(store, stopped),
+      // 已經離開的白板，以及章節主頁的課程簡介（快速學習；第一輪複查）
+      saveLeft: async (stopped) => [...(await resaveLeftUnsaved(store, stopped)), ...(await resaveLeftIntros(store, stopped))],
       // 正在刪除、已經刪除的不算（第 58 輪審查）
-      leftover: hasLeftToResave,
+      leftover: () => hasLeftToResave() || hasLeftIntros(),
     }),
     [store],
   );
@@ -209,6 +217,16 @@ export default function App() {
   const [orphanOpen, setOrphanOpen] = useState<{ o: OrphanSession; attempt: AttemptMeta } | null>(null);
   /** 📋 開的新對話：打開後自動送出的訊息 */
   const [mentorAuto, setMentorAuto] = useState<{ id: string; text: string; mode: MentorAction } | null>(null);
+  /** 快速學習開著的畫面（null = 沒有開著；SPEC §8.4） */
+  const [quick, setQuick] = useState<QuickTarget | null>(null);
+  const [chapters, setChapters] = useState<ChapterMeta[]>([]);
+  /** 章節清單讀過了（之前是空的不代表沒有章節） */
+  const [chaptersReady, setChaptersReady] = useState(false);
+  /** 目前章節的筆記與評分紀錄 */
+  const [quickNotes, setQuickNotes] = useState<{ chapterId: string; list: QuickNoteMeta[] } | null>(null);
+  const [quickRecords, setQuickRecords] = useState<{ chapterId: string; list: AssessmentRecord[] } | null>(null);
+  const quickChapterId = quick?.kind === "chapter" ? quick.id : quick?.kind === "note" ? quick.chapterId : null;
+  const quickKey = quick ? `${quick.kind}:${quickChapterId ?? ""}:${quick.kind === "note" ? quick.noteId : ""}` : "";
 
   const refresh = useCallback(async () => {
     try {
@@ -328,6 +346,7 @@ export default function App() {
     (next: NavTarget) => {
       if (aiBusyRef.current) return;
       setMentor(null);
+      setQuick(null);
       setOrphanOpen(null);
       retarget(next);
       closeDrawer();
@@ -345,7 +364,7 @@ export default function App() {
   const viewSeq = useRef(0);
   useLayoutEffect(() => {
     viewSeq.current += 1;
-  }, [currentId, targetKey, mentor, orphanOpen]);
+  }, [currentId, targetKey, mentor, orphanOpen, quickKey]);
   /**
    * 畫面上開著的總導師對話：刪除後要不要換走、拿掉新對話前還開不開著都看它。
    * 換對話的地方當下就改（排在後面的切換不用等畫面重畫），其他換畫面的地方畫好時改
@@ -405,6 +424,7 @@ export default function App() {
   const selectProject = (id: string) => {
     if (aiBusyRef.current) return;
     setMentor(null);
+    setQuick(null);
     setOrphanOpen(null);
     setCurrentId(id);
     setTarget(HOME);
@@ -539,6 +559,7 @@ export default function App() {
   const showConversation = (id: string) => {
     shownConversation.current = id;
     setOrphanOpen(null);
+    setQuick(null);
     setMentor({ kind: "conversation", id });
     closeDrawer();
     void setLastConversation(store, id);
@@ -594,16 +615,36 @@ export default function App() {
     }
   };
 
-  /** 📋：開一個新對話產生這個專案的報告（自動命名「<專案> 完整分析 11/18」） */
+  /** 📋：開一個新對話產生這個專案（或快速學習的章節：quick/<章節 id>）的報告（自動命名「<專案> 完整分析 11/18」） */
   const mentorReport = (projectId: string) => {
     const p = projects?.find((x) => x.id === projectId);
-    const title = p?.pack?.title ?? projectId;
+    const c = projectId.startsWith("quick/") ? chapters.find((x) => `quick/${x.id}` === projectId) : undefined;
+    const title = c?.name ?? p?.pack?.title ?? projectId;
     void newConversation(reportName(title, shortDate(new Date())), { text: reportPrompt(title, projectId), mode: "report" });
   };
 
   /** 對話裡的連結 #go/<專案 id>/<節點代碼>：切到那個專案、跳到那個位置 */
   const followLink = (href: string) => {
     if (aiBusyRef.current) return;
+    // 這是第幾次點連結：快速學習的連結要先讀清單，讀完時後來又點了別的連結就不切過去（照最後點的那一次；第三輪複查）
+    const linkTicket = ++linkSeq.current;
+    // 快速學習：#quick/<章節 id>（章節主頁）、#quick/<章節 id>/<筆記 id>（筆記；SPEC §8.4.5）
+    const q = parseQuickLink(href);
+    if (q) {
+      // 讀清單的時候換了畫面、開始了 AI：不切過去，也不報錯（第二輪複查：晚到的結果切走了後來打開的章節）
+      const valid = switchGuard();
+      void (async () => {
+        const list = await reloadChapters();
+        const found = list.some((c) => c.id === q.chapterId);
+        // 正在刪除、已經刪除的筆記不算（第二輪複查：等的時候刪掉了，開到不存在的筆記）
+        const notes = found && q.noteId ? (await listNotes(store, q.chapterId)).filter((n) => !removingNotes.current.has(n.id)) : [];
+        if (linkTicket !== linkSeq.current || !valid()) return;
+        if (!found || (q.noteId && !notes.some((n) => n.id === q.noteId))) throw new Error(t("quick.linkMissing"));
+        openQuick(q.noteId ? { kind: "note", chapterId: q.chapterId, noteId: q.noteId } : { kind: "chapter", id: q.chapterId });
+        // 讀不到清單也一樣：已經不是最後點的那一次、畫面換了，就不報錯（第四輪複查）
+      })().catch((e: unknown) => linkTicket === linkSeq.current && valid() && setError((e as Error).message));
+      return;
+    }
     const link = parseGoLink(href);
     const p = link && projects?.find((x) => x.id === link.projectId);
     const next = link && parseNavKey(link.code);
@@ -612,6 +653,7 @@ export default function App() {
       return;
     }
     setMentor(null);
+    setQuick(null);
     if (p.id !== currentId) {
       setCurrentId(p.id);
       setAttempts(null);
@@ -675,6 +717,170 @@ export default function App() {
 
   const currentConversation = mentor?.kind === "conversation" ? conversations.find((c) => c.id === mentor.id) : undefined;
 
+  // ---- 快速學習（SPEC §8.4）----
+  /**
+   * 正在刪除、已經刪除的章節與筆記：讀回來的清單不放回去；章節清單照開始讀的順序放上去，比較早開始讀的晚回來不蓋掉
+   * （第一輪複查：刪除前開始讀的清單比較晚回來，已刪的章節又出現在左欄；做法和總導師的對話清單一樣）
+   */
+  const removingChapters = useRef(new Set<string>());
+  const removingNotes = useRef(new Set<string>());
+  const [chapterList] = useState(() =>
+    listApplier<ChapterMeta>(
+      () => removingChapters.current,
+      (list) => {
+        setChapters(list);
+        setChaptersReady(true);
+      },
+    ),
+  );
+  const reloadChapters = useCallback(async () => {
+    const seq = chapterList.start();
+    await ready;
+    return chapterList.finish(seq, await listChapters(store));
+  }, [ready, store, chapterList]);
+  useEffect(() => {
+    void reloadChapters().catch((e: unknown) => setError((e as Error).message));
+  }, [reloadChapters]);
+
+  /** 畫面上是哪一章（重讀筆記清單的結果只放到它還在畫面上的時候） */
+  const shownChapter = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    shownChapter.current = quickChapterId;
+  }, [quickChapterId]);
+  /** 筆記清單：照開始讀的順序放上去（比較早開始讀的晚回來不蓋掉），只放到那一章還在畫面上的時候；刪掉的不放回去 */
+  const notesRead = useRef({ started: 0, applied: 0 });
+  const readQuickNotes = async (chapterId: string, still: () => boolean = () => true) => {
+    const seq = ++notesRead.current.started;
+    await ready;
+    const list = (await listNotes(store, chapterId)).filter((n) => !removingNotes.current.has(n.id));
+    if (still() && seq > notesRead.current.applied && shownChapter.current === chapterId) {
+      notesRead.current.applied = seq;
+      setQuickNotes({ chapterId, list });
+    }
+    return list;
+  };
+  const reloadQuickNotes = (chapterId: string) => readQuickNotes(chapterId);
+  // 換章節時讀筆記清單與評分紀錄
+  useEffect(() => {
+    if (!quickChapterId) return;
+    let cancelled = false;
+    setQuickNotes((cur) => (cur?.chapterId === quickChapterId ? cur : null));
+    readQuickNotes(quickChapterId, () => !cancelled).catch((e: unknown) => !cancelled && setError((e as Error).message));
+    loadQuickRecords(store, quickChapterId)
+      .then((list) => !cancelled && setQuickRecords({ chapterId: quickChapterId, list }))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, store, quickChapterId]);
+  /** 筆記 id → 最近一次的分數 */
+  const quickScores = useMemo(() => {
+    const m = new Map<string, number>();
+    if (quickRecords && quickRecords.chapterId === quickChapterId) for (const r of quickRecords.list) if (r.source === "quick") m.set(r.nodePath, r.score);
+    return m;
+  }, [quickRecords, quickChapterId]);
+
+  /** 最近一次點的連結（followLink） */
+  const linkSeq = useRef(0);
+
+  /** 打開快速學習的某個畫面（使用者點了左欄、連結）：關掉總導師、已移除的節點。AI 工作中不能切換 */
+  const openQuick = (next: QuickTarget) => {
+    if (aiBusyRef.current) return;
+    setMentor(null);
+    setOrphanOpen(null);
+    setQuick(next);
+    closeDrawer();
+  };
+
+  /** 「⚡ 快速學習」：打開首頁（說明、章節清單） */
+  const openQuickHome = () => {
+    openQuick({ kind: "home" });
+    void reloadChapters().catch((e: unknown) => setError((e as Error).message));
+  };
+
+  /** ＋ 新章節：建立後打開它的主頁 */
+  const creatingQuick = useRef(false);
+  const newChapter = async () => {
+    if (aiBusyRef.current || creatingQuick.current) return;
+    const valid = switchGuard();
+    creatingQuick.current = true;
+    try {
+      const c = await createChapter(store);
+      await reloadChapters();
+      if (valid()) openQuick({ kind: "chapter", id: c.id });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      creatingQuick.current = false;
+    }
+  };
+
+  /** ＋ 新筆記：建立後打開它 */
+  const newNote = async (chapterId: string) => {
+    if (aiBusyRef.current || creatingQuick.current) return;
+    const valid = switchGuard();
+    creatingQuick.current = true;
+    try {
+      const n = await createNote(store, chapterId);
+      await reloadQuickNotes(chapterId);
+      if (valid()) openQuick({ kind: "note", chapterId, noteId: n.id });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      creatingQuick.current = false;
+    }
+  };
+
+  const confirmDeleteChapter = async (id: string) => {
+    const isCurrent = quickChapterId === id;
+    // 這一章的筆記或主頁開著：先停止它的存檔（確認時就取 handle，之後畫面換了也不會停錯）
+    const h = handleFor((o) => (o.kind === "quickNote" || o.kind === "quickChapter") && o.chapterId === id);
+    // 刪除開始後讀回來的清單不放回這一章（刪掉了就一直不放；沒刪成才拿掉）
+    removingChapters.current.add(id);
+    setBusy(true);
+    try {
+      noteLeftover(await deleteWithView(h, () => deleteChapter(store, id), true));
+      forgetIntroDraft(id);
+      setChapters((cs) => cs.filter((c) => c.id !== id));
+      if (isCurrent) {
+        setQuick((cur) => (cur && cur.kind !== "home" ? { kind: "home" } : cur));
+        setQuickNotes(null);
+      }
+      void reloadChapters().catch((e: unknown) => setError((e as Error).message));
+    } catch (e) {
+      removingChapters.current.delete(id);
+      void reloadChapters().catch(() => undefined);
+      showDeleteNotice(toError(e).message);
+    } finally {
+      setBusy(false);
+      setDialog(null);
+    }
+  };
+
+  const confirmDeleteNote = async (chapterId: string, id: string) => {
+    const isCurrent = quick?.kind === "note" && quick.noteId === id;
+    const h = handleFor((o) => o.kind === "quickNote" && o.noteId === id);
+    removingNotes.current.add(id);
+    setBusy(true);
+    try {
+      noteLeftover(await deleteWithView(h, () => deleteNote(store, chapterId, id)));
+      setQuickNotes((cur) => (cur?.chapterId === chapterId ? { chapterId, list: cur.list.filter((n) => n.id !== id) } : cur));
+      // 刪掉的是開著的筆記：回到章節主頁
+      if (isCurrent) setQuick({ kind: "chapter", id: chapterId });
+      void reloadQuickNotes(chapterId).catch((e: unknown) => setError((e as Error).message));
+    } catch (e) {
+      removingNotes.current.delete(id);
+      void reloadQuickNotes(chapterId).catch(() => undefined);
+      showDeleteNotice(toError(e).message);
+    } finally {
+      setBusy(false);
+      setDialog(null);
+    }
+  };
+
+  const currentChapter = quickChapterId ? chapters.find((c) => c.id === quickChapterId) : undefined;
+  const currentQuickNote = quick?.kind === "note" && quickNotes?.chapterId === quick.chapterId ? quickNotes.list.find((n) => n.id === quick.noteId) : undefined;
+
   /**
    * 匯出前先把還沒存的內容全部存好（目前這一刷含打字中的內容、剛才離開沒存成功的白板），才不會讀到舊檔；
    * 和關窗前同一套（第 57 輪審查：原本存一次畫面、重存一次就匯出，白板還沒讀完時畫面接手的新行沒存，匯出少了它）
@@ -684,8 +890,21 @@ export default function App() {
     if (problem) throw new Error(`還有內容沒存好，所以先不匯出（避免匯出舊的內容）：${problem}`);
   };
 
-  /** 匯出的範圍：總導師的對話、已移除的節點的某一刷，或專案裡選取的節點 */
-  const exportSource: ExportSource | null = orphanOpen && current && pack
+  /** 匯出的範圍：快速學習的章節或筆記、總導師的對話、已移除的節點的某一刷，或專案裡選取的節點 */
+  const quickExport: ExportSource | null = currentChapter
+    ? currentQuickNote
+      ? {
+          title: currentChapter.name,
+          scope: `${t("quick.side")}：${currentChapter.name} › ${currentQuickNote.name}`,
+          prepare: flushNow,
+          collect: () => collectQuick(store, currentChapter, currentQuickNote.id),
+          wider: { label: t("quick.exportChapter"), scope: `${t("quick.side")}：${currentChapter.name}`, collect: () => collectQuick(store, currentChapter) },
+        }
+      : quick?.kind === "chapter"
+        ? { title: currentChapter.name, scope: `${t("quick.side")}：${currentChapter.name}`, prepare: flushNow, collect: () => collectQuick(store, currentChapter) }
+        : null
+    : null;
+  const exportSource: ExportSource | null = quick ? quickExport : orphanOpen && current && pack
     ? {
         title: pack.title,
         scope: `${t("orphan.short")}：${orphanOpen.o.label} › ${orphanOpen.attempt.name}`,
@@ -789,13 +1008,14 @@ export default function App() {
         projects={projects ?? []}
         currentId={currentId}
         tree={tree}
-        selectedKey={mentor || orphanOpen ? "" : navKey(target)}
+        selectedKey={mentor || orphanOpen || quick ? "" : navKey(target)}
         orphans={{
           list: orphans,
           active: orphanOpen ? `${orphanOpen.o.label}@${orphanOpen.attempt.id}` : undefined,
           onSelect: (o, a) => {
             if (aiBusyRef.current) return;
             setMentor(null);
+            setQuick(null);
             setOrphanOpen({ o, attempt: a });
             closeDrawer();
           },
@@ -833,6 +1053,7 @@ export default function App() {
           onProfile: () => {
             if (aiBusyRef.current) return;
             setOrphanOpen(null);
+            setQuick(null);
             setMentor({ kind: "profile" });
             closeDrawer();
           },
@@ -841,9 +1062,28 @@ export default function App() {
           onRename: (id, name) => void renameConversation(store, id, name).then(reloadConversations).catch((e: unknown) => setError((e as Error).message)),
           onDelete: (id, name) => !aiBusyRef.current && setDialog({ kind: "deleteConversation", id, name }),
         }}
+        quick={{
+          active: quick,
+          chapters,
+          notes: quickNotes,
+          scores: quickScores,
+          onOpen: openQuickHome,
+          onChapter: (id) => openQuick({ kind: "chapter", id }),
+          onNote: (chapterId, noteId) => openQuick({ kind: "note", chapterId, noteId }),
+          onNewChapter: () => void newChapter(),
+          onNewNote: (chapterId) => void newNote(chapterId),
+          onRenameChapter: (id, name) => void renameChapter(store, id, name).then(reloadChapters).catch((e: unknown) => setError((e as Error).message)),
+          onDeleteChapter: (id, name) => !aiBusyRef.current && setDialog({ kind: "deleteChapter", id, name }),
+          onRenameNote: (chapterId, id, name) =>
+            void renameNote(store, chapterId, id, name)
+              .then(() => reloadQuickNotes(chapterId))
+              .catch((e: unknown) => setError((e as Error).message)),
+          onDeleteNote: (chapterId, id, name) => !aiBusyRef.current && setDialog({ kind: "deleteNote", chapterId, id, name }),
+        }}
         onHome={() => {
           if (aiBusyRef.current) return;
           setMentor(null);
+          setQuick(null);
           setOrphanOpen(null);
           setCurrentId(null);
           setTarget(HOME);
@@ -893,13 +1133,33 @@ export default function App() {
             store={store}
             conversation={currentConversation}
             ai={ai}
-            projects={(projects ?? []).filter((p) => p.pack).map((p) => ({ id: p.id, title: p.pack!.title }))}
+            projects={[...(projects ?? []).filter((p) => p.pack).map((p) => ({ id: p.id, title: p.pack!.title })), ...chapters.map((c) => ({ id: `quick/${c.id}`, title: `⚡ ${c.name}` }))]}
             autoRun={mentorAuto?.id === currentConversation.id ? mentorAuto : undefined}
             onAutoRunDone={() => setMentorAuto(null)}
             onBusyChange={sessionSupport.onBusyChange}
             onHandle={sessionSupport.onHandle}
             onLink={followLink}
             onReport={mentorReport}
+          />
+        ) : quick ? (
+          <QuickView
+            store={store}
+            target={quick}
+            chapters={chapters}
+            chaptersReady={chaptersReady}
+            notes={quickNotes && quickNotes.chapterId === quickChapterId ? quickNotes.list : null}
+            scores={quickScores}
+            ai={ai}
+            locked={aiBusy}
+            onBusyChange={sessionSupport.onBusyChange}
+            onHandle={sessionSupport.onHandle}
+            onAssessed={(r) => setQuickRecords((cur) => (cur && cur.chapterId === r.projectId ? { ...cur, list: [...cur.list, r] } : cur))}
+            onNotesChanged={(chapterId) => void reloadQuickNotes(chapterId).catch((e: unknown) => setError((e as Error).message))}
+            onOpen={openQuick}
+            onNewChapter={() => void newChapter()}
+            onNewNote={(chapterId) => void newNote(chapterId)}
+            onRenameChapter={(id, name) => void renameChapter(store, id, name).then(reloadChapters).catch((e: unknown) => setError((e as Error).message))}
+            onDeleteChapter={(id, name) => !aiBusyRef.current && setDialog({ kind: "deleteChapter", id, name })}
           />
         ) : mentor?.kind === "conversation" ? (
           // 總導師指著一則清單上沒有的對話（剛刪掉、正要換到別則）：先顯示「載入中」，不露出底下的課程白板
@@ -1029,6 +1289,28 @@ export default function App() {
               setBusy(false);
             }
           }}
+        />
+      )}
+      {dialog?.kind === "deleteChapter" && (
+        <ConfirmDialog
+          title={t("quick.deleteChapterTitle")}
+          message={t("quick.deleteChapterBody", { name: dialog.name })}
+          confirmLabel={t("common.delete")}
+          danger
+          busy={busy}
+          onCancel={() => setDialog(null)}
+          onConfirm={() => void confirmDeleteChapter(dialog.id)}
+        />
+      )}
+      {dialog?.kind === "deleteNote" && (
+        <ConfirmDialog
+          title={t("quick.deleteNoteTitle")}
+          message={t("quick.deleteNoteBody", { name: dialog.name })}
+          confirmLabel={t("common.delete")}
+          danger
+          busy={busy}
+          onCancel={() => setDialog(null)}
+          onConfirm={() => void confirmDeleteNote(dialog.chapterId, dialog.id)}
         />
       )}
       {dialog?.kind === "deleteAttempt" && (

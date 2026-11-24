@@ -238,7 +238,7 @@ describe("錯誤一律是 Error（畫面才看得到訊息）", () => {
   it("桌面版的 FileStore 包了這一層；App 顯示刪除錯誤時也先轉成 Error", () => {
     expect(readFileSync("src/storage/index.ts", "utf8")).toContain("current = withErrorObjects(new TauriStore());");
     const app = readFileSync("src/app/App.tsx", "utf8");
-    expect(app.match(/showDeleteNotice\(toError\(e\)\.message\);/g)?.length).toBe(3);
+    expect(app.match(/showDeleteNotice\(toError\(e\)\.message\);/g)?.length).toBe(5);
   });
 });
 

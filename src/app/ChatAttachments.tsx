@@ -16,7 +16,7 @@ export interface PendingFile {
   sketch?: boolean;
 }
 
-const KIND_ICON: Record<string, string> = { image: "🖼", pdf: "📕", docx: "📘", sheet: "📗", text: "📄", video: "🎬" };
+export const KIND_ICON: Record<string, string> = { image: "🖼", pdf: "📕", docx: "📘", sheet: "📗", text: "📄", video: "🎬" };
 
 export function PendingList(p: { files: PendingFile[]; onRemove(id: string): void }) {
   if (!p.files.length) return null;
@@ -83,7 +83,7 @@ function Thumb({ a, access }: { a: Attachment; access?: AttachmentAccessUi }) {
   return url ? <img src={url} alt={a.name} /> : <span className="msg-thumb-empty">🖼</span>;
 }
 
-function AttachmentViewer({ a, access, onClose }: { a: Attachment; access?: AttachmentAccessUi; onClose(): void }) {
+export function AttachmentViewer({ a, access, onClose }: { a: Attachment; access?: AttachmentAccessUi; onClose(): void }) {
   const [url, setUrl] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);

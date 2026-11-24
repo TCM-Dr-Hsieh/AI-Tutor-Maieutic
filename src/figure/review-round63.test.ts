@@ -281,8 +281,8 @@ describe("刪除的提示：這一次刪除的結果蓋掉前一次刪除的提�
     const app = readFileSync("src/app/App.tsx", "utf8");
     expect(app).toContain("const [deleteNotice, showDeleteNotice] = useState<string | null>(null);");
     expect(app).toContain('showDeleteNotice(r.deferred ? t("app.deleteDeferred") : r.leftover ? t("app.trashLeft", { count: r.leftover }) : null);');
-    expect(app.match(/showDeleteNotice\(toError\(e\)\.message\);/g)?.length).toBe(3);
-    expect(app.match(/noteLeftover\(/g)?.length).toBe(3);
+    expect(app.match(/showDeleteNotice\(toError\(e\)\.message\);/g)?.length).toBe(5);
+    expect(app.match(/noteLeftover\(/g)?.length).toBe(5);
     expect(app).not.toMatch(/setError\(toError\(e\)\.message\)/);
   });
 });

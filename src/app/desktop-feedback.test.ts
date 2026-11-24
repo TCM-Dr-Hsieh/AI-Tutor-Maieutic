@@ -165,8 +165,13 @@ describe("左欄", () => {
     expect(app).toContain('const h = handleFor((o) => o.kind === "conversation" && o.id === id);');
     // 不再直接停止「目前的 handle」（等存檔時畫面可能已經換了）
     expect(app).not.toMatch(/sessionHandle\.current\?\.discard\(\)/);
-    // 每個畫面登記 handle 時都附上所屬
-    expect(src("src/app/SessionView.tsx")).toContain('owner: { kind: "attempt", projectId, session, attemptId: attempt.id }');
+    // 刪除快速學習的章節、筆記（SPEC §8.4.7）：要是那一章（筆記或主頁）、那個筆記開著
+    expect(app).toContain('const h = handleFor((o) => (o.kind === "quickNote" || o.kind === "quickChapter") && o.chapterId === id);');
+    expect(app).toContain('const h = handleFor((o) => o.kind === "quickNote" && o.noteId === id);');
+    // 每個畫面登記 handle 時都附上所屬（白板頁照它屬於學習包的一刷還是快速學習的筆記）
+    expect(src("src/app/SessionView.tsx")).toContain("owner: placeOwner(propsRef.current.place)");
+    expect(src("src/session/place.ts")).toContain('{ kind: "attempt", projectId: p.projectId, session: p.session, attemptId: p.attempt.id }');
+    expect(src("src/quick/ChapterHome.tsx")).toContain('owner: { kind: "quickChapter", chapterId: chapter.id }');
     expect(src("src/mentor/MentorView.tsx")).toContain('owner: { kind: "conversation", id: propsRef.current.conversation.id }');
   });
 
@@ -179,7 +184,7 @@ describe("左欄", () => {
     expect(rt).not.toContain("setOrphanOpen");
     // navigate：使用者點了左欄或連結，才換到課程的畫面
     const nav = app.slice(app.indexOf("const navigate = useCallback("), app.indexOf("const targetKey = navKey(target);"));
-    expect(nav).toMatch(/setMentor\(null\);\n\s+setOrphanOpen\(null\);\n\s+retarget\(next\);/);
+    expect(nav).toMatch(/setMentor\(null\);\n\s+setQuick\(null\);\n\s+setOrphanOpen\(null\);\n\s+retarget\(next\);/);
     // 讀各刷的 effect（刪除最後一刷後會自動建立新的一刷）結尾用 retarget
     const effect = app.slice(app.indexOf("const targetKey = navKey(target);"), app.indexOf("const selectProject = "));
     expect(effect).toContain("retarget(sessionTarget(s, lastId ?? list[list.length - 1].id));");

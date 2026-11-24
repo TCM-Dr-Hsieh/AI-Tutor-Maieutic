@@ -42,6 +42,8 @@ import PaneDivider from "../app/PaneDivider";
 import type { SessionHandle } from "../app/SessionView";
 import { interruptedMessage, outputsField, STOPPED_HISTORY_REPLY } from "../session/stopped";
 import { loadAllProjects, projectsOverview } from "./data";
+import { loadAllQuick, quickOverview } from "../quick/mentorData";
+import { quickMount } from "../quick/vfs";
 import { guideToc } from "./guide";
 import { GUIDE } from "./guideText";
 import { MENTOR_PROMPTS, MENTOR_STEPS, mentorContext, mentorSystemPrompt, mentorTurnContext, type MentorAction } from "./prompt";
@@ -72,7 +74,7 @@ export interface MentorViewProps {
   onAutoRunDone(): void;
   onBusyChange(busy: boolean): void;
   onHandle(h: SessionHandle | null): void;
-  /** 點了對話裡的 #go/ 連結 */
+  /** 點了對話裡的 #go/、#quick/ 連結 */
   onLink(href: string): void;
   /** 📋：開一個新對話產生這個專案的報告 */
   onReport(projectId: string): void;
@@ -403,10 +405,10 @@ export default function MentorView(props: MentorViewProps) {
       updateChat((c) => [...c, { id: uid(), role: "user", text: text || t("attach.only"), mode: tag, time: new Date().toISOString(), ...(saved.length ? { attachments: saved } : {}) }]);
       setLiveTrace([]);
       const now = new Date();
-      const [profile, projects] = await Promise.all([readProfile(store), loadAllProjects(store)]);
-      // 固定的放開頭（快取），會變的日期、畫像、專案概況放在這一輪的訊息（SPEC §12.8）
+      const [profile, projects, quickChapters] = await Promise.all([readProfile(store), loadAllProjects(store), loadAllQuick(store)]);
+      // 固定的放開頭（快取），會變的日期、畫像、專案概況（含快速學習的章節，SPEC §8.4.5）放在這一輪的訊息（SPEC §12.8）
       const ctx = mentorContext({ guideToc: guideToc(GUIDE) });
-      const turnContext = mentorTurnContext({ now, profile, overview: projectsOverview(projects, now) });
+      const turnContext = mentorTurnContext({ now, profile, overview: `${projectsOverview(projects, now)}\n\n${quickOverview(quickChapters)}` });
       const host = makeHost(conn.llm);
       host.extraTools = mentorTools({
         store,
@@ -432,6 +434,8 @@ export default function MentorView(props: MentorViewProps) {
       const vfs = new Vfs(
         [
           projectsMount({ store, projects: async () => projects, loadImage: packImage, svgToPng: (svg) => svgToPngDataUrl(stillFigureSvg(svg)), renderPdfPage: renderPdfPageForAi }),
+          // 快速學習的章節（唯讀，SPEC §8.4.5）：/quick/<章節名>/
+          quickMount({ store, chapters: async () => quickChapters, svgToPng: (svg) => svgToPngDataUrl(stillFigureSvg(svg)), renderPdfPage: renderPdfPageForAi }),
           thisMount({ store, dir, chat: () => attRef.current?.chat ?? [], assistant: "總導師", attachments: () => all, renderPdfPage: renderPdfPageForAi }),
           outputsMount(store, dir),
           documentsMount(store, dir, { renderPdfPage: renderPdfPageForAi }),
@@ -461,7 +465,8 @@ export default function MentorView(props: MentorViewProps) {
         if (saved.length) void warmVectors(store, vfs, "/this/attachments", sem, guardedEmbed(sem));
         const ready = new Set<string>();
         for (const p of projects) if (await packIndexReady(store, p.id, sem)) ready.add(projectDir(p.id));
-        if (ready.size) host.semanticSearch = (args) => semanticSearch(store, vfs, args, sem, guardedEmbed(sem), conn.llm.signal, ready);
+        // 快速學習沒有要先建的索引（和附件一樣，查詢時補算向量）：有章節就提供
+        if (ready.size || quickChapters.length) host.semanticSearch = (args) => semanticSearch(store, vfs, args, sem, guardedEmbed(sem), conn.llm.signal, ready);
       }
       // AI 塗鴉牆（這個對話專用，SPEC §12.8）：讀不到時這一輪不提供，免得整理時蓋掉原本的內容
       let scratchpad: string | undefined;

@@ -189,8 +189,8 @@ describe("刪除的提示自己一條，不蓋掉存檔提醒", () => {
     expect(app).toContain("const [deleteNotice, showDeleteNotice] = useState<string | null>(null);");
     expect(app).toMatch(/\{deleteNotice && \(\s+<div className="storage-banner error" role="alert">\s+<span>⚠ \{deleteNotice\}<\/span>\s+<button type="button" className="btn small" onClick=\{\(\) => showDeleteNotice\(null\)\}>/);
     // 三種刪除：失敗、成功都只動刪除的提示
-    expect(app.match(/showDeleteNotice\(toError\(e\)\.message\);/g)?.length).toBe(3);
-    expect(app.match(/noteLeftover\(/g)?.length).toBe(3);
+    expect(app.match(/showDeleteNotice\(toError\(e\)\.message\);/g)?.length).toBe(5);
+    expect(app.match(/noteLeftover\(/g)?.length).toBe(5);
     expect(app).not.toMatch(/setError\(toError\(e\)\.message\)/);
     expect(app).not.toContain("deleteNotice.current");
   });

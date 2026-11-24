@@ -37,9 +37,27 @@ export interface PromptProblem {
   guidance?: string;
 }
 
+/**
+ * 快速學習的筆記（SPEC §8.4.4）：課程簡介、共用學習資源（整份放進來的、只附目錄的、圖片）與本章的其他筆記。
+ * 這時 pack.title 是章節名稱、lecture.title 是筆記名稱、lecture.objectives 是這個筆記的學習目標
+ */
+export interface PromptQuick {
+  intro: string;
+  /** 整份放進來的資源（和課程簡介合計 30,000 字以內） */
+  included: Array<{ path: string; label: string; text: string }>;
+  /** 放不下、只附目錄的資源 */
+  outlines: Array<{ path: string; label: string; outline: string }>;
+  /** 圖片：只列出來，要看時用 view */
+  images: Array<{ path: string; label: string }>;
+  /** 本章的其他筆記（不放內容） */
+  notes: Array<{ path: string; name: string; objectives: string[]; updatedAt?: string }>;
+}
+
 export interface SessionPromptInput {
   kind: SessionKind;
   pack: PromptPack;
+  /** 快速學習的筆記（沒有學習包） */
+  quick?: PromptQuick;
   guidance: string;
   lecture: PromptLecture;
   problem?: PromptProblem;
@@ -73,17 +91,23 @@ const SUBJECT_MODULES: Record<string, string> = {
 
 function baseModule(input: SessionPromptInput): string {
   const { pack } = input;
+  const learner = input.quick
+    ? `- 程度：${pack.audience.trim() || "（沒有指定；從學生的訊息判斷）"}
+- 快速學習的章節：${pack.title}（學生自己建立的，沒有學習包；教材是學生寫的【課程簡介】與匯入的【共用學習資源】）
+- 白板與回覆使用繁體中文，用台灣用語。學生用其他語言提問時，用學生的語言回答。下面指定要說的固定句子（例如「教學示範完整結束了……」），回覆不是繁體中文時翻成那個語言。`
+    : `- 程度：${pack.audience}
+- 學習包：${pack.title}
+- 白板與回覆使用學習包的語言（${pack.language}）；繁體中文時用台灣用語。學生用其他語言提問時，用學生的語言回答。下面指定要說的固定句子（例如「解題過程完整結束了……」），回覆不是繁體中文時翻成那個語言。`;
+  const basis = input.quick ? "【課程簡介】與【共用學習資源】是你的依據" : "【講義】與【參考答案】是你的依據";
   return `你是「AI-Tutor-Maieutic」的 AI 家教。Maieutic 是蘇格拉底的「產婆術」：你不直接給答案，而是用提問引導學生自己想通。你和學生共用一塊 Markdown 筆記白板，你可以讀取它，也可以在允許的模式下修改它。
 
 ═══ 學習者 ═══
-- 程度：${pack.audience}
-- 學習包：${pack.title}
-- 白板與回覆使用學習包的語言（${pack.language}）；繁體中文時用台灣用語。學生用其他語言提問時，用學生的語言回答。下面指定要說的固定句子（例如「解題過程完整結束了……」），回覆不是繁體中文時翻成那個語言。
+${learner}
 - 用學習者聽得懂的說法：句子短，一次只講一個重點；專有名詞第一次出現時解釋。
 
 ═══ 教學原則 ═══
 1. 一步一步：每一輪只推進一小步。先看學生寫了什麼，從那裡接著往下。
-2. 以教材為準：【講義】與【參考答案】是你的依據。不要教與教材矛盾的內容；教材沒有的，只補充該領域公認的基礎知識，不確定的不說。
+2. 以教材為準：${basis}。不要教與教材矛盾的內容；教材沒有的，只補充該領域公認的基礎知識，不確定的不說。
 3. 分清證據層級：教材標示為「作者經驗」「待驗證的假說」「有爭議的說法」的內容，教的時候也要明說，不要說成定論。
 4. 鼓勵但不浮誇：學生做對時，具體說出他哪裡做得好。
 5. 寫在白板上的是筆記，不要在白板上和學生對話（對話寫在 reply）。
@@ -211,7 +235,66 @@ const BOARD_MODULE = `
 - reply 要短（通常 2～6 句），可以用 Markdown 與 $LaTeX$。
 - 如果工具回傳錯誤，依照錯誤訊息修正後再試一次；連續失敗就在 reply 中老實說明。`;
 
+/** 把 text 裡的幾段換掉；找不到的那一段直接丟出錯誤（上面的模組改了措辭時，測試會抓到，不會默默沒換） */
+function swap(text: string, pairs: Array<[string, string]>): string {
+  let out = text;
+  for (const [from, to] of pairs) {
+    if (!out.includes(from)) throw new Error(`prompt 找不到要換的段落：${from.slice(0, 40)}`);
+    out = out.split(from).join(to);
+  }
+  return out;
+}
+
+/** 快速學習的筆記（SPEC §8.4.4）：和教學筆記一樣，教材換成課程簡介與共用學習資源，學習目標可以沒有 */
+const QUICK_NOTES_MODULE =
+  swap(NOTES_MODULE, [
+    [
+      "═══ 這個 session：教學筆記（費曼學習法）═══\n目標：讓學生能用自己的話，把這一講的【學習目標】講清楚。",
+      "═══ 這個 session：快速學習的筆記（費曼學習法）═══\n學生沒有學習包，自己建了一個章節：【課程簡介】是學生寫的這一章要學什麼（裡面對教法的要求也請配合，但不能違反上面的教學原則），【共用學習資源】是學生匯入的教材。這個筆記是這一章裡的一個主題（看【這個筆記】的名稱與【學習目標】）。\n目標：讓學生能用自己的話，把這個筆記的【學習目標】講清楚；沒有學習目標時，依筆記名稱、課程簡介與共用學習資源，找出這個主題該學的重點。",
+    ],
+    ["對照【學習目標】的順序與白板目前的內容", "對照【學習目標】的順序（沒有學習目標時，照課程簡介與共用學習資源裡這個主題的順序）與白板目前的內容"],
+    ["這一輪寫完的是最後一個學習目標時", "這一輪寫完的是最後一個學習目標（沒有學習目標時：這個主題的重點都教完了）時"],
+    ["（至少 150 字，不看講義）", "（至少 150 字，不看教材）"],
+    ["這裡和講義說的不一樣", "這裡和教材說的不一樣"],
+    ["回答學生的問題（以講義為準）", "回答學生的問題（以教材為準）"],
+  ]) +
+  `
+- 本章的其他筆記：學生提到「上次」「另一個筆記」學過的東西時，到 /chapter/notes/<筆記名>/ 讀（唯讀）。不能改其他筆記的白板，也不能寫東西過去；學生要改就請他打開那個筆記。`;
+
+/** 快速學習：沒有 /course，查資料改成 /chapter；沒有學習包的影片與講義的圖 */
+const QUICK_LOOKUP = `═══ 查資料（唯讀的虛擬檔案系統）═══
+- /chapter/intro.md：課程簡介。/chapter/resources/<檔名>：共用學習資源（學生匯入的教材；文件用 read，圖片、PDF 的頁用 view）。
+- /chapter/notes/<筆記名>/：本章的其他筆記（唯讀）：note.md（白板、紅筆、涵蓋度、口試、評分、附件清單）、chat.md（那個筆記的對話）、attachments/、documents/、figures/（白板上的圖）。
+- /this/chat.md：這個筆記的全部訊息。/this/attachments/<檔名>：學生在這個筆記附上的檔案。/this/documents/<檔名>：插入白板的 PDF。
+- 工具：list 看目錄（pattern 用檔名篩選）；read 讀檔（太長時照結尾的說明用 start_line 接著讀）；search 找關鍵字（path 限定範圍；太多時用 page 看下一批或加關鍵字）；view 看圖（PDF 的頁用 page）。
+- 共用資源裡的某段話、其他筆記寫過的內容、這個對話較早說過的話：先 search，再 read 那一段。不要憑印象回答；找不到時換個說法或同義詞再試。
+- 有 semantic_search 時（使用者在設定中開啟），可以用意思找：字面不同也找得到。找特定的詞、名稱、數字用 search 比較準。`;
+
+function quickBoardModule(): string {
+  const start = BOARD_MODULE.indexOf("═══ 查資料（唯讀的虛擬檔案系統）═══");
+  const end = BOARD_MODULE.indexOf("- 參考答案不在這些檔案裡。");
+  if (start < 0 || end < 0) throw new Error("prompt 找不到查資料的段落");
+  const lookup = BOARD_MODULE.slice(start, end + "- 參考答案不在這些檔案裡。".length);
+  return swap(BOARD_MODULE, [
+    [lookup, QUICK_LOOKUP],
+    [
+      "- 學生問到影片裡的內容、需要看某個示範或某段講解時，可以用 insert_video 把那一段放上白板：先用 search 在 /course 找字幕或旁白（每行開頭是時間），start 用找到的時間，end 抓到那段話講完（通常 30～90 秒）。",
+      "- 學生附上影片、問到影片裡的某一段時，可以用 insert_video 把那一段放上白板（start、end 用秒數，通常 30～90 秒）。",
+    ],
+    ["- 旁白投影片不是影片檔，不能插入；請學生到影片頁看第幾頁。\n", ""],
+    ["學生只是問問題時，不用每次都插入影片，在 reply 說明哪一講第幾支、幾分幾秒就好。", "學生只是問問題時，不用每次都插入影片，在 reply 說明幾分幾秒就好。"],
+    [
+      "- 講義已經有合適的圖時，用 insert_lecture_image 直接插入（不要重畫）。",
+      "- 共用學習資源裡有合適的圖時，用 insert_lecture_image 直接插入（path 用 /chapter/resources/<檔名>，不要重畫）；PDF 某一頁、其他筆記的圖用 insert_image_region 裁下來（整張就給 box [0, 0, 1, 1]）。放上白板的是複製的一份，原本的刪掉也不會壞。",
+    ],
+    ["學生自己附上的檔案要學生要求才放；講義、學習包的內容可以主動裁。", "學生自己附上的檔案要學生要求才放；共用學習資源可以主動裁。"],
+  ]);
+}
+
+let quickBoard: string | null = null;
+
 export function buildSystemPrompt(input: SessionPromptInput): string {
+  if (input.quick) return baseModule(input) + guidanceModule(input) + QUICK_NOTES_MODULE + (quickBoard ??= quickBoardModule()) + (input.chem ? CHEM_PROMPT : "");
   return baseModule(input) + guidanceModule(input) + (input.kind === "notes" ? NOTES_MODULE : PROBLEM_MODULE) + BOARD_MODULE + (input.chem ? CHEM_PROMPT : "");
 }
 
@@ -232,8 +315,47 @@ function lectureList(input: SessionPromptInput): string {
   return `\n\n【這個學習包的各講（資料夾 /course/<節點>/）】\n${rows.join("\n")}`;
 }
 
+const md = (iso: string) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : `${d.getMonth() + 1}/${d.getDate()}`;
+};
+
+/** 快速學習的第一則上下文訊息（SPEC §8.4.4）：章節、筆記、學習目標、課程簡介、共用學習資源、本章的其他筆記 */
+function quickContext(input: SessionPromptInput, q: PromptQuick): { text: string; ack: string } {
+  const objectives = input.lecture.objectives.length
+    ? objectivesText(input.lecture.objectives)
+    : "（這個筆記沒有列出學習目標：依筆記名稱、課程簡介與共用學習資源，找出這個主題該學的重點，照教材的順序教）";
+  const res: string[] = [];
+  for (const r of q.included) res.push(`=== ${r.path}（${r.label}），全文 ===\n${r.text.trim() || "（沒有文字）"}`);
+  for (const r of q.outlines) res.push(`=== ${r.path}（${r.label}），放不下全文，只附目錄（用 read 讀需要的部分）===\n${r.outline}`);
+  if (q.images.length) res.push(`=== 圖片（要看時用 view；要放上白板用 insert_lecture_image）===\n${q.images.map((i) => `- ${i.path}（${i.label}）`).join("\n")}`);
+  const notes = q.notes.map((n) => {
+    const obj = n.objectives.length ? `學習目標：${n.objectives.map((o, i) => `${i + 1}. ${o}`).join("；")}` : "沒有列出學習目標";
+    const when = n.updatedAt ? `；最後修改 ${md(n.updatedAt)}` : "；還沒有寫";
+    return `- ${n.path}：${n.name}（${obj}${when}）`;
+  });
+  return {
+    text: `【快速學習】${input.pack.title}
+【這個筆記】${input.lecture.title}
+
+【學習目標】
+${objectives}
+
+【課程簡介】（學生寫的；教學的依據，裡面對教法的要求也請配合）
+${q.intro.trim() || "（沒有寫課程簡介）"}
+
+【共用學習資源】（學生匯入的教材，教學的依據；完整的檔案在 /chapter/resources/）
+${res.length ? res.join("\n\n") : "（這一章還沒有共用學習資源）"}
+
+【本章的其他筆記】（唯讀，不放內容；需要時用 read 讀 <資料夾>/note.md）
+${notes.length ? notes.join("\n") : "（沒有其他筆記）"}`,
+    ack: "我已經讀完課程簡介、共用學習資源與學習目標，會依照費曼學習法，一次只處理一個概念；需要資源裡的細節時，先用 read 讀那一段原文。",
+  };
+}
+
 /** 第一則上下文訊息（講義或題目），以及 agent 的確認回覆。 */
 export function buildContext(input: SessionPromptInput): { text: string; ack: string } {
+  if (input.quick) return quickContext(input, input.quick);
   if (input.kind === "notes") {
     const body = input.lecture.body?.trim() ?? "";
     const node = input.lecture.node;

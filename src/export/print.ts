@@ -23,6 +23,7 @@ export interface PrintOptions {
 const MODE_NAME: Record<string, string> = { hint: "提示", step: "寫一步", reveal: "看詳解", teach: "教我下一段", feynman: "挑毛病", assess: "評分", review: "紅筆批改", quiz: "考考我" };
 
 function attemptHeader(it: CollectedAttempt): string {
+  if (it.boardOnly) return `<header class="pr-head"><div class="pr-crumbs">${it.unit.crumbs.map(escapeHtml).join(" › ")}</div><h2>${escapeHtml(it.meta.name)}</h2></header>`;
   const latest = it.records[it.records.length - 1];
   const date = new Date(it.attempt.updatedAt || it.meta.createdAt).toLocaleString();
   return `<header class="pr-head">
@@ -143,7 +144,7 @@ export async function buildPrintRoot(o: PrintOptions): Promise<{ root: HTMLEleme
       const notes = rp.notes.length
         ? `<section class="pr-rp-notes"><h3>🖍 紅筆批改</h3><ol>${rp.notes.map((x) => `<li value="${x.n}">${escapeHtml(x.text.replace(/^🖍 /, ""))}</li>`).join("")}</ol></section>`
         : "";
-      return `<article class="pr-attempt" id="pr-${i}">${attemptHeader(it)}<div class="md pr-board">${board}</div>${notes}${o.full ? recordsHtml(it) + chatHtml(it, chatImages) : ""}</article>`;
+      return `<article class="pr-attempt" id="pr-${i}">${attemptHeader(it)}<div class="md pr-board">${board}</div>${notes}${o.full && !it.boardOnly ? recordsHtml(it) + chatHtml(it, chatImages) : ""}</article>`;
     })
     .join("");
   root.innerHTML = `<section class="pr-cover">
