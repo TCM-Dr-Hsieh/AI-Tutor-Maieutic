@@ -15,8 +15,11 @@
  *   路徑一律以 ./ 開頭：指向筆記旁的資料夾（不加的話 Obsidian 可能找到 Vault 根目錄的同名檔；審查第 1 輪）；
  *   白板圖檔、原始 SVG 的連結、工具圖也一樣（審查第 2 輪），寫法照標準 Markdown。
  *   檔名去掉 Obsidian 連結不能用的 [ ] # ^ |
+ * - 白板上的 PDF（SPEC §11.5）：連到 PDF（documents/、attachments/ 的 .pdf，可以帶 #page=n）的連結改成匯出後的 pdf/<原本的檔名>；
+ *   PDF 頁面的圖（整行只有這張圖）下面加一行「📄 講義.pdf 第 3 頁」連到原檔的那一頁（Obsidian 點了在 PDF 檢視器打開那一頁）
  */
-import { stripFigureMeta } from "../figure/svgFile";
+import { readFigureMeta, stripFigureMeta } from "../figure/svgFile";
+import { parsePdfHref } from "../pdf/documents";
 import { isAnimatedFigure } from "../figure/animate";
 import { hasTimeRange, linkSafeUrl, onlineOpen, rangeText, videoRefOf, type VideoRef } from "../figure/video";
 import { linkTextOf, markdownSpans, normalizeNewlines, type MarkdownSpan } from "../lib/markdown";
@@ -142,6 +145,16 @@ function wikiAlias(text: string): string {
   return text.replace(/[|[\]]/g, " ").replace(/\s+/g, " ").trim();
 }
 
+/** 匯出的 PDF 檔名：pdf/<原本的檔名>（去掉不能用的字元），同名時加編號；給 Obsidian 用時也去掉 [ ] # ^ | */
+function exportPdfName(name: string, used: Set<string>, obsidian = false): string {
+  let base = name.replace(/\.pdf$/i, "").replace(/[\\/:*?"<>|\u0000-\u001f#%]/g, " ").replace(/\s+/g, " ").trim() || "講義";
+  if (obsidian) base = wikiSafe(base) || "講義";
+  let file = `${base}.pdf`;
+  for (let n = 2; used.has(file.toLowerCase()); n++) file = `${base}（${n}）.pdf`;
+  used.add(file.toLowerCase());
+  return `pdf/${file}`;
+}
+
 /** 匯出的影片檔名：原本的檔名（去掉不能用的字元），同名時加編號；給 Obsidian 用時也去掉 [ ] ^ */
 function exportVideoName(src: string, used: Set<string>, obsidian = false): string {
   const file = src.split("/").pop() ?? "video.mp4";
@@ -165,8 +178,8 @@ export async function transformNote(
   figures: Record<string, string>,
   r: ExportRenderer,
   media?: ExportMedia,
-  opts: { obsidian?: boolean } = {},
-): Promise<{ text: string; files: ExportFile[]; videos: ExportVideo[]; missing: string[]; unconverted: string[] }> {
+  opts: { obsidian?: boolean; pdfNames?: Record<string, string> } = {},
+): Promise<{ text: string; files: ExportFile[]; videos: ExportVideo[]; pdfs: Array<{ from: string; to: string }>; missing: string[]; unconverted: string[] }> {
   const obsidian = !!opts.obsidian;
   /**
    * 筆記裡寫的本機路徑（圖檔、原始 SVG、工具圖）：給 Obsidian 用時加上 ./，指向筆記旁的資料夾
@@ -186,6 +199,25 @@ export async function transformNote(
   const done = new Map<string, string>();
   const videoTarget = new Map<string, string | null>();
   const videoNames = new Set<string>();
+  /** 白板上用到的 PDF（SPEC §11.5）：這一刷資料夾裡的路徑 → 匯出後的 pdf/<檔名>（找不到是 null） */
+  const pdfs: Array<{ from: string; to: string }> = [];
+  const pdfTarget = new Map<string, string | null>();
+  const pdfNamesUsed = new Set<string>();
+  const pdfTargetOf = async (path: string, name?: string): Promise<string | null> => {
+    let target = pdfTarget.get(path);
+    if (target === undefined) {
+      target = media && (await media.exists(path).catch(() => false)) ? exportPdfName(opts.pdfNames?.[path] ?? name ?? path.split("/").pop() ?? "講義.pdf", pdfNamesUsed, obsidian) : null;
+      pdfTarget.set(path, target);
+      if (target) pdfs.push({ from: path, to: target });
+      else if (!missing.includes(path)) missing.push(path);
+    }
+    return target;
+  };
+  /** 連到匯出後 PDF 某一頁的網址（給 Obsidian 用時不編碼、用 <…> 包起來） */
+  const pdfLinkTail = (to: string, page?: number) => {
+    const hash = page ? `#page=${page}` : "";
+    return obsidian ? `](<${obsidianPath(to)}${hash}>)` : `](${linkPath(to)}${hash})`;
+  };
 
   const addImage = async (base: string, svg: string): Promise<string> => {
     const png = await r.svgToPng(svg);
@@ -273,7 +305,8 @@ export async function transformNote(
   };
 
   /** 一個圖片或連結要換成什麼（不用換回傳 null；對不回原文時記進 unconverted） */
-  const replacementOf = async (sp: MarkdownSpan): Promise<{ text: string; use?: VideoUse } | null> => {
+  /** after：接在這一行後面的一行（PDF 頁面圖片下面的原頁連結） */
+  const replacementOf = async (sp: MarkdownSpan): Promise<{ text: string; use?: VideoUse; after?: string } | null> => {
     if (sp.kind === "autolink") return null;
     const rawSrc = String(sp.token.attrGet(sp.kind === "image" ? "src" : "href") ?? "");
     const target = linkTextOf(rawSrc);
@@ -294,7 +327,28 @@ export async function transformNote(
         const outerVideo = videoRefOf(linkTextOf(String(sp.parentLink.attrGet("href") ?? "")), null, "");
         return videoOut(video, { outerSame: !!outer && outer.line >= 0 && !!outerVideo && !outerVideo.online && outerVideo.src === video.src });
       }
-      return { text: `![${sp.token.content}](${here((await exportFigure(fig!)).shown)})` }; // 說明照原文（token.content 是原本的寫法）
+      const shown = `![${sp.token.content}](${here((await exportFigure(fig!)).shown)})`; // 說明照原文（token.content 是原本的寫法）
+      const meta = readFigureMeta(figures[fig!]);
+      const from = meta?.origin === "page" && meta.from?.kind === "pdf" ? meta.from : null;
+      const whole = lines[sp.line]?.trim() === lines[sp.line]?.slice(sp.from, sp.to).trim();
+      if (from && whole && !sp.inTable) {
+        const to = await pdfTargetOf(from.path, from.name);
+        if (to) {
+          const name = escapeLinkText(opts.pdfNames?.[from.path] ?? from.name ?? to.split("/").pop() ?? "講義.pdf");
+          return { text: shown, after: `[📄 ${name}${from.page ? ` 第 ${from.page} 頁` : ""}${pdfLinkTail(to, from.page)}` };
+        }
+      }
+      return { text: shown };
+    }
+    // 連結：連到這一刷的 PDF（SPEC §11.5）→ 匯出後的 pdf/<檔名>（帶頁碼）；只換網址那一段（標籤照留）
+    const pdf = parsePdfHref(rawSrc) ?? parsePdfHref(target);
+    if (pdf) {
+      if (sp.line < 0) {
+        unconverted.push(`第 ${sp.blockLine + 1} 行附近連到 PDF ${pdf.path.split("/").pop()} 的連結沒有改（白板上的寫法匯出認不出來）`);
+        return null;
+      }
+      const to = await pdfTargetOf(pdf.path);
+      return to ? { text: pdfLinkTail(to, pdf.page) } : null;
     }
     // 連結：連到這一刷的圖檔、本機影片時，改成匯出後的檔案（Q78）；只換網址那一段（標籤照留）
     const fig = figurePath(rawSrc, target);
@@ -377,6 +431,7 @@ export async function transformNote(
     // 白板上的影片、圖檔與連到它們的連結：不在程式碼裡的都算（引文、清單、表格、句子中間、參照式），原地換掉
     let result = "";
     let last = 0;
+    const after: string[] = [];
     const applied: Array<{ from: number; to: number; len: number }> = [];
     /** 原文這一行的第幾個字，在換過之後的 note.md 那一行是第幾個字 */
     const outCol = (col: number) => applied.reduce((c, a) => (a.to <= col ? c + a.len - (a.to - a.from) : c), col);
@@ -384,6 +439,7 @@ export async function transformNote(
       if (sp.from < last) continue;
       const piece = await replacementOf(sp);
       if (!piece) continue;
+      if (piece.after) after.push(piece.after);
       // 表格的儲存格裡：換上去的文字把「|」寫成 \|（Q83）
       const text = sp.inTable ? escapePipes(piece.text) : piece.text;
       result += line.slice(last, sp.from);
@@ -408,8 +464,10 @@ export async function transformNote(
       last = sp.to;
     }
     out.push(result + line.slice(last));
+    // PDF 頁面圖片下面的原頁連結：另起一行（同一行的影片位置已經記好，後面的行號照實際的算）
+    if (after.length) out.push("", ...after);
   }
-  return { text: out.join("\n"), files, videos, missing, unconverted };
+  return { text: out.join("\n"), files, videos, pdfs, missing, unconverted };
 }
 
 const MODE_NAME: Record<string, string> = {

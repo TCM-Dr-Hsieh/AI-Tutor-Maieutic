@@ -8,7 +8,7 @@
  * - 視窗內 undo / redo；按「完成並存檔」才算一個 diff 點
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ActiveSelection, Canvas, Ellipse, FabricImage, FabricObject, Group, IText, Line, PencilBrush, Point, Rect, Triangle, util, type TPointerEventInfo } from "fabric";
+import { ActiveSelection, Canvas, Ellipse, FabricImage, FabricObject, Group, IText, Line, Point, Rect, Triangle, util, type TPointerEventInfo } from "fabric";
 import ImageDialog from "../components/ImageDialog";
 import { contentBox } from "./trim";
 import { addSlantControl, NODE_EVENT, prepareObject, WbPoly } from "./shapes";
@@ -23,8 +23,11 @@ import { renderFigure, type FigureSpec } from "./dsl";
 import { texToSvg } from "./tex";
 import { readFigureMeta, stripFigureMeta, wrapFigure, type FigureMeta } from "./svgFile";
 import { compressImage, readFileAsDataUrl, svgToPngDataUrl, type CropRect } from "./browser";
-import { coverFit } from "./imageFigure";
+import { baseImageOf, coverFit } from "./imageFigure";
+import { PressureBrush, type PenProbe } from "./pressureBrush";
+import { pageFigure } from "../pdf/pageFigure";
 import { placeRefinedImage, selectionAfterSwap, stillOnCanvas } from "./swapImage";
+import type { TranscribeContext } from "../pdf/transcribe";
 
 /** 微調等 AI 的時候原圖刪掉了 */
 const REFINE_TARGET_GONE = "原本的圖在等 AI 的時候刪掉了，微調的結果沒有放上去。";
@@ -33,7 +36,7 @@ const CROP_TARGET_GONE = "這次的裁切沒有套用：要裁切的那張圖在
 
 FabricObject.customProperties = ["wbData"];
 
-type Tool = "select" | "pen" | "line" | "arrow" | "curve" | "rect" | "ellipse" | "triangle" | "polygon" | "loop" | "text";
+type Tool = "select" | "pen" | "eraser" | "line" | "arrow" | "curve" | "rect" | "ellipse" | "triangle" | "polygon" | "loop" | "text";
 
 /** 拉框畫出的曲環有幾個點 */
 const LOOP_POINTS = 6;
@@ -60,6 +63,11 @@ export interface FigureAi {
   canGenerate: boolean;
   /** 🏷 請 AI 重新標註：標籤文字不變，重新放到圖上正確的位置 */
   relabel(imageDataUrl: string, labels: Array<{ text: string; at: number[]; pointTo?: number[] }>, signal?: AbortSignal): Promise<Array<{ text: string; at: number[]; pointTo?: number[] }>>;
+  /**
+   * PDF 的一頁轉成 Markdown（SPEC §11.5）：用家教的模型看頁面；有可以用的文字層時一起給模型參考。
+   * 模型看不到圖時丟出 NoVisionError（呼叫端改用文字層）
+   */
+  transcribe?(pageImage: string, ctx: TranscribeContext, signal?: AbortSignal): Promise<string>;
 }
 
 export interface FigureEditorProps {
@@ -96,7 +104,12 @@ export function clampSide(n: number, fallback: number): number {
 }
 
 /** 圖檔記下的畫布大小（舊圖、不是圖案視窗畫的：預設大小） */
-function canvasSizeOf(meta: FigureMeta | null): CanvasSize {
+export function canvasSizeOf(meta: FigureMeta | null): CanvasSize {
+  // PDF 的頁（SPEC §11.5）：畫布就是整頁（插入時長邊 2000 px）。不套最小 200：很扁的頁拉高了，筆跡會和頁面錯開
+  if (meta?.origin === "page" && meta.image) {
+    const side = (n: number, fallback: number) => (Number.isFinite(n) && n > 0 ? Math.max(1, Math.min(CANVAS_MAX, Math.round(n))) : fallback);
+    return { width: side(meta.image.width, DEFAULT_CANVAS.width), height: side(meta.image.height, DEFAULT_CANVAS.height) };
+  }
   const c = meta?.origin === "editor" ? meta.canvas : undefined;
   return c ? { width: clampSide(c.width, DEFAULT_CANVAS.width), height: clampSide(c.height, DEFAULT_CANVAS.height) } : DEFAULT_CANVAS;
 }
@@ -109,6 +122,9 @@ const MAX_ZOOM = 4;
 const MAX_VIEW_SIDE = 4000;
 /** 畫布元素超過這麼多實際像素時不用高解析度（retina），照螢幕像素畫 */
 const RETINA_MAX_PIXELS = 8_000_000;
+/** 🧽 擦掉：離筆跡多近算碰到（螢幕像素）；拖動時沿路每隔幾個像素看一次（比容差的兩倍小，中間不會漏掉） */
+const ERASER_TOLERANCE = 6;
+const ERASER_STEP = 4;
 
 /** 這個畫布大小最多能放大幾倍 */
 export function zoomLimit(size: CanvasSize): number {
@@ -252,11 +268,19 @@ function texImageSvg(tex: string, fontPx = 22, color = "#1f2937"): { svg: string
 export default function FigureEditor(props: FigureEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const gridElRef = useRef<HTMLDivElement | null>(null);
-  const [grid, setGrid] = useState<GridMode>(loadGridMode);
-  const gridRef = useRef(grid);
-  gridRef.current = grid;
   /** 打開時的圖檔資料（畫布大小、保留整張畫布） */
   const [initialMeta] = useState(() => (props.initialSvg ? readFigureMeta(props.initialSvg) : null));
+  /**
+   * PDF 的一頁（SPEC §11.5）：頁面是鎖住的底（下層畫布的背景，不是可以選、可以拖的物件），
+   * 畫的東西（筆跡、形狀、文字）疊在上面；存檔時頁面＋筆跡，原頁不變
+   */
+  const [page] = useState(() => (initialMeta?.origin === "page" && props.initialSvg ? baseImageOf(props.initialSvg, initialMeta) : null));
+  // PDF 的頁預設不開方格（會蓋在頁面上）
+  const [grid, setGrid] = useState<GridMode>(() => (page ? "off" : loadGridMode()));
+  const gridRef = useRef(grid);
+  gridRef.current = grid;
+  /** 觸控筆的最新壓力（畫布的 pointer 事件記下；筆跟著壓力變粗細） */
+  const penRef = useRef<PenProbe>({ pen: false, pressure: 0.5 });
   /** 畫布大小（畫布單位）：存成圖檔的大小。sizeRef 是現在的值（事件處理時馬上要用），size 給畫面顯示 */
   const [size, setSize] = useState<CanvasSize>(() => canvasSizeOf(initialMeta));
   const sizeRef = useRef<CanvasSize>(size);
@@ -345,6 +369,8 @@ export default function FigureEditor(props: FigureEditorProps) {
     canvas.enableRetinaScaling = cssW * cssH * dpr * dpr <= RETINA_MAX_PIXELS;
     canvas.setDimensions({ width: cssW, height: cssH });
     canvas.setZoom(z);
+    // 擦掉照像素找：取樣用的小畫布照高解析度的倍數調整，倍數變了（放得很大時不用高解析度）要重新調整
+    canvas.setTargetFindTolerance(canvas.targetFindTolerance);
     setZoomShown(z);
     const host = hostRef.current;
     if (anchor && host) {
@@ -428,8 +454,22 @@ export default function FigureEditor(props: FigureEditorProps) {
   useEffect(() => {
     const el = canvasElRef.current!;
     const s0 = sizeRef.current;
-    const canvas = new Canvas(el, { width: s0.width, height: s0.height, backgroundColor: "#ffffff", preserveObjectStacking: true, enableRetinaScaling: true });
+    const canvas = new Canvas(el, { width: s0.width, height: s0.height, backgroundColor: page ? "" : "#ffffff", preserveObjectStacking: true, enableRetinaScaling: true });
     canvasRef.current = canvas;
+    if (page) {
+      const low = canvas.lowerCanvasEl.style;
+      low.backgroundColor = "#ffffff";
+      low.backgroundImage = `url("${page.href}")`;
+      low.backgroundSize = "100% 100%";
+      low.backgroundRepeat = "no-repeat";
+    }
+    // 觸控筆的壓力：Fabric 用滑鼠事件（沒有壓力），另外聽 pointer 事件記下（同一筆輸入的 pointer 事件先到）
+    const onPointer = (e: PointerEvent) => {
+      const pen = e.pointerType === "pen";
+      penRef.current = { pen, pressure: pen && e.pressure > 0 ? e.pressure : 0.5 };
+    };
+    canvas.upperCanvasEl.addEventListener("pointerdown", onPointer, true);
+    canvas.upperCanvasEl.addEventListener("pointermove", onPointer, true);
     // 輔助方格：放在 Fabric 外框裡、下層畫布（圖形）與上層畫布（選取框、把手）之間，不接收滑鼠；匯出只用下層畫布，不會有方格
     const gridEl = document.createElement("div");
     gridEl.className = "fe-grid";
@@ -476,7 +516,7 @@ export default function FigureEditor(props: FigureEditorProps) {
     /**
      * 兩指縮放（觸控螢幕）：第二根手指放上去就是縮放、移動畫面，之後的手指移動不交給 Fabric；
      * 第一根手指先開始畫的東西（筆跡、形狀、文字、移動）在手指都放開後撤回，不留復原步驟。
-     * 只撤回手指做的：Fabric 處理交給它的手指事件時記下的變更（新增的物件、移動前的樣子、記下的復原步驟）。
+     * 只撤回手指做的：Fabric 處理交給它的手指事件時記下的變更（新增的物件、移動前的樣子、擦掉的物件、記下的復原步驟）。
      * 縮放時別的地方放上去的東西（載入完的圖片、AI 的結果）照樣留著
      * （2026-11-23 複查：原本整個回到放下手指之前，縮放時載入完的圖片也被拿掉、重做也找不回）
      */
@@ -489,6 +529,8 @@ export default function FigureEditor(props: FigureEditorProps) {
       fingerEntries: Set<string>;
       fingerAdded: FabricObject[];
       fingerMoves: Array<{ target: FabricObject; matrix: ReturnType<FabricObject["calcTransformMatrix"]> }>;
+      /** 手指擦掉的物件與原本的順序（2026-11-24 第四輪複查：原本沒記，縮放時有圖片載入就放不回去） */
+      fingerErased: Array<{ obj: FabricObject; index: number }>;
       /** 這段時間別的地方記下的復原步驟（圖片載入完放上去等） */
       otherChanges: number;
     };
@@ -509,7 +551,7 @@ export default function FigureEditor(props: FigureEditorProps) {
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length < 2) {
         if (!pinch) {
-          gesture = { tool: toolRef.current, undo: undoStack.current.slice(), redo: redoStack.current.slice(), fingerEntries: new Set(), fingerAdded: [], fingerMoves: [], otherChanges: 0 };
+          gesture = { tool: toolRef.current, undo: undoStack.current.slice(), redo: redoStack.current.slice(), fingerEntries: new Set(), fingerAdded: [], fingerMoves: [], fingerErased: [], otherChanges: 0 };
           fingerDispatch = true;
         }
         return;
@@ -554,7 +596,7 @@ export default function FigureEditor(props: FigureEditorProps) {
     const revertGesture = async (g: Gesture | null) => {
       if (!g || canvasRef.current !== canvas) return;
       setTool(g.tool);
-      if (!g.fingerEntries.size && !g.fingerAdded.length && !g.fingerMoves.length) return; // 手指沒有改到東西
+      if (!g.fingerEntries.size && !g.fingerAdded.length && !g.fingerMoves.length && !g.fingerErased.length) return; // 手指沒有改到東西
       if (!g.otherChanges) {
         // 只有手指改了東西：復原、重做紀錄整個換回放下手指之前，畫布回到那時候
         undoStack.current = g.undo;
@@ -566,7 +608,7 @@ export default function FigureEditor(props: FigureEditorProps) {
           restoring.current = false;
         }
       } else {
-        // 縮放時別的地方也放了東西：只拿掉手指加的、把手指移動的放回原位，其他的留著。
+        // 縮放時別的地方也放了東西：只拿掉手指加的、把手指移動的放回原位、手指擦掉的照原本的順序放回去，其他的留著。
         // 先拆開多選（圖片載入完改選新圖時多選已經拆開，成員停在拖曳後的位置），再把每一個物件放回原本在畫布上的位置
         restoring.current = true;
         try {
@@ -576,6 +618,12 @@ export default function FigureEditor(props: FigureEditorProps) {
             m.target.setCoords();
           }
           for (const o of g.fingerAdded) canvas.remove(o);
+          // 已經在畫布上的不再放（被系統取消時 onCancel 已經放回去了）
+          const onCanvas = new Set(canvas.getObjects());
+          for (let k = g.fingerErased.length - 1; k >= 0; k--) {
+            const { obj, index } = g.fingerErased[k];
+            if (!onCanvas.has(obj)) canvas.insertAt(index, obj);
+          }
         } finally {
           restoring.current = false;
         }
@@ -607,6 +655,13 @@ export default function FigureEditor(props: FigureEditorProps) {
 
     const snapshot = () => {
       if (restoring.current) return;
+      // 擦到一半（還沒放開）時有東西放上畫布（圖片載入完）：先不記，擦完或被取消時再記
+      // （2026-11-24 第三輪複查：原本這時記下的步驟少了還沒確認的擦除，取消後復原、重做，放回去的筆跡又不見）
+      if (erasing) {
+        erasing.deferred = true;
+        if (gesture && !fingerDispatch) gesture.otherChanges++;
+        return;
+      }
       const json = historyJson(canvas);
       undoStack.current.push(json);
       if (gesture) {
@@ -626,7 +681,12 @@ export default function FigureEditor(props: FigureEditorProps) {
       restoring.current = true;
       try {
         const meta = props.initialSvg ? readFigureMeta(props.initialSvg) : null;
-        if (meta?.origin === "editor" && meta.fabric) {
+        if (page) {
+          if (meta?.fabric) {
+            await canvas.loadFromJSON(meta.fabric as Record<string, unknown>);
+            canvas.forEachObject(prepareObject);
+          }
+        } else if (meta?.origin === "editor" && meta.fabric) {
           await canvas.loadFromJSON(meta.fabric as Record<string, unknown>);
           canvas.forEachObject(prepareObject);
         } else if (props.initialSvg) {
@@ -638,7 +698,7 @@ export default function FigureEditor(props: FigureEditorProps) {
           img.set({ left: w / 2, top: h / 2, originX: "center", originY: "center", scaleX: scale, scaleY: scale });
           canvas.add(img);
         }
-        canvas.backgroundColor = "#ffffff";
+        canvas.backgroundColor = page ? "" : "#ffffff";
         canvas.requestRenderAll();
       } catch (e) {
         setError(`載入圖檔失敗：${(e as Error).message}`);
@@ -652,7 +712,117 @@ export default function FigureEditor(props: FigureEditorProps) {
     // ---- 畫形狀 ----
     let drawing: { obj: FabricObject; x0: number; y0: number } | null = null;
     const pt = (opt: TPointerEventInfo) => opt.scenePoint ?? canvas.getScenePoint(opt.e);
+    /**
+     * 這一筆擦掉的物件與原本的順序（被系統取消時放回去）；deferred：擦的時候有別的變更，還沒記復原步驟；
+     * last：上一次看過的位置（螢幕上的畫布座標）和那時的畫面（view：縮放、捲動）
+     */
+    let erasing: { removed: Array<{ obj: FabricObject; index: number }>; deferred?: boolean; last?: { x: number; y: number; view: string } } | null = null;
+    /**
+     * 現在的畫面：縮放（Fabric 的轉換）和畫布在螢幕上的位置、大小（Fabric 照這個把螢幕位置換成畫布座標）。
+     * 變了的話，同一個螢幕位置對到圖上的另一個地方。看實際位置，畫布裡面捲動、外層捲動、視窗重新排版都算
+     * （第七輪複查：原本只看畫布裡面的捲動，縮小視窗、捲動外層時畫布移了位置卻沒發現）
+     */
+    const viewNow = () => {
+      const r = canvas.upperCanvasEl.getBoundingClientRect();
+      return `${canvas.viewportTransform.join(",")}|${r.left},${r.top},${r.width},${r.height}`;
+    };
+    /**
+     * 這一點碰到的最上面一個物件：外框加上容差先篩，再照像素看（容差內有畫到就算）。
+     * 不用 Fabric 找的：Fabric 只看外框裡面，水平、垂直的細線外框只有線那麼粗，容差用不上
+     */
+    const eraserHit = (vx: number, vy: number): FabricObject | undefined => {
+      const scene = new Point(vx, vy).transform(util.invertTransform(canvas.viewportTransform));
+      const pad = ERASER_TOLERANCE / canvas.getZoom();
+      const objs = canvas.getObjects();
+      for (let i = objs.length - 1; i >= 0; i--) {
+        const o = objs[i];
+        if (!o.visible || !o.evented) continue;
+        const b = o.getBoundingRect();
+        if (scene.x < b.left - pad || scene.x > b.left + b.width + pad || scene.y < b.top - pad || scene.y > b.top + b.height + pad) continue;
+        if (!canvas.isTargetTransparent(o, vx, vy)) return o;
+      }
+      return undefined;
+    };
+    /**
+     * 擦掉碰到的：從上一次的位置到這裡，每隔幾個像素看一次（2026-11-24 第五輪複查之後實測：拖得快時一次移動好幾個像素，
+     * 只看事件落下的那一點，橫線、直線常被跳過）。每一點擦最上面碰到的一個
+     */
+    const eraseAt = (opt: TPointerEventInfo) => {
+      if (!erasing) return;
+      const p = opt.viewportPoint ?? canvas.getViewportPoint(opt.e);
+      const view = viewNow();
+      // 按著的時候縮放、捲動過：上一個位置是舊畫面的座標，從這一點重新看（2026-11-24 第六輪複查：
+      // 原本把縮放前、後的座標接成一段，Ctrl＋滾輪放大後移動一個像素，擦掉畫布另一處的東西）。已經擦掉的照樣算在這一步
+      const from = erasing.last?.view === view ? erasing.last : p;
+      const n = Math.max(1, Math.ceil(Math.hypot(p.x - from.x, p.y - from.y) / ERASER_STEP));
+      const targets: FabricObject[] = [];
+      // 上一個位置已經看過，從下一點開始（剛按下時 from 就是這裡，只看這一點）
+      for (let k = 1; k <= n; k++) {
+        const hit = eraserHit(from.x + ((p.x - from.x) * k) / n, from.y + ((p.y - from.y) * k) / n);
+        if (hit && !targets.includes(hit)) targets.push(hit);
+      }
+      erasing.last = { x: p.x, y: p.y, view };
+      // 沒找到時用 Fabric 找到的（照像素找不了的時候，例如測試環境）
+      if (!targets.length && opt.target) targets.push(opt.target);
+      for (const target of targets) {
+        const index = canvas.getObjects().indexOf(target);
+        if (index < 0) continue;
+        restoring.current = true;
+        canvas.remove(target);
+        restoring.current = false;
+        erasing.removed.push({ obj: target, index });
+        // 手指擦的：之後變成兩指縮放時要放回去
+        if (gesture && fingerDispatch) gesture.fingerErased.push({ obj: target, index });
+      }
+      if (targets.length) canvas.requestRenderAll();
+    };
+    /**
+     * 系統取消了這次觸控、筆的動作（pointercancel、touchcancel，例如手掌碰到、系統手勢）：Fabric 不處理取消，收不到放開。
+     * 擦到一半：擦掉的放回原本的順序，當成沒擦（2026-11-24 複查：原本刪除留著、卻沒記成復原步驟，按 ↶ 退到更早的一步）；
+     * 拉到一半的形狀：拿掉預覽；畫到一半的筆跡丟掉。
+     * 最後替 Fabric 收尾（第二輪複查）：Fabric 觸控開始時拿掉畫布的滑鼠監聽、放開時才加回來，
+     * 被取消就一直沒加回來，下一次滑鼠點擊送不到畫布；筆跡也還算「畫到一半」，觸控筆懸空移動時會接著畫
+     */
+    const onCancel = (e: Event) => {
+      if (erasing) {
+        const { removed, deferred } = erasing;
+        erasing = null;
+        restoring.current = true;
+        try {
+          for (let k = removed.length - 1; k >= 0; k--) canvas.insertAt(removed[k].index, removed[k].obj);
+        } finally {
+          restoring.current = false;
+        }
+        // 擦的時候有東西放上畫布：現在（擦掉的已經放回去）才記成一個復原步驟
+        if (deferred) snapshot();
+        canvas.requestRenderAll();
+      }
+      if (drawing) {
+        const { obj } = drawing;
+        drawing = null;
+        restoring.current = true;
+        canvas.remove(obj);
+        restoring.current = false;
+        canvas.requestRenderAll();
+      }
+      const fabric = canvas as unknown as { _isCurrentlyDrawing?: boolean; _onTouchEnd?(e: Event): void; _onMouseUp?(e: Event): void };
+      if (fabric._isCurrentlyDrawing) {
+        fabric._isCurrentlyDrawing = false;
+        canvas.clearContext(canvas.contextTop);
+      }
+      // 手指都離開了才收尾（還有手指在畫面上時 Fabric 自己會等最後一根放開）；滑鼠、筆的取消照放開收尾
+      if (e.type === "touchcancel") {
+        if (!(e as TouchEvent).touches?.length) fabric._onTouchEnd?.(e);
+      } else fabric._onMouseUp?.(e);
+    };
+    host.addEventListener("pointercancel", onCancel, true);
+    host.addEventListener("touchcancel", onCancel, true);
     canvas.on("mouse:down", (opt) => {
+      if (toolRef.current === "eraser") {
+        erasing = { removed: [] };
+        eraseAt(opt);
+        return;
+      }
       // 點到圖形本身（不是節點、小方塊）：取消選取節點
       if (opt.target instanceof WbPoly && !opt.transform?.corner && clearActiveNode(opt.target)) setSel(selectionInfo(canvas));
       const t = toolRef.current;
@@ -688,6 +858,7 @@ export default function FigureEditor(props: FigureEditorProps) {
       drawing = { obj, x0: p.x, y0: p.y };
     });
     canvas.on("mouse:move", (opt) => {
+      if (erasing) return eraseAt(opt);
       if (!drawing) return;
       const p = pt(opt);
       const { obj, x0, y0 } = drawing;
@@ -700,6 +871,13 @@ export default function FigureEditor(props: FigureEditorProps) {
       canvas.requestRenderAll();
     });
     canvas.on("mouse:up", () => {
+      if (erasing) {
+        const { removed, deferred } = erasing;
+        erasing = null;
+        // 這次擦掉的一起算一個復原步驟（擦的時候放上畫布的東西也在這一步裡）
+        if (removed.length || deferred) canvas.fire("object:modified", {} as never);
+        return;
+      }
       if (!drawing) return;
       const { obj } = drawing;
       drawing = null;
@@ -834,7 +1012,11 @@ export default function FigureEditor(props: FigureEditorProps) {
       host.removeEventListener("touchmove", onTouchMove, { capture: true });
       host.removeEventListener("touchend", onTouchEnd, { capture: true });
       host.removeEventListener("touchcancel", onTouchEnd, { capture: true });
+      host.removeEventListener("pointercancel", onCancel, true);
+      host.removeEventListener("touchcancel", onCancel, true);
       for (const t of ["touchstart", "touchmove", "touchend", "touchcancel"] as const) window.removeEventListener(t, afterDispatch);
+      canvas.upperCanvasEl.removeEventListener("pointerdown", onPointer, true);
+      canvas.upperCanvasEl.removeEventListener("pointermove", onPointer, true);
       window.removeEventListener("paste", onPaste);
       window.removeEventListener("keydown", onKey);
       aiAbort.current?.abort(); // 關掉視窗：還沒完成的 AI 產圖／美化一併取消
@@ -850,7 +1032,7 @@ export default function FigureEditor(props: FigureEditorProps) {
     if (!canvas) return;
     canvas.isDrawingMode = tool === "pen";
     if (tool === "pen") {
-      const brush = new PencilBrush(canvas);
+      const brush = new PressureBrush(canvas, () => penRef.current);
       brush.color = color;
       brush.width = width;
       brush.decimate = 1.5;
@@ -858,9 +1040,15 @@ export default function FigureEditor(props: FigureEditorProps) {
     }
     const selectable = tool === "select";
     canvas.selection = selectable;
-    canvas.forEachObject((o) => o.set({ selectable, evented: selectable || tool === "text" }));
+    canvas.forEachObject((o) => o.set({ selectable, evented: selectable || tool === "text" || tool === "eraser" }));
+    // 擦掉：照實際畫到的地方判斷碰到哪一個（不是外框），手寫的長筆跡才不會隔空被擦掉
+    canvas.perPixelTargetFind = tool === "eraser";
+    // 容差要用 setTargetFindTolerance 設：Fabric 在這裡照容差調整取樣用的小畫布（2026-11-24 第五輪複查：
+    // 原本直接改 targetFindTolerance，小畫布停在 1×1，只看得到點下去左上方 6 像素那一點，預設粗細的筆跡擦不掉）
+    canvas.setTargetFindTolerance(tool === "eraser" ? ERASER_TOLERANCE : 0);
+    canvas.hoverCursor = tool === "eraser" ? "cell" : "move";
     if (!selectable) canvas.discardActiveObject();
-    canvas.defaultCursor = tool === "select" ? "default" : "crosshair";
+    canvas.defaultCursor = tool === "select" ? "default" : tool === "eraser" ? "cell" : "crosshair";
     canvas.requestRenderAll();
   }, [tool, color, width]);
 
@@ -1075,6 +1263,17 @@ export default function FigureEditor(props: FigureEditorProps) {
     if (!canvas) return;
     canvas.discardActiveObject();
     canvas.requestRenderAll();
+    if (page && initialMeta) {
+      // PDF 的頁：整頁＋筆跡（擦光了也可以存：就是原頁）；顯示範圍、來源照舊
+      const s = sizeRef.current;
+      const annotations = canvas.getObjects().length ? canvas.toSVG(fullSvgOptions(s) as never) : undefined;
+      const cap = caption.trim() || initialMeta.caption || "頁面";
+      props.onSave(
+        pageFigure(page, { caption: cap, from: initialMeta.from ?? { kind: "pdf", path: "" }, annotations, fabric: annotations ? canvas.toObject(["wbData"]) : undefined, crop: initialMeta.crop, createdBy: initialMeta.createdBy }),
+        cap,
+      );
+      return;
+    }
     if (canvas.getObjects().length === 0) {
       setError("畫布是空的，沒有東西可以存。");
       return;
@@ -1375,7 +1574,8 @@ export default function FigureEditor(props: FigureEditorProps) {
       <div className="fe-toolbar">
         <div className="fe-group">
           {toolBtn("select", "↖ 選取", "選取、移動；在空白處拖曳可以拉框多選")}
-          {toolBtn("pen", "✎ 筆", "手繪")}
+          {toolBtn("pen", "✎ 筆", "手繪（觸控筆會跟著壓力變粗細）")}
+          {toolBtn("eraser", "🧽 擦掉", "擦掉：碰到的筆跡、圖形、文字整個刪掉（按 ↶ 可以復原）")}
           {toolBtn("line", "╱ 線", "線：畫好後可以加點變成折線、加箭頭、改成曲線")}
           {toolBtn("arrow", "➝ 箭頭", "箭頭（線＋終點箭頭）")}
           {toolBtn("curve", "〰 曲線", "曲線：平滑通過每一個點；3 個點時可以改成正圓弧")}
@@ -1405,7 +1605,11 @@ export default function FigureEditor(props: FigureEditorProps) {
             <input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && void addImageFile(e.target.files[0])} hidden />
           </label>
           <button type="button" className="fe-tool ai" disabled={noGen} title={noGenTip} onClick={() => setPanel("ai")}>✨ AI 產圖</button>
-          <button type="button" className="fe-tool ai" disabled={noGen} title={noGenTip} onClick={() => setPanel("beautify")}>🪄 AI 美化</button>
+          {!page && (
+            <button type="button" className="fe-tool ai" disabled={noGen} title={noGenTip} onClick={() => setPanel("beautify")}>
+              🪄 AI 美化
+            </button>
+          )}
           {selectedImage && (
             <button
               type="button"
@@ -1450,9 +1654,11 @@ export default function FigureEditor(props: FigureEditorProps) {
           </button>
         </div>
         <div className="fe-group">
-          <button type="button" className="fe-tool" onClick={() => setPanel("size")} title="畫布大小：存成圖檔的大小">
-            📐 {size.width}×{size.height}
-          </button>
+          {!page && (
+            <button type="button" className="fe-tool" onClick={() => setPanel("size")} title="畫布大小：存成圖檔的大小">
+              📐 {size.width}×{size.height}
+            </button>
+          )}
           <button type="button" className="fe-tool" onClick={() => zoomStep(-1)} disabled={zoomShown <= MIN_ZOOM + 1e-3} title="縮小（Ctrl＋滾輪；觸控螢幕兩指縮放）" aria-label="縮小">
             －
           </button>
@@ -1553,9 +1759,13 @@ export default function FigureEditor(props: FigureEditorProps) {
           圖說
           <input value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="例如：圖 1 正六邊形與輔助線" />
         </label>
-        <label className="inline-check small" title="不勾：存檔時自動裁掉內容外面的空白邊。勾選：照整張畫布存（例如要固定大小對齊）">
-          <input type="checkbox" checked={keepFull} onChange={(e) => setKeepFull(e.target.checked)} /> 保留整張畫布
-        </label>
+        {page ? (
+          <span className="muted small">頁面是鎖住的底：畫的東西疊在上面，原頁不變（🧽 擦掉、↶ 復原都只動你畫的）。</span>
+        ) : (
+          <label className="inline-check small" title="不勾：存檔時自動裁掉內容外面的空白邊。勾選：照整張畫布存（例如要固定大小對齊）">
+            <input type="checkbox" checked={keepFull} onChange={(e) => setKeepFull(e.target.checked)} /> 保留整張畫布
+          </label>
+        )}
         <div className="spacer" />
         <button type="button" className="btn" onClick={props.onCancel}>
           取消

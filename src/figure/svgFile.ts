@@ -8,13 +8,46 @@
  * - origin = "chem"：化學圖（反應式、機構、投影式），metadata 存化學圖 JSON（docs/chem.md §2），可以重新開啟編輯。
  * - origin = "import"／"lecture"：匯入的圖、講義的圖；<image> 放整張原圖，裁切範圍存在 crop（SPEC §11）。
  * - origin = "python"：Python 資料分析的圖（matplotlib 的 SVG），metadata 記下產生它的程式與用到的檔案（SPEC §12.9）。
+ * - origin = "page"：PDF 的一頁（SPEC §11.5）：<image> 是整頁，上面疊一層可以重新編輯的筆跡（fabric），頁面本身鎖住不動。
+ * - from：圖從哪裡來（PDF 的某一頁、影片的某個時間點、附件的圖片）與裁切範圍；✂ 裁切時從來源重新讀出整張（SPEC §11.5）。
  *
  * Fabric 場景裡的圖片（data URL）在 SVG 本體已經有一份，metadata 只存指紋，讀回時再從 SVG 本體找回來，避免檔案變兩倍大。
  */
 import type { FigureSpec } from "./dsl";
 import type { ChemSpec } from "../chem/spec";
 
-export type FigureOrigin = "dsl" | "editor" | "ai-image" | "chem" | "import" | "lecture" | "python";
+export type FigureOrigin = "dsl" | "editor" | "ai-image" | "chem" | "import" | "lecture" | "python" | "page";
+
+/**
+ * 圖從哪裡來（SPEC §11.5）：裁切、截圖、PDF 的頁都記下來源，✂ 裁切時從來源重新讀出整張（可以放大範圍、恢復整張）；
+ * 來源不見了才只在現有的圖裡裁
+ */
+export interface FigureFrom {
+  /** pdf：PDF 的一頁；video：影片的一個時間點；image：圖片（附件、講義）；docx：Word 的內嵌圖片；figure：白板上的另一張圖 */
+  kind: "pdf" | "video" | "image" | "docx" | "figure";
+  /** 這一刷資料夾裡的路徑（documents/x.pdf、attachments/x.png、media/x.mp4、figures/x.svg），或虛擬檔案系統的路徑（/course/…） */
+  path: string;
+  /** 顯示用的名稱（原本的檔名） */
+  name?: string;
+  page?: number;
+  /** 影片的時間點（秒） */
+  time?: number;
+  /** Word 的第幾張內嵌圖片 */
+  image?: number;
+  /** 裁切範圍：[x, y, 寬, 高]，0～1，相對於來源整張（沒有就是整張） */
+  box?: [number, number, number, number];
+  /**
+   * PDF 的頁整理過（拉直、背景變白；SPEC §11.5）：angle 是拉直的角度（度，-5～5）。box 是相對於整理過的頁：
+   * 重新讀出時用同一個角度再整理一次（2026-11-24 複查：原本套在沒拉直的原頁上，範圍對不上）
+   */
+  clean?: { angle: number };
+}
+
+/** 記下的拉直角度能不能用（圖檔的 metadata 可能是 AI 寫的：只收 -5～5 的數字） */
+export function cleanAngle(from: FigureFrom | undefined): number | null {
+  const a = from?.clean?.angle;
+  return typeof a === "number" && Number.isFinite(a) && Math.abs(a) <= 5 ? a : null;
+}
 
 export interface FigureMeta {
   format: "wb-figure";
@@ -48,6 +81,8 @@ export interface FigureMeta {
   python?: { code: string; files: string[]; result: string; title: string };
   /** editor：畫布大小（畫布單位；沒寫的是預設的 860×560） */
   canvas?: { width: number; height: number };
+  /** 來源與裁切範圍（SPEC §11.5） */
+  from?: FigureFrom;
   createdBy: "student" | "agent";
   createdAt: string;
 }

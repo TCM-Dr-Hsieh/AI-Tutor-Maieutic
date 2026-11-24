@@ -70,7 +70,7 @@ export default function PythonSettings(props: {
   const text =
     !status ? "讀取中…"
     : status.kind === "unavailable" ? "這個環境不能使用 Python（不支援 Cache Storage）。"
-    : status.kind === "none" ? "還沒下載。AI 第一次用到時會自動下載基本套件（約 37 MB）。"
+    : status.kind === "none" ? "還沒下載。AI 第一次用到時會自動下載基本套件（約 46 MB）。"
     : status.kind === "full" ? `已下載完整套件（${formatMB(status.bytes)}），離線也能用。`
     : `已下載 ${formatMB(status.bytes)}；其他套件在 AI 用到時再下載。`;
 

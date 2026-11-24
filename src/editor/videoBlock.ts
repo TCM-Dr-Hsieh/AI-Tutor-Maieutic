@@ -14,6 +14,8 @@ export interface VideoDeps {
   media?(path: string): Promise<{ url: string; release(): void } | null>;
   /** 設定這一段的範圍（設為開始、設為結束、清除）；沒提供時不顯示這些按鈕（例如閱讀模式） */
   setRange?(start: number | undefined, end: number | undefined): void;
+  /** 📷 截圖到白板：目前播放的位置（秒；SPEC §11.5）；沒提供時不顯示 */
+  snapshot?(time: number): void;
 }
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] => {
@@ -87,22 +89,28 @@ function localPlayer(ref: VideoRef, deps: VideoDeps): { el: HTMLElement; destroy
       video.currentTime = ref.end;
     }
   });
-  if (deps.setRange) {
+  if (deps.setRange || deps.snapshot) {
     const bar = el("div", "wb-video-actions");
     const now = () => Math.round(video.currentTime * 10) / 10;
-    bar.appendChild(
-      button("⏮ 設為開始", "把目前播放的位置設為這一段的開始", () => {
-        const s = now();
-        deps.setRange!(s || undefined, ref.end && ref.end > s ? ref.end : undefined);
-      }),
-    );
-    bar.appendChild(
-      button("⏭ 設為結束", "把目前播放的位置設為這一段的結束", () => {
-        const e = now();
-        if (e > 0) deps.setRange!(ref.start && ref.start < e ? ref.start : undefined, e);
-      }),
-    );
-    if (ref.start || ref.end) bar.appendChild(button("清除範圍", "整支影片都播", () => deps.setRange!(undefined, undefined)));
+    if (deps.setRange) {
+      bar.appendChild(
+        button("⏮ 設為開始", "把目前播放的位置設為這一段的開始", () => {
+          const s = now();
+          deps.setRange!(s || undefined, ref.end && ref.end > s ? ref.end : undefined);
+        }),
+      );
+      bar.appendChild(
+        button("⏭ 設為結束", "把目前播放的位置設為這一段的結束", () => {
+          const e = now();
+          if (e > 0) deps.setRange!(ref.start && ref.start < e ? ref.start : undefined, e);
+        }),
+      );
+      if (ref.start || ref.end) bar.appendChild(button("清除範圍", "整支影片都播", () => deps.setRange!(undefined, undefined)));
+    }
+    if (deps.snapshot) {
+      // 截圖照目前畫面的時間（暫停在想要的畫面再按；播放中也可以）
+      bar.appendChild(button("📷 截圖到白板", "把目前的畫面截下來（可以框選一塊）放在影片下面", () => deps.snapshot!(Math.round(video.currentTime * 100) / 100)));
+    }
     wrap.appendChild(bar);
   }
   let release: (() => void) | null = null;

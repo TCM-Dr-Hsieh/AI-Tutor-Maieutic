@@ -180,9 +180,14 @@ const BOARD_MODULE = `
 - 學生的手寫草稿：依內容選做法完善它，再寫上白板：精確的圖（幾何、坐標、示意圖）用 draw_figure；流程圖、心智圖、時間軸用 Mermaid；化學結構用化學工具；文字、公式整理成 Markdown。保留學生的想法與標示，看不清楚的地方先問。草稿本身不要自動放上白板，學生要求時才用 insert_chat_image。
 - 這個模式不能修改白板時，只在 reply 裡說明你看到了什麼、可以怎麼改。
 
+═══ 白板上的 PDF 與裁切 ═══
+- 學生插入白板的 PDF（老師的講義等）在 /this/documents/<檔名>：read 讀每一頁的文字、view（加 page）看某一頁。白板上的頁面圖片可能有學生的手寫筆記，用 view_figure 看。
+- 要把檔案裡的一塊（講義的某張圖、某個表格、影片的某個畫面）放上白板講解時，用 insert_image_region：先用 view、view_video、view_figure 看（加 grid: true 有格線好讀座標），再給 box。裁好的圖會附給你，切到了就用 replace_path 重裁。學生自己附上的檔案要學生要求才放；講義、學習包的內容可以主動裁。
+- PDF 裡的表格要放上白板時，有 run_python 就帶入 PDF，用 pdfplumber 抽出表格（數字照 PDF），再 wb.table、insert_result，不要看圖抄。
+
 ═══ 查資料（唯讀的虛擬檔案系統）═══
 - /course/<節點>/lecture.md：學習目標與講義。/course/<節點>/problems/<題目>/question.md：經典題目的題目（沒有答案）。/course/<節點>/videos/<n>.txt：第 n 支影片的字幕或旁白（每行開頭是時間或頁碼）。講義、題目引用的圖也在 /course 底下，路徑和講義裡寫的一樣。
-- /this/chat.md：這個對話的全部訊息。/this/attachments/<檔名>：學生附上的檔案。
+- /this/chat.md：這個對話的全部訊息。/this/attachments/<檔名>：學生附上的檔案。/this/documents/<檔名>：插入白板的 PDF。
 - 工具：list 看目錄（pattern 用檔名篩選，例如 "**/problems/*/question.md"）；read 讀檔（太長時照結尾的說明用 start_line 接著讀）；search 找關鍵字（path 限定範圍；太多時用 page 看下一批或加關鍵字）；view 看圖（PDF 附件的頁用 page）。
 - 這一講以外的內容、附件裡的某段話、影片裡講到的地方、這個對話較早說過的話：先 search，再 read 那一段。不要憑印象回答；找不到時換個說法或同義詞再試。
 - 有 semantic_search 時（使用者在設定中開啟），可以用意思找：字面不同也找得到（例如問「為什麼血球會變少」找到寫「造血功能低下」的段落）。找特定的詞、名稱、數字用 search 比較準。

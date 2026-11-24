@@ -61,6 +61,9 @@ const EXT_KIND: Record<string, AttachKind> = {
   webp: "image",
   bmp: "image",
   svg: "image",
+  // iPhone 的照片：存檔前用 App 內建的 Python 轉成 JPEG（SPEC §11.5）
+  heic: "image",
+  heif: "image",
   pdf: "pdf",
   docx: "docx",
   xlsx: "sheet",
@@ -90,6 +93,11 @@ export function classifyFile(name: string, mime = ""): AttachKind | null {
   if (mime === "video/mp4" || mime === "video/webm") return "video";
   if (mime.startsWith("text/")) return "text";
   return null;
+}
+
+/** iPhone 的 HEIC 照片（瀏覽器、桌面版都顯示不了，要先轉成 JPEG） */
+export function isHeic(name: string, mime = ""): boolean {
+  return /\.(heic|heif)$/i.test(name) || /^image\/hei[cf]/i.test(mime);
 }
 
 /** 不支援的檔案：給學生看的說明 */

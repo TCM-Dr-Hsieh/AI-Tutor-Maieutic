@@ -26,6 +26,8 @@ const h = vi.hoisted(() => {
     /** 啟動時讀核心檔案、載入時讀套件檔案：接下來幾次是壞的（已刪除） */
     coreBad: 0,
     packageBad: 0,
+    /** 最近建立的沙盒的通道（測試自己回覆用） */
+    port: null as null | { onmessage: ((e: { data: unknown }) => void) | null },
     CachedFileError: class CachedFileError extends Error {},
   };
   return state;
@@ -44,6 +46,7 @@ vi.mock("./sandbox", () => ({
       },
       close() {},
     };
+    h.port = port;
     return { port, dispose: () => h.disposed++ };
   }),
 }));
@@ -186,6 +189,102 @@ describe("PythonEngine：停止、逾時", () => {
     ac.abort();
     await expect(new PythonEngine().run(runReq("print(1)", ac.signal))).rejects.toMatchObject({ name: "AbortError" });
     expect(h.sandboxes).toBe(0);
+  });
+});
+
+describe("PythonEngine：同時有好幾個執行（AI 的 run_python 和 App 自己用的 Python，SPEC §11.5）", () => {
+  /** 第一個 run 不回覆，等測試自己回 */
+  const holdFirstRun = () => {
+    let held: PyRequest | null = null;
+    h.handler = (req) => {
+      if (req.type === "run" && !held) {
+        held = req;
+        return h.NO_REPLY;
+      }
+      return okHandler()(req);
+    };
+    return {
+      held: () => held,
+      reply: () => h.port!.onmessage?.({ data: { id: held!.id, ok: true, data: { stdout: "first\n", results: [], outputs: [], seconds: 3 } } }),
+    };
+  };
+
+  it("照順序一個一個跑：後面那個等前面的跑完才送進沙盒，時間上限從輪到它才算（不會因為排隊逾時、清掉沙盒）", async () => {
+    const first = holdFirstRun();
+    const engine = new PythonEngine();
+    const a = engine.run(runReq("long_analysis()", undefined, 60));
+    await vi.waitFor(() => expect(first.held()).not.toBeNull());
+    const b = engine.run(runReq("print(2)", undefined, 0.05));
+    await new Promise((r) => setTimeout(r, 120));
+    expect(types().filter((t) => t === "run")).toHaveLength(1); // 第二個還在排隊
+    expect(h.disposed).toBe(0);
+    first.reply();
+    expect((await a).stdout).toBe("first\n");
+    expect((await b).stdout).toBe("ok\n");
+    expect(h.disposed).toBe(0);
+    expect(h.sandboxes).toBe(1);
+  });
+
+  it("排隊時按停止：馬上回來，正在跑的照常完成，之後的也照常排隊", async () => {
+    const first = holdFirstRun();
+    const engine = new PythonEngine();
+    const a = engine.run(runReq("long_analysis()"));
+    await vi.waitFor(() => expect(first.held()).not.toBeNull());
+    const ac = new AbortController();
+    const b = engine.run(runReq("print(2)", ac.signal));
+    const c = engine.run(runReq("print(3)"));
+    ac.abort();
+    await expect(b).rejects.toMatchObject({ name: "AbortError" });
+    expect(h.disposed).toBe(0);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(types().filter((t) => t === "run")).toHaveLength(1); // 第三個等第一個跑完
+    first.reply();
+    expect((await a).stdout).toBe("first\n");
+    expect((await c).stdout).toBe("ok\n");
+    expect(types().filter((t) => t === "run")).toHaveLength(2);
+  });
+});
+
+describe("PythonEngine：close（換對話、關掉、App 的 Python 閒置；2026-11-24 第二輪複查）", () => {
+  it("讀核心檔案時 close：準備中、排隊中的都停止，放行之後也不會再開沙盒；之後的執行直接丟出錯誤", async () => {
+    let release!: () => void;
+    h.coreWait = new Promise<void>((r) => (release = r));
+    const engine = new PythonEngine();
+    const a = engine.run(runReq("print(1)"));
+    const b = engine.run(runReq("print(2)"));
+    await vi.waitFor(() => expect(h.coreReads).toBe(1));
+    engine.close();
+    await expect(a).rejects.toMatchObject({ name: "AbortError" });
+    await expect(b).rejects.toMatchObject({ name: "AbortError" });
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.sandboxes).toBe(0);
+    expect(h.coreReads).toBe(1);
+    await expect(engine.run(runReq("print(3)"))).rejects.toThrow("Python 已停止");
+    expect(h.sandboxes).toBe(0);
+  });
+
+  it("執行中 close：正在跑的、排隊中的都停止，沙盒結束、不再開新的", async () => {
+    h.handler = (req) => (req.type === "run" ? h.NO_REPLY : okHandler()(req));
+    const engine = new PythonEngine();
+    const a = engine.run(runReq("long_analysis()"));
+    await vi.waitFor(() => expect(types()).toContain("run"));
+    const b = engine.run(runReq("print(2)"));
+    engine.close();
+    await expect(a).rejects.toMatchObject({ name: "AbortError" });
+    await expect(b).rejects.toMatchObject({ name: "AbortError" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.sandboxes).toBe(1);
+    expect(h.disposed).toBeGreaterThanOrEqual(1);
+    expect(types().filter((t) => t === "run")).toHaveLength(1);
+  });
+
+  it("對照組：只有 dispose（逾時、按了停止）時，之後的執行照常開新的沙盒（變數清空、重新開始）", async () => {
+    const engine = new PythonEngine();
+    await engine.run(runReq("print(1)"));
+    engine.dispose();
+    expect((await engine.run(runReq("print(2)"))).stdout).toBe("ok\n");
+    expect(h.sandboxes).toBe(2);
   });
 });
 

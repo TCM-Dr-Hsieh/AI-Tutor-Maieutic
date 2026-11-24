@@ -11,7 +11,7 @@ import { DEFAULT_SETTINGS } from "../lib/settings";
 import { joinPath, mediaUrl, type FileStore } from "../storage/fs";
 import { renderPdfPage } from "./extract";
 import { base64ToBytes, bytesToBase64, bytesToDataUrl, readAttachmentBytes, readDocText, removeAttachments, saveAttachment, saveVideoAttachment, type PrepareImage } from "./store";
-import { classifyFile, IMAGE_MAX_SIDE, type Attachment } from "./types";
+import { classifyFile, IMAGE_MAX_SIDE, type Attachment, isHeic } from "./types";
 import { toTaiwanTraditional } from "../lib/zhConvert";
 
 /** AI 語音辨識：第一次等 20 秒，沒回應就重送一次再等 40 秒 */
@@ -55,7 +55,11 @@ export function videoDuration(blob: Blob, timeoutMs = 8000): Promise<number | un
 }
 
 /** 送出時把等待中的附件存進這一刷（或總導師對話）的資料夾；任何一個失敗就丟出錯誤 */
-export async function savePending(store: FileStore, dir: string, files: PendingFile[]): Promise<Attachment[]> {
+/** HEIC 照片 → JPEG 的位元組（App 自己的 Python；SPEC §11.5）；signal 停止時停下來 */
+export type HeicToJpeg = (heic: Uint8Array, signal?: AbortSignal) => Promise<Uint8Array>;
+
+/** signal：按了 ⏹ 時停止 HEIC 轉檔（2026-11-24 第二輪複查：原本等轉檔做完才停） */
+export async function savePending(store: FileStore, dir: string, files: PendingFile[], opts: { heicToJpeg?: HeicToJpeg; signal?: AbortSignal } = {}): Promise<Attachment[]> {
   const out: Attachment[] = [];
   try {
     for (const f of files) {
@@ -63,8 +67,16 @@ export async function savePending(store: FileStore, dir: string, files: PendingF
         out.push(await saveVideoAttachment(store, dir, { name: f.name, type: f.type, blob: f.blob, duration: await videoDuration(f.blob) }));
         continue;
       }
-      const bytes = new Uint8Array(await f.blob.arrayBuffer());
-      out.push(await saveAttachment(store, dir, { name: f.name, type: f.type, bytes }, { prepareImage: prepareImage(!!f.sketch), sketch: f.sketch }));
+      let bytes = new Uint8Array(await f.blob.arrayBuffer());
+      let { name, type } = f;
+      // iPhone 的 HEIC 照片：先轉成 JPEG（模型、瀏覽器都看不懂 HEIC）
+      if (isHeic(name, type)) {
+        if (!opts.heicToJpeg) throw new Error(`「${name}」是 iPhone 的 HEIC 照片：這裡不能轉檔，請先在手機或電腦上轉成 JPG 再附上。`);
+        bytes = new Uint8Array(await opts.heicToJpeg(bytes, opts.signal));
+        name = name.replace(/\.(heic|heif)$/i, "") + ".jpg";
+        type = "image/jpeg";
+      }
+      out.push(await saveAttachment(store, dir, { name, type, bytes }, { prepareImage: prepareImage(!!f.sketch), sketch: f.sketch }));
     }
   } catch (e) {
     // 中途有一個失敗：這次已經存好的也刪掉（不留下沒有對話紀錄的檔案），草稿與附件留在輸入框

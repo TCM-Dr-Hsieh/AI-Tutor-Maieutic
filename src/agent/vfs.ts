@@ -41,6 +41,11 @@ export interface VFile {
    * 沒有時 Python 拿到的是 text（整理過的文字）
    */
   bytes?: () => Promise<Uint8Array>;
+  /**
+   * 這一刷（或總導師對話）資料夾裡的路徑（attachments/x.pdf、documents/x.pdf）：AI 裁切放上白板的圖記下這個來源，
+   * 使用者之後 ✂ 裁切時才讀得回整張（SPEC §11.5）。別處的檔案（學習包、別刷的附件）沒有
+   */
+  local?: string;
 }
 
 export interface VDir {

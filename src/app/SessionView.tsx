@@ -75,8 +75,14 @@ import { agentImageGenerator, makeFigureAi, type ImageSetting } from "./figureAi
 import type { LectureImageSource } from "../components/ImageFlows";
 import { maxSteps, pythonMaxRuns, pythonTimeout, readLimit, roleModel, semanticConfig } from "../lib/settings";
 import { createPythonAccess, outputsMount } from "../python/access";
+import { documentsMount } from "../pdf/documents";
+import { boardPdf } from "../pdf/boardPdf";
+import { imageRegionAccess } from "../pdf/imageRegion";
+import { renderPdfPage } from "../attach/extract";
+import { heicConverter } from "../pdf/boardPdf";
 import { cacheAvailable as pythonAvailable } from "../python/cache";
 import { PythonEngine } from "../python/runtime";
+import { AppPython } from "../python/appTasks";
 import { downloadOutput } from "../python/download";
 import { guardedEmbed } from "../session/indexJobs";
 import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
@@ -193,6 +199,8 @@ export default function SessionView(props: SessionViewProps) {
   const abortRef = useRef<AbortController | null>(null);
   /** 這一刷的 Python（SPEC §12.9）：變數在這一刷裡一直留著，換刷、關掉時結束 */
   const pythonRef = useRef<PythonEngine | null>(null);
+  /** App 自己用的 Python（PDF 的表格、整理掃描頁、HEIC 轉檔；SPEC §11.5）：和 AI 的分開，閒置 2 分鐘關掉 */
+  const appPythonRef = useRef<AppPython | null>(null);
   const busyRef = useRef(false);
   const figureUrls = useRef<Record<string, string>>({});
   const propsRef = useRef(props);
@@ -208,11 +216,14 @@ export default function SessionView(props: SessionViewProps) {
   const currentImage = () => imageSetting.current;
   /** 這一刷的資料夾（附件存在 attachments/） */
   const dir = attemptDir(projectId, session, attempt.id);
-  // 換刷、關掉這一刷：結束這一刷的 Python（變數清空）
+  // 換刷、關掉這一刷：結束這一刷的 Python（變數清空；App 自己的也一起）
   useEffect(
     () => () => {
-      pythonRef.current?.dispose();
+      // close：準備中（下載、啟動）、排隊中的執行也停，不會在關掉之後又開一個沙盒
+      pythonRef.current?.close();
       pythonRef.current = null;
+      appPythonRef.current?.close();
+      appPythonRef.current = null;
     },
     [dir],
   );
@@ -515,6 +526,11 @@ export default function SessionView(props: SessionViewProps) {
     [store, dir, projectId, pack, session.node],
   );
 
+  /** 白板上的 PDF（SPEC §11.5）：插入的存在這一刷的 documents/，對話附件裡的直接引用 */
+  const boardPdfAccess = useMemo(
+    () => boardPdf({ store, dir, chat: () => attRef.current?.chat ?? [], python: () => (pythonAvailable() ? (appPythonRef.current ??= new AppPython()) : null) }),
+    [store, dir],
+  );
   /** 各講有幾支影片（家教的各講清單用；學習包換了就重新讀） */
   const videoCountCache = useMemo(() => ({ value: null as Promise<Map<string, number>> | null }), [pack, projectId, store]);
   const promptLectures = async () => {
@@ -870,9 +886,10 @@ export default function SessionView(props: SessionViewProps) {
     // 附件先存進這一刷的資料夾（文件轉成文字）；失敗就不送出
     let saved: Awaited<ReturnType<typeof savePending>> = [];
     try {
-      saved = await savePending(store, dir, files);
+      saved = await savePending(store, dir, files, { heicToJpeg: heicConverter(boardPdfAccess), signal: started.controller.signal });
     } catch (e) {
-      setBanner((e as Error).message);
+      // 轉 HEIC 時按了 ⏹：不用說明，草稿與附件留在輸入框（和存完才停一樣）
+      if (!started.controller.signal.aborted) setBanner((e as Error).message);
       end();
       return;
     }
@@ -989,10 +1006,13 @@ export default function SessionView(props: SessionViewProps) {
           courseMount(store, projectId, pack, "/course", packImage),
           thisMount({ store, dir, chat: () => attRef.current?.chat ?? [], assistant: "家教", attachments: () => all, renderPdfPage: renderPdfPageForAi }),
           outputsMount(store, dir),
+          documentsMount(store, dir, { renderPdfPage: renderPdfPageForAi }),
         ],
         limit,
       );
       host.vfs = vfs;
+      // 從檔案裁出一塊放上白板（SPEC §11.5）
+      host.imageRegion = imageRegionAccess(store);
       // Python 資料分析（SPEC §12.9）：檔案從虛擬檔案系統帶入，產生的檔案存在這一刷的 outputs/（這一輪的列在回覆下面，可以下載）
       if (pythonAvailable())
         host.python = createPythonAccess({
@@ -1005,6 +1025,7 @@ export default function SessionView(props: SessionViewProps) {
           signal: () => conn.llm.signal,
           svgToPng: (svg) => svgToPngDataUrl(svg),
           onOutputs: (paths) => turnOutputs.push(...paths),
+          renderPdfPage: (bytes, page) => renderPdfPage(bytes, page, 2000),
         });
       // 語意搜尋（SPEC §12.8）：設定中開啟、而且這個學習包的索引建立過才提供；剛存的附件先在背景算向量
       const sem = semanticConfig(conn.settings);
@@ -1276,6 +1297,7 @@ export default function SessionView(props: SessionViewProps) {
           redPen={redPenProps}
           lectureImages={lectureImages}
           video={boardVideoAccess}
+          pdf={boardPdfAccess}
           voice={voice}
           onChange={onBoardChange}
           onReady={onBoardReady}

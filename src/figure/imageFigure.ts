@@ -7,7 +7,7 @@
  *   超出範圍的標籤刪除。
  * - 圖檔不可變：裁切、AI 微調都產生新的圖檔，metadata 的 parent 記下從哪一張改來的。
  */
-import { readFigureMeta, wrapFigure, type FigureMeta } from "./svgFile";
+import { readFigureMeta, wrapFigure, type FigureFrom, type FigureMeta } from "./svgFile";
 import { renderFigure, type FigureElement } from "./dsl";
 
 export interface Rect {
@@ -112,7 +112,7 @@ export function photoSvg(href: string, image: { width: number; height: number },
 export function photoFigure(
   href: string,
   image: { width: number; height: number },
-  opts: { origin: "import" | "lecture"; caption: string; crop?: Rect; source?: string; parent?: string; createdBy: "student" | "agent" },
+  opts: { origin: "import" | "lecture"; caption: string; crop?: Rect; source?: string; from?: FigureFrom; parent?: string; createdBy: "student" | "agent" },
 ): string {
   const meta: FigureMeta = {
     format: "wb-figure",
@@ -122,11 +122,37 @@ export function photoFigure(
     image,
     ...(opts.crop ? { crop: opts.crop } : {}),
     ...(opts.source ? { source: opts.source } : {}),
+    ...(opts.from ? { from: opts.from } : {}),
     ...(opts.parent ? { parent: opts.parent } : {}),
     createdBy: opts.createdBy,
     createdAt: new Date().toISOString(),
   };
   return wrapFigure(photoSvg(href, image, opts.crop), meta);
+}
+
+/** 裁切範圍（像素）→ 0～1 的範圍（相對於整張；SPEC §11.5 的 from.box） */
+export function relativeBox(c: Rect | undefined, size: { width: number; height: number }): [number, number, number, number] | undefined {
+  if (!c || !size.width || !size.height) return undefined;
+  const r = (v: number) => Math.round(v * 10000) / 10000;
+  return [r(c.x / size.width), r(c.y / size.height), r(c.width / size.width), r(c.height / size.height)];
+}
+
+/**
+ * 在現有的圖上裁（來源暫時讀不到時；SPEC §11.5）：記下的來源照樣留著，範圍換算成相對於來源整張的。
+ * 現有的圖就是來源的 from.box 那一塊（沒有就是整張）；c 是在現有的圖上選的範圍，沒有就是整張（範圍不變）
+ */
+export function nestedFrom(from: FigureFrom, c: Rect | undefined, size: { width: number; height: number }): FigureFrom {
+  const inner = relativeBox(c, size);
+  if (!inner) return from;
+  const [ox, oy, ow, oh] = from.box ?? [0, 0, 1, 1];
+  const r = (v: number) => Math.round(v * 10000) / 10000;
+  return { ...from, box: [r(ox + inner[0] * ow), r(oy + inner[1] * oh), r(inner[2] * ow), r(inner[3] * oh)] };
+}
+
+/** 0～1 的範圍 → 像素 */
+export function pixelBox(box: [number, number, number, number] | undefined, size: { width: number; height: number }): Rect | undefined {
+  if (!box) return undefined;
+  return clampCrop({ x: box[0] * size.width, y: box[1] * size.height, width: box[2] * size.width, height: box[3] * size.height }, size);
 }
 
 /** 目前的裁切範圍（沒裁過就是整張） */

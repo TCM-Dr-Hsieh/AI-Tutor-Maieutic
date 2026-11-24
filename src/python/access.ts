@@ -39,6 +39,18 @@ export interface PythonAccessOptions {
   svgToPng?(svg: string): Promise<string | null>;
   /** 存好產生的檔案之後（對話裡顯示下載按鈕；相對於 outputs/） */
   onOutputs?(paths: string[]): void;
+  /** PDF 的一頁 → PNG（files 寫 講義.pdf#page=3 時；Python 畫不出 PDF，App 先畫好；SPEC §11.5） */
+  renderPdfPage?(bytes: Uint8Array, page: number): Promise<{ dataUrl: string }>;
+}
+
+/** files 裡的「PDF 的某一頁」：/this/documents/講義.pdf#page=3 */
+const PDF_PAGE_RE = /^(.*\.pdf)#page=(\d+)$/i;
+
+function dataUrlBytes(dataUrl: string): Uint8Array {
+  const bin = atob(dataUrl.slice(dataUrl.indexOf(",") + 1));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
 /** 檔名不能跳出 outputs/（..、絕對路徑、反斜線） */
@@ -152,6 +164,25 @@ export function createPythonAccess(o: PythonAccessOptions): PythonAccess {
     let total = 0;
     for (const path of list) {
       const norm = path.startsWith("/") ? path : `/${path}`;
+      // PDF 的某一頁當圖片（App 先畫好）：/data/<PDF 的路徑>-page-<n>.png
+      const pageRef = PDF_PAGE_RE.exec(norm);
+      if (pageRef) {
+        if (!o.renderPdfPage) return { files, error: "這裡不能把 PDF 的頁畫成圖片。" };
+        const vfs = o.vfs();
+        const f = vfs ? await vfs.file(pageRef[1]) : undefined;
+        if (!f?.bytes) return { files, error: `找不到 ${pageRef[1]}（PDF 的頁要寫成 /this/documents/講義.pdf#page=3）。` };
+        const page = Number(pageRef[2]);
+        let png: Uint8Array;
+        try {
+          png = dataUrlBytes((await o.renderPdfPage(await f.bytes(), page)).dataUrl);
+        } catch (e) {
+          return { files, error: `${pageRef[1]} 第 ${page} 頁畫不出來：${(e as Error).message}` };
+        }
+        total += png.length;
+        if (total > MAX_INPUT_BYTES) return { files, error: `一次帶入的檔案太大（超過 ${size(MAX_INPUT_BYTES)}），請分次處理。` };
+        files.push({ path: `${pageRef[1]}-page-${page}.png`, bytes: png });
+        continue;
+      }
       let bytes: Uint8Array | null = null;
       // 這一輪剛產生的檔案還不在這一輪的檔案清單裡：直接從對話資料夾讀
       if (norm.startsWith(`${OUTPUTS_ROOT}/`)) {

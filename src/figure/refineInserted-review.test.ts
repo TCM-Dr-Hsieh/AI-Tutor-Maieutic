@@ -113,6 +113,16 @@ function renderFlows(state: { canGenerate: boolean }) {
     replaceRange: vi.fn((from: number, to: number, text: string) => {
       doc = doc.slice(0, from) + text + doc.slice(to);
     }),
+    // 記下圖檔那一行的位置（這裡的假白板不會移動它）
+    trackFigure: (path: string, range: { from: number; to: number }) => ({ path, range, alone: true }),
+    // 圖檔那一行現在的範圍（ImageFlows 寫進去前照路徑重新找）
+    figureRange: vi.fn(({ path }: { path: string }) => {
+      const at = doc.indexOf(`](${path})`);
+      if (at < 0) return null;
+      const from = doc.lastIndexOf("![", at);
+      const end = doc.indexOf("\n", at);
+      return { from, to: end < 0 ? doc.length : end };
+    }),
   };
   const figureAi: FigureAi = {
     get canGenerate() {

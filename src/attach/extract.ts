@@ -224,7 +224,7 @@ function pdfAssetOptions(): Record<string, unknown> {
   return { cMapUrl: `${base}cmaps/`, cMapPacked: true, standardFontDataUrl: `${base}standard_fonts/`, wasmUrl: `${base}wasm/`, isEvalSupported: false };
 }
 
-async function openPdf(bytes: Uint8Array) {
+export async function openPdf(bytes: Uint8Array) {
   const pdfjs = await loadPdfjs();
   // pdf.js 會把資料轉交給 worker（原本的陣列會被清空），所以給一份複本
   const task = pdfjs.getDocument({ data: bytes.slice(), ...pdfAssetOptions() } as Parameters<PdfJs["getDocument"]>[0]);

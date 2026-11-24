@@ -77,7 +77,9 @@ describe("套件解析（只允許清單內的）", () => {
     expect(index.implicitPackages("wb . table([[1, 2]], '表')")).toEqual(["pandas"]);
     expect(index.implicitPackages("import wb as w\nw.table({'n': [1]})")).toEqual(["pandas"]);
     expect(index.implicitPackages("from wb import table, figure\ntable({'n': [1]})")).toEqual(["pandas", "matplotlib"]);
-    expect(index.implicitPackages("from wb import *")).toEqual(["pandas", "matplotlib"]);
+    expect(index.implicitPackages("from wb import *")).toEqual(["pandas", "matplotlib", "pillow"]);
+    // wb.image 內部用 Pillow
+    expect(index.implicitPackages("wb.image(arr, '裁好的圖')")).toEqual(["pillow"]);
     expect(index.implicitPackages("wb.figure(title='圖')")).toEqual(["matplotlib"]);
     expect(index.implicitPackages("mywb.table(x)\nwb.tables = 1")).toEqual([]);
     expect(index.implicitPackages("table = 1\nfigure = 2")).toEqual([]);
@@ -194,6 +196,23 @@ describe("給 AI 的介面：檔案、產生的檔案、結果編號", () => {
     expect(new TextDecoder().decode(req.files[1].bytes)).toBe("# 第一講");
     expect(req.timeoutSec).toBe(60);
     expect(out.content).toContain("帶入的檔案：/data/this/attachments/成績.xlsx、/data/course/ch1/lecture.md");
+  });
+
+  it("files 帶 PDF 的某一頁：App 先畫成圖片交給 Python（/data/<PDF 的路徑>-page-<n>.png）；不能畫時說明", async () => {
+    const store = new MemoryStore();
+    const engine = fakeEngine([{ stdout: "ok" }, {}]);
+    const pdfMount: MountLoader = async () => ({ files: [{ path: "/this/documents/講義.pdf", title: "講義", bytes: async () => enc.encode("%PDF-") }], dirs: [] });
+    const render = vi.fn(async () => ({ dataUrl: "data:image/png;base64,UE5H" }));
+    const make = (renderPdfPage?: typeof render) =>
+      createPythonAccess({ store, dir: DIR, engine, vfs: () => new Vfs([pdfMount], 8000), settings: () => ({ timeout: 60, maxRuns: 8, readLimit: 8000 }), renderPdfPage });
+    const out = await make(render).run({ code: "from PIL import Image", files: ["/this/documents/講義.pdf#page=3"] });
+    expect(render).toHaveBeenCalledWith(expect.any(Uint8Array), 3);
+    const req = (engine.run.mock.calls as unknown as Array<[{ files: Array<{ path: string; bytes: Uint8Array }> }]>)[0][0];
+    expect(req.files.map((f) => f.path)).toEqual(["/this/documents/講義.pdf-page-3.png"]);
+    expect(new TextDecoder().decode(req.files[0].bytes)).toBe("PNG");
+    expect(out.content).toContain("/data/this/documents/講義.pdf-page-3.png");
+    expect((await make().run({ code: "1", files: ["/this/documents/講義.pdf#page=1"] })).content).toMatch(/不能把 PDF 的頁畫成圖片/);
+    expect((await make(render).run({ code: "1", files: ["/this/沒有.pdf#page=1"] })).content).toMatch(/找不到 \/this\/沒有\.pdf/);
   });
 
   it("找不到的檔案、影片：不執行，說明原因", async () => {

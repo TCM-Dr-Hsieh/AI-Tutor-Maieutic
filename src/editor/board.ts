@@ -6,7 +6,7 @@
  * - diff 點：停止打字 3 秒、貼上、語音、工具視窗「完成並存檔」、agent 修改、復原/重做 → 存一個 checkpoint
  * - 逐行來源標示（gutter）：AI 寫的、貼上的、語音輸入的行會在左側標色
  */
-import { Annotation, Compartment, EditorSelection, EditorState, StateEffect, StateField, Transaction, type ChangeDesc, type Extension, type Text } from "@codemirror/state";
+import { Annotation, Compartment, EditorSelection, EditorState, MapMode, StateEffect, StateField, Transaction, type ChangeDesc, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, gutter, keymap, lineNumbers, highlightActiveLine, drawSelection } from "@codemirror/view";
 import { defaultKeymap, history, historyField, historyKeymap, isolateHistory, redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
@@ -15,7 +15,8 @@ import { tags as t } from "@lezer/highlight";
 import { advanceBlame, blameCheckpoints, createOrigins, decodeLineFrames, encodeKept, makeCheckpoint, type AuthorRuns, type Checkpoint, type EditSource, type LineBlame, type LineOrigins, type RemovedLine, type UndoStep } from "../lib/history";
 import { keptLines } from "./lineMap";
 import { lineChanges, plannedChanges, type LineEditPlan } from "../lib/lineOps";
-import { livePreview, previewEnabled, type PreviewHandlers } from "./livePreview";
+import { livePreview, previewEnabled, scanBlocks, type PreviewHandlers } from "./livePreview";
+import { parseVideoLine } from "../figure/video";
 import { findMark, flashRedPen, redPen, setRedPenMarks, setRedPenVisible, type RedPenHandlers } from "./redPen";
 import { findReplace, openFindReplace, refreshSearchPanel } from "./findReplace";
 import type { RedPenMark } from "../session/annotations";
@@ -164,6 +165,16 @@ export interface BoardChange {
   blame: LineBlame[];
 }
 
+/**
+ * 圖檔那一行（BoardController.trackFigure）。range：那一行的圖（不含前後的空白）現在的範圍，跟著白板的修改移動；
+ * 第一個字或最後一個字被刪掉、改寫了就是 null。alone：記下時白板上只有這一處用這張圖
+ */
+export interface FigureAnchor {
+  readonly path: string;
+  readonly range: { readonly from: number; readonly to: number } | null;
+  readonly alone: boolean;
+}
+
 export interface BoardOptions {
   parent: HTMLElement;
   initialText: string;
@@ -178,6 +189,13 @@ export interface BoardOptions {
 }
 
 const TYPING_IDLE_MS = 3000;
+
+/** 離 near 最近的一個（at 取出比較的位置）；沒有時 null */
+function nearest<T>(items: T[], at: (item: T) => number, near: number): T | null {
+  let best: T | null = null;
+  for (const item of items) if (!best || Math.abs(at(item) - near) < Math.abs(at(best) - near)) best = item;
+  return best;
+}
 
 export class BoardController {
   readonly view: EditorView;
@@ -241,6 +259,7 @@ export class BoardController {
           livePreview(opts.handlers),
           redPen(opts.redPen ?? { dismiss: () => {} }),
           EditorView.updateListener.of((u) => {
+            if (u.docChanged) this.mapTracked(u.changes);
             if (u.transactions.length) this.handleTransactions(u.transactions);
             if (u.selectionSet) opts.onSelection?.();
           }),
@@ -642,6 +661,74 @@ export class BoardController {
     }
     const insert = `\n\n${text}\n`;
     this.replaceRange(line.to, line.to, insert, source, note);
+  }
+
+  /**
+   * 影片截圖放在那支影片下面（SPEC §11.5）：照影片那一行「現在」的位置找（截圖之後白板可能改過，
+   * 2026-11-24 複查：原本用截圖時記下的位置，AI 在上面加了字就落在錯的行）。
+   * 和預覽一樣只認獨立一行、不在程式碼區塊裡的影片（第二輪複查：原本的影片刪掉時，截圖插進程式碼區塊裡的範例、畫面上看不到）。
+   * 同一支影片有好幾行時用離 near（截圖時的位置）最近的；找不到（那一行刪掉了）時照游標放
+   */
+  insertBlockAfterVideo(src: string, near: number, text: string, source: EditSource, note?: string): void {
+    const videos = scanBlocks(this.view.state).filter((b) => b.kind === "video" && parseVideoLine(b.extra ?? "")?.src === src);
+    const best = nearest(videos, (b) => b.to, near);
+    if (!best) return this.insertBlock(text, source, note);
+    this.replaceRange(best.to, best.to, `\n\n${text}\n`, source, note, { focus: false });
+  }
+
+  /**
+   * 圖檔那一行現在的範圍（SPEC §11）：視窗開著時白板可能改過（2026-11-24 第二輪複查：裁切時上面多了字，
+   * 照開視窗時的位置「套用」就蓋掉新加的字、原圖還在）。照路徑找獨立一行的圖（和預覽一樣跳過程式碼區塊）。
+   * anchor 是開視窗時記下的那一行（trackFigure），跟著修改移動（第三輪複查：原本用離原本位置最近的，
+   * 同一張圖出現兩次、前面加了字時找到另一處）：用頭尾都在裡面的那一行。
+   * 頭或尾的字被刪掉或改寫了（range 是 null），或那一行已經不是獨立一行的圖：開視窗時白板上就只有這一處
+   * 用這張圖、現在也只剩一處才用它（例如剪下貼到別的地方）；開視窗時就有好幾處就不猜（第四輪複查：
+   * 原本整行刪掉時位置落到下一行的開頭，換到下一行；只剩一處就用它，有兩處、刪掉一處時換到另一處）。
+   * 找不到回傳 null
+   */
+  figureRange(anchor: FigureAnchor): { from: number; to: number } | null {
+    const figs = this.figureBlocks(anchor.path);
+    const r = anchor.range;
+    const hit = (r ? figs.find((b) => b.from <= r.from && r.to <= b.to) : undefined) ?? (anchor.alone && figs.length === 1 ? figs[0] : undefined);
+    return hit ? { from: hit.from, to: hit.to } : null;
+  }
+
+  /** 獨立一行、用這個圖檔的圖（和白板預覽一樣跳過程式碼區塊） */
+  private figureBlocks(path: string) {
+    return scanBlocks(this.view.state).filter((b) => b.kind === "figure" && b.extra === path);
+  }
+
+  /** 跟著修改移動的範圍：WeakRef 記著，呼叫端不用了就自動丟掉 */
+  private tracked = new Set<WeakRef<{ range: { from: number; to: number } | null }>>();
+
+  /**
+   * 記下圖檔那一行（line 是那一行的範圍），之後白板的每一次修改都照著移過去（前面加了字就往後移）。
+   * 視窗開著時白板可能改過：寫回去時用它找原本那一行（figureRange）。alone：這時白板上只有這一處用這張圖。
+   * 記的是去掉前後空白的範圍：頭尾兩個字都還在、在同一行，才是原本那一行（第五輪複查：原本只記那一行的開頭，
+   * 有縮排時記到空白上，刪掉「![」到行尾時空白留著、接上下一行，換到下一行）。
+   * 呼叫端拿著回傳的物件；不用了丟掉就好，不用另外釋放
+   */
+  trackFigure(path: string, line: { from: number; to: number }): FigureAnchor {
+    const text = this.view.state.doc.sliceString(line.from, line.to);
+    const from = line.from + (text.length - text.trimStart().length);
+    const to = line.to - (text.length - text.trimEnd().length);
+    const t = { path, range: from < to ? { from, to } : null, alone: this.figureBlocks(path).length === 1 };
+    this.tracked.add(new WeakRef(t));
+    return t;
+  }
+
+  private mapTracked(changes: ChangeDesc): void {
+    for (const ref of this.tracked) {
+      const t = ref.deref();
+      if (!t) this.tracked.delete(ref);
+      else if (t.range) {
+        // 剛好插在開頭（例如在那一行前面加一段）：開頭跟到插入的內容後面；剛好插在結尾：結尾留在前面。
+        // 第一個字或最後一個字被刪掉、改寫（TrackAfter、TrackBefore 回傳 null）：記成找不到，之後不再移動
+        const from = changes.mapPos(t.range.from, 1, MapMode.TrackAfter);
+        const to = changes.mapPos(t.range.to, -1, MapMode.TrackBefore);
+        t.range = from === null || to === null ? null : { from, to };
+      }
+    }
   }
 
   undo(): void {

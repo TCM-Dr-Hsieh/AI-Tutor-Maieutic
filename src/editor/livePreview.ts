@@ -45,6 +45,8 @@ export interface PreviewHandlers {
   media?(path: string): Promise<{ url: string; release(): void } | null>;
   /** 動畫圖（SPEC §11.3）：可以內嵌的 <svg>（才能暫停、重播）；不是動畫回傳 null，照常用 <img> */
   animatedFigure?(path: string): SVGSVGElement | null;
+  /** 📷 截圖到白板（SPEC §11.5）：本機影片 src 在 time 秒的畫面，放在 after（影片那一行）之後 */
+  videoSnapshot?(src: string, time: number, after: number): void;
 }
 
 export const previewHandlers = Facet.define<PreviewHandlers, PreviewHandlers | null>({
@@ -289,6 +291,15 @@ function videoDOM(view: EditorView, b: Block, handlers: PreviewHandlers | null, 
             if (view.state.readOnly || !cur) return;
             view.dispatch({ changes: { from: cur.from, to: cur.to, insert: videoLine({ ...ref, start, end }) } });
           },
+      snapshot:
+        ref.online || !handlers?.videoSnapshot
+          ? undefined
+          : (time) => {
+              // AI 正在使用白板（唯讀）時不截；放在這支影片現在的位置之後
+              const cur = currentBlock(view, block.el, b);
+              if (view.state.readOnly || !cur) return;
+              handlers.videoSnapshot!(ref.src, time, cur.to);
+            },
     });
     player = Object.assign(block.el, { _release: block.destroy });
   }

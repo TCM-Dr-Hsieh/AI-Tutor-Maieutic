@@ -21,10 +21,15 @@ import SmilesDialog from "./SmilesDialog";
 import Modal from "./Modal";
 import ImageFlows, { figureActionsFor, type ImageFlowsHandle, type LectureImageSource } from "./ImageFlows";
 import VideoDialog, { type WhiteboardVideo } from "./VideoDialog";
-import { isVideoPath, parseVideoLine, videoLine, type VideoRef } from "../figure/video";
+import { clock, isVideoPath, parseVideoLine, videoLine, type VideoRef } from "../figure/video";
 import { hydrateVideos } from "../editor/videoBlock";
 import { useVoice, type VoiceAccess } from "./useVoice";
 import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, locateActive, type RedPenMark } from "../session/annotations";
+import PdfFlows, { type PdfFlowsHandle } from "../pdf/PdfFlows";
+import type { WhiteboardPdf } from "../pdf/boardPdf";
+import { linkAt, parsePdfHref } from "../pdf/documents";
+import { loadSourceImage } from "../pdf/sourceImage";
+import { isHeic } from "../attach/types";
 
 /** 化學編輯視窗（含 RDKit、Ketcher）很大，用到時才載入 */
 const ChemEditor = lazy(() => import("../chem/ChemEditor"));
@@ -82,6 +87,8 @@ export interface WhiteboardProps {
   onReady(b: BoardController | null): void;
   /** 語音輸入用哪一層（設定）；沒給時用瀏覽器內建 */
   voice?: VoiceAccess;
+  /** 白板上的 PDF（SPEC §11.5）：插入、打開原頁；沒給時不顯示「📄 插入 PDF」 */
+  pdf?: WhiteboardPdf;
 }
 
 
@@ -95,7 +102,10 @@ export default function Whiteboard(p: WhiteboardProps) {
   const [voiceHelp, setVoiceHelp] = useState(false);
   const [redPenVisible, setRedPenVisible] = useState(loadRedPenVisible);
   const [redPenOpen, setRedPenOpen] = useState(false);
+  /** 📷 截圖到白板失敗的說明 */
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const imagesRef = useRef<ImageFlowsHandle | null>(null);
+  const pdfRef = useRef<PdfFlowsHandle | null>(null);
   const propsRef = useRef(p);
   propsRef.current = p;
 
@@ -119,6 +129,18 @@ export default function Whiteboard(p: WhiteboardProps) {
           const svg = propsRef.current.getFigure(path);
           return svg && isAnimatedFigure(svg) ? inlineAnimation(svg) : null;
         },
+        // 📷 截圖到白板（SPEC §11.5）：截下這個時間點的畫面，開裁切視窗，放在影片下面
+        videoSnapshot: (src, time, after) => {
+          const video = propsRef.current.video;
+          if (!video || propsRef.current.locked) return;
+          void loadSourceImage({ kind: "video", path: src, time }, { media: (path) => video.media(path) })
+            .then((img) => {
+              if (!img) throw new Error("截不到這個畫面（影片格式不支援或讀取逾時）");
+              const name = src.split("/").pop() ?? src;
+              imagesRef.current?.openSource(img, { kind: "video", path: src, time, name }, `影片截圖 ${clock(time)}`, after);
+            })
+            .catch((e: unknown) => setSnapshotError((e as Error).message));
+        },
       },
       redPen: { dismiss: (id) => propsRef.current.redPen?.onDismiss(id) },
       onChange: (c) => propsRef.current.onChange(c),
@@ -127,38 +149,59 @@ export default function Whiteboard(p: WhiteboardProps) {
     p.onReady(board);
     // 貼上或拖曳圖片檔到白板：開「插入圖片」視窗
     const host = hostRef.current!;
-    const imageFile = (list: FileList | undefined | null) => [...(list ?? [])].find((f) => f.type.startsWith("image/"));
+    const imageFile = (list: FileList | undefined | null) => [...(list ?? [])].find((f) => f.type.startsWith("image/") || isHeic(f.name, f.type));
     // 影片檔：開「🎬 影片」視窗（有影片功能時）
     const videoFile = (list: FileList | undefined | null) => (propsRef.current.video ? [...(list ?? [])].find((f) => isVideoPath(f.name)) : undefined);
+    // PDF：開「📄 插入 PDF」（有 PDF 功能時）
+    const pdfFile = (list: FileList | undefined | null) => (propsRef.current.pdf ? [...(list ?? [])].find((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name)) : undefined);
     const onPaste = (e: ClipboardEvent) => {
-      const video = videoFile(e.clipboardData?.files);
-      const file = video ? undefined : imageFile(e.clipboardData?.files);
-      if ((!file && !video) || propsRef.current.locked) return;
+      const pdf = pdfFile(e.clipboardData?.files);
+      const video = pdf ? undefined : videoFile(e.clipboardData?.files);
+      const file = pdf || video ? undefined : imageFile(e.clipboardData?.files);
+      if ((!file && !video && !pdf) || propsRef.current.locked) return;
       e.preventDefault();
       e.stopPropagation();
-      if (video) setDialog({ type: "video", file: video });
+      if (pdf) pdfRef.current?.openFile(pdf);
+      else if (video) setDialog({ type: "video", file: video });
       else imagesRef.current?.openFile(file!);
     };
     const onDragOver = (e: DragEvent) => {
       if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
     };
     const onDrop = (e: DragEvent) => {
-      const video = videoFile(e.dataTransfer?.files);
-      const file = video ? undefined : imageFile(e.dataTransfer?.files);
-      if (!file && !video) return;
+      const pdf = pdfFile(e.dataTransfer?.files);
+      const video = pdf ? undefined : videoFile(e.dataTransfer?.files);
+      const file = pdf || video ? undefined : imageFile(e.dataTransfer?.files);
+      if (!file && !video && !pdf) return;
       e.preventDefault();
       e.stopPropagation();
       if (propsRef.current.locked) return;
-      if (video) setDialog({ type: "video", file: video });
+      if (pdf) pdfRef.current?.openFile(pdf);
+      else if (video) setDialog({ type: "video", file: video });
       else imagesRef.current?.openFile(file!);
+    };
+    // 編輯時 Ctrl（⌘）＋點 PDF 的連結（「📄 講義.pdf 第 3 頁」）：打開原頁
+    const onClick = (e: MouseEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || !propsRef.current.pdf) return;
+      const pos = board.view.posAtCoords({ x: e.clientX, y: e.clientY });
+      if (pos == null) return;
+      const line = board.view.state.doc.lineAt(pos);
+      const href = linkAt(line.text, pos - line.from);
+      const target = href ? parsePdfHref(href) : null;
+      if (!target) return;
+      e.preventDefault();
+      e.stopPropagation();
+      pdfRef.current?.openPage(target.path, target.page ?? 1);
     };
     host.addEventListener("paste", onPaste, true);
     host.addEventListener("dragover", onDragOver);
     host.addEventListener("drop", onDrop, true);
+    host.addEventListener("click", onClick, true);
     return () => {
       host.removeEventListener("paste", onPaste, true);
       host.removeEventListener("dragover", onDragOver);
       host.removeEventListener("drop", onDrop, true);
+      host.removeEventListener("click", onClick, true);
       voice.cancel();
       // 只看不改就不補 diff 點（補了會變成一次儲存、推進版本號，讓別的分頁誤判衝突）
       if (board.editedSinceLoad) board.flushTyping();
@@ -320,7 +363,7 @@ export default function Whiteboard(p: WhiteboardProps) {
             🖼 插入圖片
             <input
               type="file"
-              accept="image/*"
+              accept="image/*,.heic,.heif"
               hidden
               disabled={p.locked}
               onChange={(e) => {
@@ -332,6 +375,7 @@ export default function Whiteboard(p: WhiteboardProps) {
           </label>
           {p.lectureImages && tb("📘 從講義插入", "從這個專案的講義挑一張圖插入", () => imagesRef.current?.openLecturePicker())}
           {p.video && tb("🎬 影片", "插入影片：電腦裡的影片檔、這一講的影片、對話附件的影片、線上影片網址（也可以把影片檔拖到白板上）", () => setDialog({ type: "video" }))}
+          {p.pdf && tb("📄 插入 PDF", "插入 PDF（老師的講義等）：放頁面（可以在上面手寫）、轉成文字、框選一塊，或只放連結（也可以把 PDF 檔拖到白板上）", () => pdfRef.current?.openPicker())}
           {tb("⧉ 工具圖", "流程圖、心智圖、樹狀圖…（Mermaid）", () => setDialog({ type: "mermaid" }))}
           {tb("▦ 表格", "表格", () => setDialog({ type: "table" }))}
         </div>
@@ -382,7 +426,20 @@ export default function Whiteboard(p: WhiteboardProps) {
 
       <div className="board-scroll">
         <div ref={hostRef} className="board-host" style={{ display: readMode ? "none" : undefined }} />
-        {readMode && <div ref={readRef} className="read-view md" dangerouslySetInnerHTML={{ __html: readHtml || '<p class="muted">白板是空的。</p>' }} />}
+        {readMode && (
+          <div
+            ref={readRef}
+            className="read-view md"
+            onClick={(e) => {
+              const a = (e.target as HTMLElement).closest?.("a");
+              const target = a && p.pdf ? parsePdfHref(a.getAttribute("href") ?? "") : null;
+              if (!target) return;
+              e.preventDefault();
+              pdfRef.current?.openPage(target.path, target.page ?? 1);
+            }}
+            dangerouslySetInnerHTML={{ __html: readHtml || '<p class="muted">白板是空的。</p>' }}
+          />
+        )}
       </div>
 
       {dialog?.type === "math" || dialog?.type === "chem" ? (
@@ -459,7 +516,38 @@ export default function Whiteboard(p: WhiteboardProps) {
         figureAi={p.figureAi}
         subjectHint={p.subjectHint}
         lecture={p.lectureImages}
+        heicToJpeg={p.pdf?.tasks ? (heic, signal) => p.pdf!.tasks!().heicToJpeg(heic, signal) : undefined}
+        locked={() => propsRef.current.locked}
+        sourceImage={(from, signal) => {
+          const pdf = propsRef.current.pdf;
+          return loadSourceImage(
+            from,
+            {
+              pdfBytes: pdf ? (path) => pdf.bytes(path) : undefined,
+              media: propsRef.current.video ? (path) => propsRef.current.video!.media(path) : undefined,
+              // 整理過的 PDF 頁：用同一個角度再整理一次（App 的 Python）
+              cleanScan: pdf?.tasks ? (image, angle, sig) => pdf.tasks!().cleanScan(image, sig, angle) : undefined,
+            },
+            signal,
+          );
+        }}
       />
+      {p.pdf && (
+        <PdfFlows
+          ref={pdfRef}
+          board={() => boardRef.current}
+          pdf={p.pdf}
+          addFigure={(path, svg) => propsRef.current.addFigure(path, svg)}
+          figureAi={p.figureAi}
+          locked={() => propsRef.current.locked}
+          openRegion={(img, from, caption) => imagesRef.current?.openSource(img, from, caption)}
+        />
+      )}
+      {snapshotError && (
+        <Modal title="📷 截圖到白板" onClose={() => setSnapshotError(null)} footer={<button type="button" className="btn primary" onClick={() => setSnapshotError(null)}>知道了</button>}>
+          <p>{snapshotError}</p>
+        </Modal>
+      )}
       {voiceHelp && (
         <Modal
           title="🎤 語音輸入"

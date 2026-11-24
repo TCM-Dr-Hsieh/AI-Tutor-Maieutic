@@ -517,6 +517,8 @@ function toolOptions(opts: RunOptions): ToolOptions {
     extra: opts.host.extraTools?.defs,
     attachments: !!opts.host.attachments,
     python: !!opts.host.python,
+    // 裁切放上白板：要讀得到檔案（虛擬檔案系統）才有東西可以裁
+    imageRegion: !!opts.host.imageRegion && !!opts.host.vfs,
     video: !!opts.host.videoFile,
     viewVideo: !!opts.host.viewVideo,
     vfs: !!opts.host.vfs,

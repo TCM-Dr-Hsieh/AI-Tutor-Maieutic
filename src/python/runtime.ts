@@ -8,7 +8,7 @@ import { formatMB, PackageIndex, type LockFile } from "./packages";
 import { createSandbox, type Sandbox } from "./sandbox";
 import { MAX_TABLE_ROWS } from "./table";
 import { cleanTraceback } from "./traceback";
-import { PYPDFIUM2_STUB, WB_MODULE } from "./wbModule";
+import { PYPDFIUM2_STUB, WB_APP_MODULE, WB_MODULE } from "./wbModule";
 import type { PyFileIn, PyRawResult, PyRequest, PyResponse, PyWorkerOutput, SentFile } from "./worker";
 
 export type { PyFileIn, PyRawResult } from "./worker";
@@ -23,7 +23,7 @@ export interface PyRunOutput {
   seconds: number;
 }
 
-/** 下載或載入時給使用者看的進度（例如「第一次使用 Python：下載基本套件 12 / 37 MB」） */
+/** 下載或載入時給使用者看的進度（例如「第一次使用 Python：下載基本套件 12 / 46 MB」） */
 export type PythonStatus = (text: string | null) => void;
 
 export class PythonTimeoutError extends Error {
@@ -172,6 +172,22 @@ function untilAborted<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
 
 type WithoutId<T> = T extends unknown ? Omit<T, "id"> : never;
 
+/** 兩個停止訊號合成一個（任何一個停止就停止）；用完 release 拿掉監聽 */
+function eitherSignal(a: AbortSignal | undefined, b: AbortSignal): { signal: AbortSignal; release(): void } {
+  const c = new AbortController();
+  const stop = () => c.abort();
+  if (a?.aborted || b.aborted) stop();
+  a?.addEventListener("abort", stop, { once: true });
+  b.addEventListener("abort", stop, { once: true });
+  return {
+    signal: c.signal,
+    release: () => {
+      a?.removeEventListener("abort", stop);
+      b.removeEventListener("abort", stop);
+    },
+  };
+}
+
 /** 一個對話的 Python（變數一直留著，直到逾時、按了停止、reset 或關掉對話） */
 export class PythonEngine {
   private sandbox: Sandbox | null = null;
@@ -185,8 +201,24 @@ export class PythonEngine {
   private sent = new Set<string>();
   private fontLoaded = false;
   private ranOnce = false;
+  /** close() 之後不再開沙盒 */
+  private closed = false;
+  /** close() 時停止所有正在跑、準備中、排隊中的執行 */
+  private readonly closing = new AbortController();
 
-  /** 結束沙盒（關掉對話、逾時、按了停止）：變數清空 */
+  /**
+   * 不再使用（換對話、關掉、App 的 Python 閒置）：正在跑的、準備中的（下載、讀檔、啟動）、排隊中的一起停止
+   * （丟出 AbortError），之後的執行直接丟出錯誤。只有 dispose 的話，準備中、排隊中的之後還會再開一個沙盒
+   * （2026-11-24 第二輪複查：關掉 App 的 Python 後，排著的兩筆照樣跑完，還留下一個新的沙盒）
+   */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.closing.abort();
+    this.dispose();
+  }
+
+  /** 結束沙盒（逾時、按了停止）：變數清空，下一次執行重新開始 */
   dispose(reason = "Python 已停止"): void {
     this.generation++;
     this.sandbox?.dispose();
@@ -239,6 +271,7 @@ export class PythonEngine {
   };
 
   private start(onStatus?: PythonStatus, signal?: AbortSignal): Promise<void> {
+    if (this.closed) return Promise.reject(new Error("Python 已停止"));
     if (this.started) return this.started;
     const gen = ++this.generation;
     this.started = (async () => {
@@ -254,7 +287,7 @@ export class PythonEngine {
       this.sandbox = sandbox;
       sandbox.port.onmessage = this.onMessage;
       await this.call(
-        { type: "init", indexURL: PYODIDE_BASE, loader: CORE_FILES.loader.url, module: CORE_FILES.module.url, files, libs: { "wb.py": WB_MODULE, "pypdfium2.py": PYPDFIUM2_STUB } },
+        { type: "init", indexURL: PYODIDE_BASE, loader: CORE_FILES.loader.url, module: CORE_FILES.module.url, files, libs: { "wb.py": WB_MODULE, "wb_app.py": WB_APP_MODULE, "pypdfium2.py": PYPDFIUM2_STUB } },
         120_000,
         () => new Error("Python 啟動逾時"),
         files.map((f) => f.bytes),
@@ -267,12 +300,35 @@ export class PythonEngine {
     return this.started;
   }
 
+  /** 排隊：一次只跑一個（同一個 Python 同時有好幾個執行時，例如 App 同時整理掃描頁又轉 HEIC 照片） */
+  private tail: Promise<void> = Promise.resolve();
+
   /**
    * 執行一段程式：第一次先下載基本包；程式 import 了清單內還沒下載的套件就下載；把檔案傳進沙盒載入；執行（時間上限只算執行本身）。
    * 逾時丟出 PythonTimeoutError（沙盒已結束，變數清空）。
    * 按了 ⏹（signal）：下載中就停止下載（變數留著）；啟動、載入、執行中就結束沙盒（變數清空）。丟出 AbortError。
+   * 同時有好幾個執行時照順序一個一個跑：時間上限從輪到它才開始算（原本一起送進沙盒，等前一個的時間也算進去，
+   * 逾時會結束沙盒、連前一個的變數一起清掉）；排隊時按停止就直接回來，不影響正在跑的。
    */
   async run(req: PythonRunRequest): Promise<PythonRunReport> {
+    if (this.closed) throw new Error("Python 已停止");
+    const prev = this.tail;
+    let done!: () => void;
+    const mine = new Promise<void>((r) => (done = r));
+    // 下一個要等前面的全部（包括這一個）結束；這一個排隊時被停止，下一個照樣等前面那個
+    this.tail = prev.then(() => mine);
+    // 按了停止、或整個 Python 關掉（close）都算停止
+    const stop = eitherSignal(req.signal, this.closing.signal);
+    try {
+      await untilAborted(prev, stop.signal);
+      return await this.runNow({ ...req, signal: stop.signal });
+    } finally {
+      stop.release();
+      done();
+    }
+  }
+
+  private async runNow(req: PythonRunRequest): Promise<PythonRunReport> {
     const { onStatus: status, signal } = req;
     if (signal?.aborted) throw stopped();
     let inSandbox = false;

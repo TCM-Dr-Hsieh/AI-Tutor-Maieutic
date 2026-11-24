@@ -3,14 +3,16 @@
  * 圖檔不可變：每次都產生新的圖檔取代白板上的那一行（按 ↶ 可以復原），metadata 的 parent 記下從哪一張改來的。
  */
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import type { BoardController } from "../editor/board";
+import type { BoardController, FigureAnchor } from "../editor/board";
 import type { FigureAction } from "../editor/livePreview";
 import { imageNaturalSize, prepareRaster, readFileAsDataUrl, svgToPngDataUrl, type CropRect } from "../figure/browser";
 import type { FigureAi } from "../figure/FigureEditor";
-import { baseImageOf, canCrop, canRefine, cropLabels, currentCrop, derivedMeta, imageFigureSvg, isAiImage, photoFigure, refinedPhotoMeta, refinesAsPhoto, type Label } from "../figure/imageFigure";
-import { figureMarkdown, newFigurePath, readFigureMeta, wrapFigure, type FigureMeta } from "../figure/svgFile";
+import { baseImageOf, canCrop, canRefine, cropLabels, currentCrop, derivedMeta, imageFigureSvg, isAiImage, nestedFrom, photoFigure, pixelBox, refinedPhotoMeta, refinesAsPhoto, relativeBox, type Label } from "../figure/imageFigure";
+import { figureMarkdown, newFigurePath, readFigureMeta, wrapFigure, type FigureFrom, type FigureMeta } from "../figure/svgFile";
+import { recropPage } from "../pdf/pageFigure";
 import type { LectureImageGroup } from "../session/lectureImages";
 import ImageDialog from "./ImageDialog";
+import { isHeic } from "../attach/types";
 import Modal from "./Modal";
 
 export interface LectureImageSource {
@@ -19,10 +21,22 @@ export interface LectureImageSource {
   load(path: string): Promise<string>;
 }
 
+/** 來源的整張圖（✂ 裁切時重新讀出、從來源插入） */
+export interface SourceImage {
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
 export interface ImageFlowsHandle {
   openFile(file: File): void;
   openLecturePicker(): void;
   figureAction(action: FigureAction, from: number, to: number, path: string, caption: string): void;
+  /**
+   * 從來源的整張圖插入（PDF 的頁、影片的截圖；SPEC §11.5）：先開裁切視窗，記下來源與範圍。
+   * at：影片截圖時影片那一行的位置（放在影片下面；按「插入」時照影片那一行現在的位置找）；沒給時照游標
+   */
+  openSource(img: SourceImage, from: FigureFrom, caption: string, at?: number): void;
 }
 
 export interface ImageFlowsProps {
@@ -32,13 +46,20 @@ export interface ImageFlowsProps {
   figureAi: FigureAi | null;
   subjectHint: string;
   lecture?: LectureImageSource;
+  /** iPhone 的 HEIC 照片 → JPEG（App 自己的 Python，和 AI 的分開；SPEC §11.5）；沒有時不能插入 HEIC。關掉等待視窗時 signal 停止 */
+  heicToJpeg?(heic: Uint8Array, signal?: AbortSignal): Promise<SourceImage>;
+  /** 記下來源的圖：重新讀出來源的整張（PDF 的頁、影片的時間點、附件的圖片）；讀不到回傳 null（SPEC §11.5）。關掉等待視窗時 signal 停止 */
+  sourceImage?(from: FigureFrom, signal?: AbortSignal): Promise<SourceImage | null>;
+  /** AI 正在使用白板：按「插入」「套用」時不放上去，視窗留著（等 AI 用完再按） */
+  locked?(): boolean;
 }
 
 /** 白板上這張圖可以用哪些額外按鈕 */
 export function figureActionsFor(svg: string | undefined, hasAi: boolean, canGenerate = true): FigureAction[] {
   const meta = svg ? readFigureMeta(svg) : null;
   const out: FigureAction[] = [];
-  if (canCrop(meta)) out.push("crop");
+  // PDF 的頁（SPEC §11.5）也可以裁切：只換顯示範圍，筆跡一起裁
+  if (canCrop(meta) || meta?.origin === "page") out.push("crop");
   // AI 微調要產圖模型（免費模式沒有）：AI 產圖、插入的圖片、講義的圖都可以（SPEC §11.4）
   if (hasAi && canGenerate && canRefine(meta)) out.push("refine");
   // 重新標註用的是家教的模型：只有帶標籤的 AI 產圖
@@ -53,8 +74,20 @@ const NO_IMAGE_MODEL = "目前沒有產圖模型（免費模式不能產圖）�
 const svgDataUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 const fileCaption = (name: string) => name.replace(/\.[^.]+$/, "").slice(0, 60) || "圖片";
 
-type Insert = { origin: "import" | "lecture"; src: string; size: { width: number; height: number }; caption: string; source?: string };
-type Crop = { path: string; range: { from: number; to: number }; svg: string; meta: FigureMeta; base: { href: string; width: number; height: number }; caption: string };
+/** 照原樣顯示的說明（不加「裁切失敗：」這類前綴）：AI 正在使用白板、原圖已經不在白板上 */
+class FlowNotice extends Error {}
+const LOCKED_NOTE = (button: string) => `AI 正在使用白板，白板沒有改變；等 AI 用完再按「${button}」。`;
+const GONE_NOTE = "這張圖已經不在白板上了（被刪掉或改掉了），白板沒有改變。";
+/** 錯誤的說明：FlowNotice 照原樣，其他加上前綴 */
+const failure = (e: unknown, prefix: string) => (e instanceof FlowNotice ? e.message : `${prefix}${(e as Error).message}`);
+
+type Insert = { origin: "import" | "lecture"; src: string; size: { width: number; height: number }; caption: string; source?: string; from?: FigureFrom; at?: number };
+/**
+ * fromSource：base 是重新讀出的來源整張（記下來源的圖，SPEC §11.5），裁切範圍是 from.box；
+ * 沒有時在圖檔裡現有的圖上裁
+ */
+/** anchor：圖檔那一行，跟著白板的修改移動（寫回去時照它找原本那一行；第三、四、五輪複查） */
+type Crop = { path: string; range: { from: number; to: number }; anchor?: FigureAnchor; svg: string; meta: FigureMeta; base: { href: string; width: number; height: number }; caption: string; fromSource?: FigureFrom };
 /** keepText：插入的圖片、講義的圖微調時保留圖上原本的文字（SPEC §11.4；AI 產圖照舊不要字，標籤另外疊上） */
 type Refine = Crop & { request: string; keepText: boolean; stage: "input" | "busy" | "done"; error?: string; newPath?: string; newRange?: { from: number; to: number }; preview?: string };
 
@@ -67,10 +100,25 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
+  /** 等待中的讀取（HEIC 轉檔、讀來源的整張）：關掉等待視窗就換號，晚到的結果不再開視窗；HEIC 轉檔也停下來 */
+  const waitRef = useRef(0);
+  const waitAbort = useRef<AbortController | null>(null);
   const propsRef = useRef(p);
   propsRef.current = p;
+  const stopWaiting = () => {
+    waitRef.current++;
+    waitAbort.current?.abort();
+    waitAbort.current = null;
+    setBusy(null);
+  };
 
-  useEffect(() => () => abort.current?.abort(), []);
+  useEffect(
+    () => () => {
+      abort.current?.abort();
+      waitAbort.current?.abort();
+    },
+    [],
+  );
 
   /** 讀出白板上的圖：metadata 與底圖 */
   const figureInfo = (path: string, range: { from: number; to: number }, caption: string): Crop | null => {
@@ -81,13 +129,22 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
       setNotice("讀不到這張圖的原圖，無法處理。");
       return null;
     }
-    return { path, range, svg, meta, base, caption };
+    const anchor = propsRef.current.board()?.trackFigure(path, range);
+    return { path, range, ...(anchor ? { anchor } : {}), svg, meta, base, caption };
   };
 
-  /** 用新的圖檔取代白板上的那一行；回傳新的範圍 */
-  const replaceFigure = (range: { from: number; to: number }, svg: string, caption: string, note: string) => {
+  /**
+   * 用新的圖檔取代白板上的那一行；回傳新的範圍。寫進去的這一刻再看一次（2026-11-24 第二輪複查：
+   * 原本只在按下按鈕時看，之後等圖片處理、等 AI 的時候白板被鎖住或改過，照樣照舊的位置寫）：
+   * AI 正在使用白板就不寫；照路徑重新找原圖現在在哪一行，找不到就不寫
+   */
+  const replaceFigure = (old: { path: string; range: { from: number; to: number }; anchor?: FigureAnchor }, svg: string, caption: string, note: string, button: string) => {
     const board = propsRef.current.board();
     if (!board) throw new Error("白板已經關閉");
+    if (propsRef.current.locked?.()) throw new FlowNotice(LOCKED_NOTE(button));
+    // 開視窗時沒有白板、沒記下位置（實際上不會發生）：照開視窗時的位置找
+    const range = board.figureRange(old.anchor ?? board.trackFigure(old.path, old.range));
+    if (!range) throw new FlowNotice(GONE_NOTE);
     const path = newFigurePath("img");
     propsRef.current.addFigure(path, svg);
     const text = figureMarkdown(path, caption);
@@ -104,8 +161,75 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
     }
   };
 
+  /** ✂ 裁切：記下來源的圖先讀出來源的整張（可以放大範圍、恢復整張）；讀不到就在現有的圖上裁 */
+  const openCrop = async (info: Crop) => {
+    const from = info.meta.from;
+    const load = propsRef.current.sourceImage;
+    if (info.meta.origin === "import" && from && load) {
+      const ticket = ++waitRef.current;
+      waitAbort.current?.abort();
+      const ctl = new AbortController();
+      waitAbort.current = ctl;
+      setBusy("source");
+      let src: SourceImage | null = null;
+      try {
+        src = await load(from, ctl.signal);
+      } catch {
+        /* 來源讀不到：在現有的圖上裁 */
+      }
+      // 等的時候關掉了：不開裁切視窗
+      if (waitRef.current !== ticket) return;
+      waitAbort.current = null;
+      setBusy(null);
+      if (src) {
+        setCrop({ ...info, base: { href: src.dataUrl, width: src.width, height: src.height }, fromSource: from });
+        return;
+      }
+    }
+    setCrop(info);
+  };
+
   useImperativeHandle(ref, () => ({
+    openSource(img, from, caption, at) {
+      setInsert({ origin: "import", src: img.dataUrl, size: { width: img.width, height: img.height }, caption, from, ...(at !== undefined ? { at } : {}) });
+      setError(null);
+    },
     openFile(file) {
+      if (isHeic(file.name, file.type)) {
+        const convert = propsRef.current.heicToJpeg;
+        if (!convert) {
+          setNotice("這是 iPhone 的 HEIC 照片：這裡不能轉檔，請先在手機或電腦上轉成 JPG 再插入。");
+          return;
+        }
+        const ticket = ++waitRef.current;
+        waitAbort.current?.abort();
+        const ctl = new AbortController();
+        waitAbort.current = ctl;
+        setBusy("heic");
+        // 讀檔時關掉了：照片不送去轉檔（2026-11-24 複查）
+        void file
+          .arrayBuffer()
+          .then((b) => {
+            if (ctl.signal.aborted) throw new DOMException("已停止", "AbortError");
+            return convert(new Uint8Array(b), ctl.signal);
+          })
+          .then(
+            (img) => {
+              if (waitRef.current !== ticket) return;
+              waitAbort.current = null;
+              setBusy(null);
+              setInsert({ origin: "import", src: img.dataUrl, size: { width: img.width, height: img.height }, caption: fileCaption(file.name) });
+              setError(null);
+            },
+            (e: unknown) => {
+              if (waitRef.current !== ticket) return;
+              waitAbort.current = null;
+              setBusy(null);
+              setNotice(`HEIC 照片轉不出來：${(e as Error).message}`);
+            },
+          );
+        return;
+      }
       if (!file.type.startsWith("image/")) {
         setNotice("只能插入圖片檔（PNG、JPG、GIF、WebP、SVG）。");
         return;
@@ -127,7 +251,7 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
     figureAction(action, from, to, path, caption) {
       const info = figureInfo(path, { from, to }, caption);
       if (!info) return;
-      if (action === "crop") setCrop(info);
+      if (action === "crop") void openCrop(info);
       else if (action === "refine") {
         // 按鈕是畫好預覽時排的：之後在設定拿掉產圖模型，按下去時再看一次（第 66 輪後的審查）
         if (!propsRef.current.figureAi?.canGenerate) {
@@ -139,27 +263,45 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
     },
   }));
 
+  /**
+   * AI 正在使用白板（SPEC §11.5）：視窗留著、說明等 AI 用完再按。開視窗之後 AI 才開始的情況：例如按 📷 截圖後、
+   * 畫面還在讀的時候送出訊息（2026-11-24 複查：原本照樣放上去，AI 改白板的行號就對不上）。
+   * 按下時先看一次（不用等圖片處理）；真正寫進白板前再看一次（replaceFigure、confirmInsert）
+   */
+  const lockedNow = (button: string) => {
+    if (!propsRef.current.locked?.()) return false;
+    setError(LOCKED_NOTE(button));
+    return true;
+  };
+
   // ---- 插入 ----
   const confirmInsert = async ({ crop: c, caption }: { crop: CropRect | undefined; caption: string }) => {
     if (!insert) return;
     const board = propsRef.current.board();
-    if (!board) return;
+    if (!board || lockedNow("插入")) return;
     setBusy("insert");
     setError(null);
     try {
       const cap = caption || insert.caption || "圖片";
       let svg: string;
-      if (isSvgUrl(insert.src)) svg = photoFigure(insert.src, insert.size, { origin: insert.origin, caption: cap, crop: c, source: insert.source, createdBy: "student" });
+      // 從來源插入（PDF 的頁、影片截圖）：記下來源與範圍（0～1），之後 ✂ 裁切從來源重新讀出整張
+      const box = relativeBox(c, insert.size);
+      const from = insert.from ? { ...insert.from, ...(box ? { box } : {}) } : undefined;
+      if (isSvgUrl(insert.src)) svg = photoFigure(insert.src, insert.size, { origin: insert.origin, caption: cap, crop: c, source: insert.source, from, createdBy: "student" });
       else {
         const r = await prepareRaster(insert.src, c);
-        svg = photoFigure(r.dataUrl, { width: r.width, height: r.height }, { origin: insert.origin, caption: cap, source: insert.source, createdBy: "student" });
+        svg = photoFigure(r.dataUrl, { width: r.width, height: r.height }, { origin: insert.origin, caption: cap, source: insert.source, from, createdBy: "student" });
       }
+      // 處理圖片的時候 AI 開始用白板：不寫（第二輪複查）
+      if (propsRef.current.locked?.()) throw new FlowNotice(LOCKED_NOTE("插入"));
       const path = newFigurePath("img");
       propsRef.current.addFigure(path, svg);
-      board.insertBlock(figureMarkdown(path, cap), "figure", `插入圖片：${cap}`);
+      const note = insert.from?.kind === "video" ? `影片截圖：${cap}` : insert.from?.kind === "pdf" ? `PDF 的一塊：${cap}` : `插入圖片：${cap}`;
+      if (insert.at !== undefined && insert.from?.kind === "video") board.insertBlockAfterVideo(insert.from.path, insert.at, figureMarkdown(path, cap), "figure", note);
+      else board.insertBlock(figureMarkdown(path, cap), "figure", note);
       setInsert(null);
     } catch (e) {
-      setError(`插入失敗：${(e as Error).message}`);
+      setError(failure(e, "插入失敗："));
     } finally {
       setBusy(null);
     }
@@ -168,23 +310,35 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
   // ---- 裁切 ----
   const confirmCrop = async ({ crop: c, caption }: { crop: CropRect | undefined; caption: string }) => {
     if (!crop) return;
-    const { meta, base, path, range } = crop;
+    const { meta, base, path } = crop;
     const cap = caption || crop.caption || "圖片";
     // 範圍與圖說都沒變就不產生新圖檔
     const full = { x: 0, y: 0, width: base.width, height: base.height };
-    const before = meta.origin === "ai-image" ? full : currentCrop(meta, base);
+    const before = meta.origin === "ai-image" ? full : crop.fromSource ? (pixelBox(crop.fromSource.box, base) ?? full) : currentCrop(meta, base);
     const target = c ?? full;
     const same = (["x", "y", "width", "height"] as const).every((k) => Math.abs(target[k] - before[k]) < 1);
     if (same && cap === crop.caption) {
       setCrop(null);
       return;
     }
+    if (lockedNow("套用")) return;
     setBusy("crop");
     setError(null);
     try {
       let svg: string;
       let removed: string[] = [];
-      if (meta.origin === "ai-image") {
+      if (meta.origin === "page") {
+        // PDF 的頁：只換顯示範圍（頁面與筆跡都不動）
+        svg = recropPage(crop.svg, meta, c, path, cap);
+      } else if (crop.fromSource) {
+        // 從來源的整張重新裁（範圍可以比原本大、也可以恢復整張）
+        const box = relativeBox(c, base);
+        const from: FigureFrom = { ...crop.fromSource };
+        if (box) from.box = box;
+        else delete from.box;
+        const r = await prepareRaster(base.href, c);
+        svg = photoFigure(r.dataUrl, { width: r.width, height: r.height }, { origin: "import", caption: cap, from, parent: path, createdBy: meta.createdBy });
+      } else if (meta.origin === "ai-image") {
         if (c) {
           const r = await prepareRaster(base.href, c);
           const cut = cropLabels((meta.labels ?? []) as Label[], base, c);
@@ -193,18 +347,21 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
         } else svg = wrapFigure(imageFigureSvg({ dataUrl: base.href, width: base.width, height: base.height }, meta.labels ?? []), derivedMeta(meta, path, { caption: cap }));
       } else {
         const origin = meta.origin as "import" | "lecture";
-        const common = { origin, caption: cap, source: meta.source, parent: path, createdBy: meta.createdBy };
+        // 記下的來源留著（來源暫時讀不到、或是不能重新讀的來源，才在現有的圖上裁；2026-11-24 複查：原本只改圖說也會丟掉，
+        // 檔案恢復後不能再從原圖重裁）。SVG 圖片存的是來源整張、範圍是顯示的裁切；點陣圖存的就是那一塊
+        const from = meta.from && (isSvgUrl(base.href) ? { ...meta.from, box: relativeBox(c, base) } : nestedFrom(meta.from, c, base));
+        const common = { origin, caption: cap, source: meta.source, parent: path, createdBy: meta.createdBy, ...(from ? { from } : {}) };
         if (isSvgUrl(base.href) || !c) svg = photoFigure(base.href, base, { ...common, crop: c ?? (isSvgUrl(base.href) ? undefined : meta.crop) });
         else {
           const r = await prepareRaster(base.href, c);
           svg = photoFigure(r.dataUrl, { width: r.width, height: r.height }, common);
         }
       }
-      replaceFigure(range, svg, cap, c ? "裁切圖片" : "修改圖說");
+      replaceFigure(crop, svg, cap, c ? "裁切圖片" : "修改圖說", "套用");
       setCrop(null);
       if (removed.length) setNotice(`裁切範圍外的標籤已刪除：${removed.join("、")}`);
     } catch (e) {
-      setError(`裁切失敗：${(e as Error).message}`);
+      setError(failure(e, "裁切失敗："));
     } finally {
       setBusy(null);
     }
@@ -218,6 +375,11 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
     // 開始時再看一次能不能產圖（對話框開著時可能在設定拿掉了產圖模型）：不能就什麼都不送出
     if (!ai?.canGenerate) {
       setRefine({ ...r, stage: "input", error: NO_IMAGE_MODEL });
+      return;
+    }
+    // AI 正在使用白板：先不送（做完也放不上去）
+    if (propsRef.current.locked?.()) {
+      setRefine({ ...r, stage: "input", error: LOCKED_NOTE("開始微調") });
       return;
     }
     abort.current?.abort();
@@ -238,7 +400,7 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
         const img = await ai.generate(prompt, reference, signal);
         if (signal.aborted) return;
         const svg = wrapFigure(imageFigureSvg(img, []), refinedPhotoMeta(r.meta, r.path, prompt, { width: img.width, height: img.height }));
-        const done = replaceFigure(r.range, svg, r.caption, `AI 微調：${r.caption}`);
+        const done = replaceFigure(r, svg, r.caption, `AI 微調：${r.caption}`, "開始微調");
         setRefine({ ...r, stage: "done", newPath: done.path, newRange: done.range, preview: img.dataUrl });
         return;
       }
@@ -249,10 +411,11 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
       if (signal.aborted) return;
       const labels = (r.meta.labels ?? []) as Label[];
       const svg = wrapFigure(imageFigureSvg(img, labels), derivedMeta(r.meta, r.path, { prompt, image: { width: img.width, height: img.height }, labels }));
-      const done = replaceFigure(r.range, svg, r.caption, `AI 微調：${r.caption}`);
+      // 做完時 AI 正在使用白板：結果不留，白板不變，等 AI 用完再按一次（2026-11-24 使用者選的做法）
+      const done = replaceFigure(r, svg, r.caption, `AI 微調：${r.caption}`, "開始微調");
       setRefine({ ...r, stage: "done", newPath: done.path, newRange: done.range, preview: img.dataUrl });
     } catch (e) {
-      if (!signal.aborted) setRefine({ ...r, stage: "input", error: `AI 微調失敗：${(e as Error).message}。白板沒有改變。` });
+      if (!signal.aborted) setRefine({ ...r, stage: "input", error: e instanceof FlowNotice ? e.message : `AI 微調失敗：${(e as Error).message}。白板沒有改變。` });
     } finally {
       if (abort.current === controller) abort.current = null;
     }
@@ -275,7 +438,7 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
       const next = await ai.relabel(info.base.href, labels, controller.signal);
       if (controller.signal.aborted) return;
       const svg = wrapFigure(imageFigureSvg({ dataUrl: info.base.href, width: info.base.width, height: info.base.height }, next), derivedMeta(info.meta, info.path, { labels: next }));
-      replaceFigure(info.range, svg, info.caption, `AI 重新標註：${info.caption}`);
+      replaceFigure(info, svg, info.caption, `AI 重新標註：${info.caption}`, "🏷 請 AI 重新標註");
       setRefine(null);
     } catch (e) {
       if (!controller.signal.aborted) setNotice((e as Error).message);
@@ -311,10 +474,18 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
           title="✂ 裁切圖片"
           src={crop.base.href}
           size={crop.base}
-          initialCrop={crop.meta.origin === "ai-image" ? undefined : currentCrop(crop.meta, crop.base)}
+          initialCrop={crop.meta.origin === "ai-image" ? undefined : crop.fromSource ? pixelBox(crop.fromSource.box, crop.base) : currentCrop(crop.meta, crop.base)}
           caption={crop.caption}
           confirmLabel="套用"
-          note={crop.meta.origin === "ai-image" && crop.meta.labels?.length ? "標籤會跟著移動；裁切範圍外的標籤會被刪除。" : undefined}
+          note={
+            crop.meta.origin === "ai-image" && crop.meta.labels?.length
+              ? "標籤會跟著移動；裁切範圍外的標籤會被刪除。"
+              : crop.fromSource
+                ? "這是來源的整張（PDF 的頁、影片的畫面），範圍可以放大，也可以恢復整張。"
+                : crop.meta.origin === "page"
+                  ? "只換白板上顯示的範圍；頁面和上面的筆跡都保留，之後可以再調整。"
+                  : undefined
+          }
           busy={busy === "crop"}
           error={error}
           onConfirm={(r) => void confirmCrop(r)}
@@ -409,6 +580,16 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
             )}
             {refine.error && <p className="warn small">{refine.error}</p>}
           </div>
+        </Modal>
+      )}
+      {busy === "heic" && (
+        <Modal title="🖼 插入圖片" onClose={stopWaiting}>
+          <p>把 iPhone 的 HEIC 照片轉成 JPEG（用 App 內建的 Python；第一次要下載）…</p>
+        </Modal>
+      )}
+      {busy === "source" && (
+        <Modal title="✂ 裁切圖片" onClose={stopWaiting}>
+          <p>讀取來源的整張圖…</p>
         </Modal>
       )}
       {busy === "relabel" && !refine && (

@@ -22,8 +22,14 @@ import { stillFigureSvg } from "../figure/animate";
 import { t } from "../i18n";
 import { maxSteps, pythonMaxRuns, pythonTimeout, readLimit, roleModel, semanticConfig } from "../lib/settings";
 import { createPythonAccess, outputsMount } from "../python/access";
+import { documentsMount } from "../pdf/documents";
+import { boardPdf } from "../pdf/boardPdf";
+import { imageRegionAccess } from "../pdf/imageRegion";
+import { renderPdfPage } from "../attach/extract";
+import { heicConverter } from "../pdf/boardPdf";
 import { cacheAvailable as pythonAvailable } from "../python/cache";
 import { PythonEngine } from "../python/runtime";
+import { AppPython } from "../python/appTasks";
 import { downloadOutput } from "../python/download";
 import { guardedEmbed } from "../session/indexJobs";
 import { packIndexReady, semanticSearch, warmVectors } from "../session/semanticIndex";
@@ -117,17 +123,22 @@ export default function MentorView(props: MentorViewProps) {
   const [busyLabel, setBusyLabel] = useState<string | undefined>(undefined);
   /** 這個對話的 Python（SPEC §12.9）：變數在這個對話裡一直留著，換對話、關掉時結束 */
   const pythonRef = useRef<PythonEngine | null>(null);
+  /** App 自己用的 Python（PDF 的表格、整理掃描頁、HEIC 轉檔；SPEC §11.5）：和 AI 的分開，閒置 2 分鐘關掉 */
+  const appPythonRef = useRef<AppPython | null>(null);
   const autoRan = useRef(false);
   const figureUrls = useRef<Record<string, string>>({});
   const propsRef = useRef(props);
   propsRef.current = props;
   /** 這個對話的資料夾（附件存在 attachments/） */
   const dir = conversationDir(conversation.id);
-  // 換對話、關掉：結束這個對話的 Python（變數清空）
+  // 換對話、關掉：結束這個對話的 Python（變數清空；App 自己的也一起）
   useEffect(
     () => () => {
-      pythonRef.current?.dispose();
+      // close：準備中（下載、啟動）、排隊中的執行也停，不會在關掉之後又開一個沙盒
+      pythonRef.current?.close();
       pythonRef.current = null;
+      appPythonRef.current?.close();
+      appPythonRef.current = null;
     },
     [dir],
   );
@@ -149,6 +160,11 @@ export default function MentorView(props: MentorViewProps) {
   /** 白板裡的影片（SPEC §9.2）：總導師沒有「這一講」，只有電腦的影片檔、對話附件的影片、線上影片 */
   const boardVideoAccess = useMemo(() => boardVideo({ store, dir, chat: () => attRef.current?.chat ?? [] }), [store, dir]);
   useEffect(() => () => attachUi.dispose(), [attachUi]);
+  /** 白板上的 PDF（SPEC §11.5）：插入的存在這一刷的 documents/，對話附件裡的直接引用 */
+  const boardPdfAccess = useMemo(
+    () => boardPdf({ store, dir, chat: () => attRef.current?.chat ?? [], python: () => (pythonAvailable() ? (appPythonRef.current ??= new AppPython()) : null) }),
+    [store, dir],
+  );
   const voice = useMemo(() => voiceAccess(props.ai), [props.ai]);
 
   // ---- 載入 ----
@@ -370,7 +386,14 @@ export default function MentorView(props: MentorViewProps) {
       board.flushTyping();
       const history = historyOf(attRef.current.chat);
       // 附件先存進這個對話的資料夾（文件轉成文字）；失敗就不送出
-      const saved = await savePending(store, dir, files);
+      let saved: Awaited<ReturnType<typeof savePending>>;
+      try {
+        saved = await savePending(store, dir, files, { heicToJpeg: heicConverter(boardPdfAccess), signal: controller.signal });
+      } catch (e) {
+        // 轉 HEIC 時按了 ⏹：和存完才停一樣，不顯示停止的訊息，草稿與附件留在輸入框
+        if (controller.signal.aborted) return;
+        throw e;
+      }
       // 存附件時按了 ⏹：剛存的附件刪掉，草稿與附件留在輸入框
       if (controller.signal.aborted || discarded.current) {
         await removeAttachments(store, dir, saved).catch(() => undefined);
@@ -411,10 +434,13 @@ export default function MentorView(props: MentorViewProps) {
           projectsMount({ store, projects: async () => projects, loadImage: packImage, svgToPng: (svg) => svgToPngDataUrl(stillFigureSvg(svg)), renderPdfPage: renderPdfPageForAi }),
           thisMount({ store, dir, chat: () => attRef.current?.chat ?? [], assistant: "總導師", attachments: () => all, renderPdfPage: renderPdfPageForAi }),
           outputsMount(store, dir),
+          documentsMount(store, dir, { renderPdfPage: renderPdfPageForAi }),
         ],
         readLimit(conn.settings),
       );
       host.vfs = vfs;
+      // 從檔案裁出一塊放上白板（SPEC §11.5）
+      host.imageRegion = imageRegionAccess(store);
       // Python 資料分析（SPEC §12.9）：檔案從虛擬檔案系統帶入，產生的檔案存在這個對話的 outputs/（這一輪的列在回覆下面，可以下載）
       if (pythonAvailable())
         host.python = createPythonAccess({
@@ -427,6 +453,7 @@ export default function MentorView(props: MentorViewProps) {
           signal: () => conn.llm.signal,
           svgToPng: (svg) => svgToPngDataUrl(svg),
           onOutputs: (paths) => turnOutputs.push(...paths),
+          renderPdfPage: (bytes, page) => renderPdfPage(bytes, page, 2000),
         });
       // 語意搜尋（SPEC §12.8）：至少一個專案的索引建立過才提供；沒建立的專案不搜（結果裡註明）
       const sem = semanticConfig(conn.settings);
@@ -570,6 +597,7 @@ export default function MentorView(props: MentorViewProps) {
           figureAi={null}
           subjectHint={t("mentor.name")}
           video={boardVideoAccess}
+          pdf={boardPdfAccess}
           voice={voice}
           onChange={onBoardChange}
           onReady={onBoardReady}

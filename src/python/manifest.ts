@@ -35,7 +35,7 @@ export const CORE_FILES: Record<"loader" | "module" | "wasm" | "stdlib" | "lock"
 /** 基本包（第一次就下載）：Pyodide 的套件名稱（相依套件照 pyodide-lock.json 一起下載） */
 export const PYODIDE_BASE_PACKAGES = ["numpy", "pandas", "matplotlib"];
 /** 允許的 Pyodide 套件（按需下載；相依套件也允許） */
-export const PYODIDE_ALLOWED = ["numpy", "pandas", "matplotlib", "scipy", "statsmodels", "scikit-learn", "sympy", "xlrd", "lxml", "beautifulsoup4", "pyyaml", "regex", "networkx", "typing-extensions", "charset-normalizer", "cryptography"];
+export const PYODIDE_ALLOWED = ["numpy", "pandas", "matplotlib", "scipy", "statsmodels", "scikit-learn", "sympy", "xlrd", "lxml", "beautifulsoup4", "pyyaml", "regex", "networkx", "typing-extensions", "charset-normalizer", "cryptography", "pillow-heif", "opencv-python", "scikit-image"];
 /** Pyodide 套件的大小（位元組；pyodide-lock.json 沒有大小，下載前顯示「約幾 MB」用） */
 export const PYODIDE_PACKAGE_SIZES: Record<string, number> = {
   "beautifulsoup4": 107721,
@@ -46,23 +46,29 @@ export const PYODIDE_PACKAGE_SIZES: Record<string, number> = {
   "cycler": 8321,
   "decorator": 9167,
   "fonttools": 1152647,
+  "imageio": 317646,
   "joblib": 180317,
   "kiwisolver": 36616,
+  "lazy-loader": 8044,
   "lxml": 2145850,
   "matplotlib": 6982033,
   "mpmath": 430985,
   "networkx": 1084840,
   "numpy": 2960568,
+  "opencv-python": 10675764,
   "packaging": 95852,
   "pandas": 4177749,
   "patsy": 121050,
   "pillow": 1037806,
+  "pillow-heif": 362390,
   "pycparser": 48172,
   "pyparsing": 122781,
   "python-dateutil": 229892,
   "pytz": 510489,
+  "pywavelets": 926489,
   "pyyaml": 112901,
   "regex": 203281,
+  "scikit-image": 9518861,
   "scikit-learn": 4449204,
   "scipy": 14029750,
   "setuptools": 756856,
@@ -167,7 +173,7 @@ export const PYPI_PACKAGES: PypiPackage[] = [
     version: "0.11.9",
     imports: ["pdfplumber"],
     depends: ["pdfminer.six", "pillow"],
-    base: false,
+    base: true,
     url: "https://files.pythonhosted.org/packages/8b/c8/cdbc975f5b634e249cfa6597e37c50f3078412474f21c015e508bfbfe3c3/pdfplumber-0.11.9-py3-none-any.whl",
     sha256: "33ec5580959ba524e9100138746e090879504c42955df1b8a997604dd326c443",
     size: 60045,

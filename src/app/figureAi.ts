@@ -7,6 +7,7 @@ import { compressImage } from "../figure/browser";
 import type { FigureAi } from "../figure/FigureEditor";
 import { directEditPrompt, refinePrompt, refinePromptFromImage } from "../figure/refine";
 import { relabelImage } from "../figure/relabel";
+import { NoVisionError, transcribePage } from "../pdf/transcribe";
 import type { AiAccess } from "./ai";
 
 /** 產圖途中改了產圖模型的設定（換成別的、停用又開回、改回原本的都算） */
@@ -134,6 +135,14 @@ export function makeFigureAi(ai: AiAccess, purpose: string, currentImage: () => 
     async relabel(imageDataUrl, labels, signal) {
       const { settings, llm } = await conn(signal);
       return relabelImage(llm, settings.agentModel, imageDataUrl, labels);
+    },
+    async transcribe(pageImage, ctx, signal) {
+      const first = await conn(signal);
+      const caps = await modelCapabilities(first.llm, first.settings.agentModel);
+      if (caps?.images === false) throw new NoVisionError();
+      // 查模型能力要等網路：等完再連一次（中間撤回同意、換了設定就不送出）
+      const { settings, llm } = await conn(signal);
+      return transcribePage(llm, settings.agentModel, pageImage, ctx);
     },
   };
 }

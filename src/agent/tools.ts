@@ -6,9 +6,10 @@ import katex from "katex";
 import "katex/contrib/mhchem";
 import { applyLineOps, parseLineNumber, splitLines, type LineEditPlan } from "../lib/lineOps";
 import { FIGURE_DSL_GUIDE, renderFigure, type FigureSpec } from "../figure/dsl";
-import { FIGURE_LINE_RE, figureMarkdown, newFigurePath, readFigureMeta, stripFigureMeta, wrapFigure, type FigureMeta } from "../figure/svgFile";
+import { FIGURE_LINE_RE, figureMarkdown, newFigurePath, readFigureMeta, stripFigureMeta, wrapFigure, type FigureFrom, type FigureMeta } from "../figure/svgFile";
 import type { PythonAccess } from "../python/types";
 import { markdownTable } from "../python/table";
+import { clampBox } from "../pdf/transcribe";
 import { RESULT_ID_RE } from "../python/types";
 import { animationSettings, animationStrip, isAnimatedSpec, renderAnimatedFigure, stillFigureSvg } from "../figure/animate";
 import type { ToolDef } from "./openrouter";
@@ -95,6 +96,28 @@ export interface WhiteboardHost {
   scratchpad?: { update(mode: string, text: string): Promise<ToolOutcome> };
   /** Python 資料分析（SPEC §12.9）：run_python、insert_result */
   python?: PythonAccess;
+  /** 裁切圖片（SPEC §11.5）：insert_image_region、view 的格線（瀏覽器畫圖） */
+  imageRegion?: ImageRegionAccess;
+}
+
+/** 一張圖（data URL 與像素尺寸） */
+export interface RegionImage {
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
+/** 裁切圖片用到的畫圖（瀏覽器的 canvas；src/pdf/imageRegion.ts） */
+export interface ImageRegionAccess {
+  size(dataUrl: string): Promise<{ width: number; height: number }>;
+  /** box：[x, y, 寬, 高]，0～1 */
+  crop(dataUrl: string, size: { width: number; height: number }, box: [number, number, number, number]): Promise<RegionImage>;
+  /** 畫上 0.1 一格的格線與刻度（AI 對照座標用） */
+  grid(dataUrl: string): Promise<string>;
+  /** PDF 的一頁畫成圖片（長邊 2000） */
+  pdfPage(bytes: Uint8Array, page: number): Promise<RegionImage>;
+  /** 影片（App 的檔案路徑）某個時間點的截圖；截不到回傳 null */
+  frame(storePath: string, time: number): Promise<RegionImage | null>;
 }
 
 export interface ToolOutcome {
@@ -143,6 +166,8 @@ export interface ToolOptions {
   scratchpad?: boolean;
   /** Python 資料分析（run_python；寫入模式另有 insert_result） */
   python?: boolean;
+  /** 從檔案裁出一塊放上白板（insert_image_region，寫入模式；SPEC §11.5） */
+  imageRegion?: boolean;
 }
 
 export interface TurnState extends ToolOptions {
@@ -158,11 +183,18 @@ export interface TurnState extends ToolOptions {
   modelVideo?: boolean;
   /** 這一輪執行了幾次 Python（SPEC §12.9） */
   pythonRuns?: number;
+  /** insert_image_region 這一輪放上的圖 → 重裁了幾次（同一張最多重裁 MAX_RECROPS 次；SPEC §11.5） */
+  regionCrops?: Record<string, number>;
 }
 
 /** 嚴格模式審查的模式與工具（從講義插入的圖是原始教材，不審查） */
 const REVIEW_MODES: readonly AgentMode[] = ["teach", "step", "reveal", "chat"];
-const REVIEW_TOOLS = new Set(["edit_whiteboard", "draw_figure", "draw_chem", "generate_image", "annotate_image", "edit_image", "insert_result"]);
+const REVIEW_TOOLS = new Set(["edit_whiteboard", "draw_figure", "draw_chem", "generate_image", "annotate_image", "edit_image", "insert_result", "insert_image_region"]);
+/** 看圖時畫上格線（insert_image_region 讀座標用） */
+const GRID_PARAM = { type: "boolean", description: "畫上 0.1 一格的格線與刻度（要用 insert_image_region 裁切時讀座標用；預設 false）" };
+
+/** insert_image_region：同一張這一輪最多重裁幾次（第一次之後） */
+export const MAX_RECROPS = 2;
 /** 第一次＋重寫 2 次，還是不通過就不寫入 */
 const MAX_REVIEW_REJECTS = 3;
 
@@ -309,7 +341,7 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
       description: "查看白板上的某張圖：回傳圖片，若是用繪圖 spec 畫的，也回傳 spec（可修改後用 draw_figure 的 replace_path 取代）。",
       parameters: {
         type: "object",
-        properties: { path: { type: "string", description: "圖檔路徑，例如 figures/fig-xxx.svg" } },
+        properties: { path: { type: "string", description: "圖檔路徑，例如 figures/fig-xxx.svg" }, grid: GRID_PARAM },
         required: ["path"],
       },
     },
@@ -417,8 +449,38 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
           start: { type: "string", description: "開始時間：秒數或 分:秒（預設 0）" },
           end: { type: "string", description: "結束時間（預設開始後 60 秒）" },
           frames: { type: "integer", description: "要幾張畫面（1～12，預設 8）" },
+          grid: GRID_PARAM,
         },
         required: ["source"],
+      },
+    },
+  },
+  insert_image_region: {
+    type: "function",
+    function: {
+      name: "insert_image_region",
+      description:
+        "從檔案裁出一塊放上白板：附件或講義的圖片、PDF 的某一頁（page）、Word 的內嵌圖片（image）、影片的某個時間點（time）、白板上的圖。" +
+        "先用 view、view_video、view_figure 看過（加 grid: true 會畫上 0.1 一格的格線，方便讀座標）再決定範圍。" +
+        "box 是 [x, y, 寬, 高]，0～1 的比例，原點在左上角；範圍寧可稍微大一點，不要切到圖的邊。" +
+        `裁好的圖會附給你檢查：切到了、多帶到不要的部分就用 replace_path 換成新的範圍（同一張這一輪最多重裁 ${MAX_RECROPS} 次）。` +
+        "學生自己附上的檔案（/this/attachments/）只有學生要求時才放上白板；講義、學習包的內容可以主動裁來講解。",
+      parameters: {
+        type: "object",
+        properties: {
+          source: {
+            type: "string",
+            description: "來源：虛擬檔案系統的路徑（/this/attachments/x.pdf、/this/documents/講義.pdf、/course/…/images/x.png、學習包影片的 videos/<n>.txt），或白板上的圖檔（figures/x.svg）、影片（media/x.mp4）",
+          },
+          page: { type: "integer", description: "PDF 的頁碼（1 起算）" },
+          image: { type: "integer", description: "Word 的第幾張內嵌圖片" },
+          time: { type: "string", description: "影片的時間點：秒數或 分:秒（例如 1:30.5）" },
+          box: { type: "array", items: { type: "number" }, description: "裁切範圍 [x, y, 寬, 高]，0～1 的比例（寬、高至少 0.02）" },
+          caption: { type: "string", description: "圖說（15 字以內）" },
+          insert_before_line: { type: "integer", description: "插在原始第幾行之前（文末用 總行數+1）" },
+          replace_path: { type: "string", description: "重裁：取代白板上這張圖（例如上一次裁的結果）" },
+        },
+        required: ["source", "box"],
       },
     },
   },
@@ -499,6 +561,7 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
           path: { type: "string" },
           page: { type: "integer", description: "PDF 的頁碼（1 起算）" },
           image: { type: "integer", description: "Word 的第幾張內嵌圖片（1 起算，文字中標成 [圖 n]）" },
+          grid: GRID_PARAM,
         },
         required: ["path"],
       },
@@ -543,8 +606,10 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
         "在 App 內建的 Python（Pyodide，Python 3.14）裡執行程式：分析表格（統計、分組、迴歸、檢定）、整理文件（Excel、Word、PDF、文字）、進階數學（SymPy：積分、極限、微分方程）、畫圖表（matplotlib）。在使用者的電腦上執行，不能連網。" +
         "可以 import：numpy、pandas、matplotlib、scipy、statsmodels、scikit-learn、sympy、seaborn、openpyxl（Excel）、xlrd（.xls）、python-docx（import docx）、pypdf、pdfplumber（PDF 的文字與表格）、pdfminer、lxml、bs4、yaml、regex、networkx、tabulate、jieba（中文斷詞）、opencc（簡繁轉換）；其他套件不能用。第一次用到某些套件時 App 會自動下載。" +
         "files：這次要用的檔案（虛擬檔案系統的路徑，例如 /this/attachments/成績.xlsx），放在 Python 的 /data/<同一個路徑>（附件是原檔）。" +
+        "PDF 的某一頁要當圖片處理時寫 /this/documents/講義.pdf#page=3（App 先畫成圖片，Python 裡是 /data/this/documents/講義.pdf-page-3.png；Python 自己畫不出 PDF）。" +
+        "PDF 裡的表格放上白板時，帶入 PDF 用 pdfplumber 抽出（page.extract_tables()），再 wb.table、insert_result：數字照 PDF，不要看圖抄。" +
         "存檔寫在目前目錄（/outputs），使用者可以下載；每次執行產生的檔案存在 /this/outputs/run-<n>/（回傳時列出路徑），之後要用就照列出的路徑用 files 帶入。" +
-        "把表格放上白板：wb.table(df, '標題')（最多 200 列）；圖：畫好後 wb.figure(title='標題')（沒存的圖執行完也會自動存）。每份結果有編號，之後用 insert_result 放上白板，數字不要自己抄。" +
+        "把表格放上白板：wb.table(df, '標題')（最多 200 列）；圖：畫好後 wb.figure(title='標題')（沒存的圖執行完也會自動存）；Python 處理好的圖片（PIL 的 Image、numpy 陣列、圖片檔，例如裁好、調亮的）用 wb.image(圖, '標題')。每份結果有編號，之後用 insert_result 放上白板，數字不要自己抄。" +
         "變數在同一個對話裡一直留著（像筆記本）；reset: true 先清空。print 的內容會回給你（太長會截斷：只印需要的）。最後一行是運算式時會顯示它的值。",
       parameters: {
         type: "object",
@@ -598,6 +663,7 @@ export function toolsForMode(mode: AgentMode, opts: ToolOptions = {}): ToolDef[]
   const readOnly = READ_ONLY_MODES.includes(mode);
   const attach = [
     ...(opts.attachments && !readOnly ? [TOOL_DEFS.insert_chat_image] : []),
+    ...(opts.imageRegion && !readOnly ? [TOOL_DEFS.insert_image_region] : []),
     ...(opts.video && !readOnly ? [TOOL_DEFS.insert_video] : []),
     // Python：分析資料所有模式都能用；把結果放上白板要能寫白板（SPEC §12.9）
     ...(opts.python ? [TOOL_DEFS.run_python, ...(readOnly ? [] : [TOOL_DEFS.insert_result])] : []),
@@ -871,7 +937,7 @@ async function runTool(name: string, args: Record<string, unknown>, host: Whiteb
       case "annotate_image":
         return countEdit(await annotateImage(args, host, turn.mode), turn);
       case "view_figure":
-        return await viewFigure(args, host);
+        return await withGrid(await viewFigure(args, host), args, host);
       case "edit_image":
         return countEdit(await editImage(args, host, turn.mode), turn);
       case "insert_lecture_image":
@@ -881,7 +947,9 @@ async function runTool(name: string, args: Record<string, unknown>, host: Whiteb
       case "insert_video":
         return countEdit(await insertVideo(args, host), turn);
       case "view_video":
-        return await viewVideo(args, host, turn);
+        return await withGrid(await viewVideo(args, host, turn), args, host);
+      case "insert_image_region":
+        return countEdit(await insertImageRegion(args, host, turn), turn);
       case "list":
       case "read":
       case "search":
@@ -890,7 +958,7 @@ async function runTool(name: string, args: Record<string, unknown>, host: Whiteb
         if (name === "list") return await host.vfs.list(args);
         if (name === "read") return await host.vfs.read(args, startLineArg(args.start_line));
         if (name === "search") return await host.vfs.search(args);
-        return await host.vfs.view(args);
+        return await withGrid(await host.vfs.view(args), args, host);
       }
       case "semantic_search": {
         if (!host.semanticSearch) return { ok: false, content: "錯誤：語意搜尋沒有開啟，請改用 search。", summary: "語意搜尋無法使用" };
@@ -1421,6 +1489,102 @@ async function viewVideo(args: Record<string, unknown>, host: WhiteboardHost, tu
     images: r.frames.length ? r.frames.map((f) => ({ label: `${label} ${clock(f.time)}`, dataUrl: f.dataUrl })) : undefined,
     videos: r.video ? [{ label: `${label}（請看 ${range}）`, dataUrl: r.video }] : undefined,
     summary: `看影片 ${label}（${range}，${r.video ? "整支影片" : `${r.frames.length} 張畫面`}）`,
+  };
+}
+
+/** 看圖的工具加了 grid: true：附上的圖畫上格線（SPEC §11.5） */
+async function withGrid<T extends { images?: Array<{ label: string; dataUrl: string }> }>(out: T, args: Record<string, unknown>, host: WhiteboardHost): Promise<T> {
+  if (args.grid !== true || !host.imageRegion || !out.images?.length) return out;
+  const images = await Promise.all(out.images.map(async (im) => ({ ...im, label: `${im.label}（有格線）`, dataUrl: await host.imageRegion!.grid(im.dataUrl).catch(() => im.dataUrl) })));
+  return { ...out, images };
+}
+
+/**
+ * insert_image_region（SPEC §11.5）：從檔案裁出一塊放上白板。記下來源與範圍（使用者之後 ✂ 裁切讀得回整張），
+ * 裁好的圖附給 AI 檢查；同一張這一輪最多重裁 MAX_RECROPS 次
+ */
+async function insertImageRegion(args: Record<string, unknown>, host: WhiteboardHost, turn: TurnState): Promise<ToolOutcome> {
+  const fail = (content: string): ToolOutcome => ({ ok: false, content: `錯誤：${content}`, summary: "裁切圖片失敗" });
+  const R = host.imageRegion;
+  if (!R) return fail("這裡不能裁切圖片。");
+  const source = String(args.source ?? "").trim();
+  if (!source) return fail("source 不可為空：虛擬檔案系統的路徑（以 / 開頭），或白板上的圖檔（figures/x.svg）、影片（media/x.mp4）。");
+  const box = clampBox(Array.isArray(args.box) ? args.box.map(Number) : []);
+  if (!box) return fail("box 要是 [x, y, 寬, 高]，0～1 的比例，原點在左上角（寬、高至少 0.02）。");
+  const replace = typeof args.replace_path === "string" ? args.replace_path.trim() : "";
+  if (args.insert_before_line == null && !replace) return fail("要給 insert_before_line（插在第幾行之前）或 replace_path（取代白板上的圖）。");
+  // 重裁：取代的是這一輪裁的那一張，就算一次
+  const prior = replace ? turn.regionCrops?.[replace] : undefined;
+  const count = prior === undefined ? 0 : prior + 1;
+  if (count > MAX_RECROPS) return fail(`這張圖這一輪已經重裁 ${MAX_RECROPS} 次了。請用 reply 說明，讓學生自己按圖上的 ✂ 裁切調整範圍。`);
+  const num = (v: unknown) => (v == null || v === "" || !Number.isFinite(Number(v)) ? undefined : Math.round(Number(v)));
+  const page = num(args.page);
+  const image = num(args.image);
+  const time = timeArg(args.time);
+  if (time === null) return fail("time 要寫秒數（例如 90）或 分:秒（例如 1:30、1:30.5）。");
+  let src: RegionImage | null = null;
+  let from: FigureFrom;
+  let label = source;
+  try {
+    if (source.startsWith("/")) {
+      const f = host.vfs ? await host.vfs.file(source) : undefined;
+      if (!f) return fail(`找不到 ${source}。用 list 看有哪些檔案。`);
+      label = f.path;
+      const name = f.path.split("/").pop();
+      const at = f.local ?? f.path;
+      if (f.video) {
+        if (f.video.kind !== "file") return fail(`${f.path} 是線上影片或旁白投影片，不能截圖。`);
+        if (time === undefined) return fail("影片要給 time（第幾秒）。先用 view_video 看那一段。");
+        src = await R.frame(f.video.store, time);
+        from = { kind: "video", path: at, time, name };
+      } else if (/\.pdf$/i.test(f.path) && f.bytes) {
+        if (!page) return fail("PDF 要給 page（第幾頁）。");
+        src = await R.pdfPage(await f.bytes(), page);
+        from = { kind: "pdf", path: at, page, name };
+      } else if (f.view) {
+        const v = await f.view({ page, image });
+        if (typeof v === "string") return fail(v.replace(/^錯誤：/, ""));
+        src = { dataUrl: v.dataUrl, ...(await R.size(v.dataUrl)) };
+        from = image ? { kind: "docx", path: at, image, name } : { kind: "image", path: at, name };
+      } else return fail(`${f.path} 不是圖片、PDF 或影片。`);
+    } else if (/^figures\//.test(source)) {
+      const svg = host.getFigure(source);
+      if (!svg) return fail(`白板上沒有 ${source} 這張圖。`);
+      const png = await host.svgToPng(stillFigureSvg(svg));
+      if (!png) return fail(`${source} 畫不出來。`);
+      src = { dataUrl: png, ...(await R.size(png)) };
+      from = { kind: "figure", path: source };
+    } else {
+      const store = host.boardVideoPath?.(source) ?? null;
+      if (!store) return fail(`${source} 不是虛擬檔案系統的路徑（要以 / 開頭），也不是白板上的圖檔、影片。`);
+      if (time === undefined) return fail("影片要給 time（第幾秒）。");
+      src = await R.frame(store, time);
+      from = { kind: "video", path: source, time };
+    }
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    return fail(`讀不到這個畫面：${(e as Error).message || String(e)}`);
+  }
+  if (!src) return fail("截不到這個畫面（格式不支援或讀取逾時）。");
+  const cut = await R.crop(src.dataUrl, src, box);
+  const where = from.kind === "pdf" ? `第 ${from.page} 頁` : from.kind === "video" ? clock(from.time ?? 0) : "";
+  const caption = (String(args.caption ?? "").trim() || `${(from.name ?? source.split("/").pop() ?? "圖").replace(/\.[^.]+$/, "")}${where ? ` ${where}` : ""}`).slice(0, 80);
+  const svg = photoFigure(cut.dataUrl, { width: cut.width, height: cut.height }, { origin: "import", caption, from: { ...from, box }, createdBy: "agent" });
+  const path = newFigurePath("img");
+  host.saveFigure(path, svg);
+  const { placed, modified } = placeFigure(host, path, caption, args.insert_before_line, replace || undefined, `裁切放上白板：${caption}`, turn.mode);
+  if (modified) turn.regionCrops = { ...turn.regionCrops, [path]: count };
+  const left = MAX_RECROPS - count;
+  return {
+    ok: modified,
+    modified,
+    content: `從 ${label}${where ? ` ${where}` : ""} 裁出 [${box.join(", ")}]，存成 ${path}。${placed}${
+      modified
+        ? `\n附上裁好的圖：請檢查有沒有切到圖的邊、多帶到不要的部分；不對就用 replace_path: "${path}" 重裁${left > 0 ? `（這一張還能重裁 ${left} 次）` : "（這一張已經不能再重裁了）"}。\n\n${LATEST_BOARD_NOTE}`
+        : ""
+    }`,
+    images: [{ label: `裁好的圖（${path}）`, dataUrl: cut.dataUrl }],
+    summary: modified ? `裁切放上白板：${caption}` : "裁切圖片失敗",
   };
 }
 

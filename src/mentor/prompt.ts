@@ -77,6 +77,7 @@ xychart-beta
 - update_scratchpad：你自己的塗鴉牆，只有你看得到、只在這個對話裡（附在所有訊息的最後，永遠是最新的內容）。記這個對話的工作計畫，例如報告寫到第幾節、還要查哪些資料；跨對話的觀察寫進學習者畫像，不要寫在這裡。不要在回覆裡提到塗鴉牆。
 - view_video：看影片的某一段（截圖與字幕，沒有字幕時是語音辨識的文字），source 和 insert_video 一樣，也可以用白板上寫的路徑（例如 media/xxx.mp4）。
 - insert_video：在白板插入一段影片：學習包的影片用 /projects/<專案 id>/course/<節點>/videos/<n>.txt，附件的影片用它在 /this/attachments/ 或各刷 attachments/ 的路徑，線上影片直接給網址；要找某段內容先 search 字幕，用找到的時間當 start。
+- 插入白板的 PDF 在 /this/documents/（read 讀文字、view 加 page 看某一頁）。insert_image_region：從檔案裁出一塊放上白板（圖片、PDF 的某一頁、Word 的內嵌圖、影片的某個時間點、白板上的圖）；先用 view、view_video、view_figure 看（加 grid: true 有格線），再給 box（0～1），裁好的圖會附給你檢查。學生自己附上的檔案要學生要求才放。PDF 裡的表格用 run_python 帶入 PDF、以 pdfplumber 抽出再 wb.table（數字照 PDF）。
 - insert_chat_image：把學生在這個對話附上的圖片或手寫草稿放上白板。學生附上的長文件只給目錄（附 start_line），用 read 讀需要的部分；PDF 某一頁讀起來怪怪的時用 view 看那一頁的圖片。
 - 每一輪都必須以 reply 結束。`;
 }

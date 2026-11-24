@@ -127,7 +127,7 @@ export function thisMount(opts: {
     const index = { dir: opts.dir };
     const files: VFile[] = [{ path: "/this/chat.md", title: "這個對話的全部訊息", text: async () => chatTranscript(opts.chat(), opts.assistant) || "（這個對話還沒有訊息）", index }];
     const all = opts.attachments();
-    if (all.length) files.push(...attachmentFiles(opts.store, opts.dir, all, "/this/attachments", { renderPdfPage: opts.renderPdfPage }).map((f) => ({ ...f, index })));
+    if (all.length) files.push(...attachmentFiles(opts.store, opts.dir, all, "/this/attachments", { renderPdfPage: opts.renderPdfPage, local: true }).map((f) => ({ ...f, index })));
     return { files, dirs: [{ path: "/this", title: "這個對話" }, ...(all.length ? [{ path: "/this/attachments", title: "這個對話的附件" }] : [])] };
   };
 }

@@ -3,7 +3,7 @@
  */
 import type { NavTarget, ProjectIndex } from "../app/nav";
 import type { PackJson } from "../pack/types";
-import { sessionKey, type Attempt, type AttemptMeta } from "../session/types";
+import { sessionKey, type Attempt, type AttemptMeta, type ChatMessage } from "../session/types";
 import type { AssessmentRecord } from "../session/analytics";
 import { attemptDir, listAttempts, loadAttempt } from "../session/attempts";
 import { joinPath, type FileStore } from "../storage/fs";
@@ -26,6 +26,23 @@ export interface CollectedAttempt {
   readFile?(rel: string): Promise<Uint8Array>;
   /** 這一刷資料夾裡的影片（白板影片、影片附件）：截圖、複製 */
   media?: AttemptMedia;
+}
+
+/**
+ * 白板上的 PDF 原本的檔名（SPEC §11.5）：插入過的（documents/index.json）與對話附件裡的 PDF。
+ * 讀不到清單時是空的（匯出的檔名改用檔案本身的名稱）
+ */
+async function pdfNamesOf(readFile: ((rel: string) => Promise<Uint8Array>) | undefined, chat: ChatMessage[]): Promise<Record<string, string>> {
+  const names: Record<string, string> = {};
+  for (const m of chat) for (const a of m.attachments ?? []) if (a.kind === "pdf") names[a.path] = a.name;
+  if (!readFile) return names;
+  try {
+    const list = JSON.parse(new TextDecoder().decode(await readFile("documents/index.json"))) as Array<{ path?: unknown; name?: unknown }>;
+    for (const d of Array.isArray(list) ? list : []) if (typeof d.path === "string" && typeof d.name === "string") names[d.path] = d.name;
+  } catch {
+    /* 沒有插入過 PDF */
+  }
+  return names;
 }
 
 /** 複製一支影片到匯出的位置：桌面版直接複製檔案，其他用 Blob */
@@ -165,8 +182,9 @@ export async function exportMarkdown(opts: {
     // 紅筆：紅色 HTML 標記與註腳（精簡版、完整版都有）
     const marked = applyRedPen(attempt.markdown, attempt.annotations, "md").markdown;
     const media = items[i].media;
-    const { text, files, videos, missing, unconverted } = await transformNote(marked, attempt.figures, renderer, media, { obsidian });
-    for (const m of missing) warnings.push(`${dir}：影片 ${m.split("/").pop()} 找不到（匯出前就不見了）`);
+    const pdfNames = await pdfNamesOf(items[i].readFile, attempt.chat);
+    const { text, files, videos, pdfs, missing, unconverted } = await transformNote(marked, attempt.figures, renderer, media, { obsidian, pdfNames });
+    for (const m of missing) warnings.push(`${dir}：${/\.pdf$/i.test(m) ? "PDF" : "影片"} ${pdfNames[m] ?? m.split("/").pop()} 找不到（匯出前就不見了）`);
     for (const u of unconverted) warnings.push(`${dir}：${u}`);
     // 白板上的影片（精簡版、完整版都有）：先複製，再寫 note.md。複製不了的那幾行改成文字說明、不放截圖，完成時列出來
     const lines = text.split("\n");
@@ -188,6 +206,14 @@ export async function exportMarkdown(opts: {
       }
     }
     replaceFailedUses(lines, failed);
+    // 白板上用到的 PDF（SPEC §11.5）：複製到 pdf/；複製不了的連結照留，完成時列出來
+    for (const d of pdfs) {
+      try {
+        await copyVideo(sink, media!, d.from, `${dir}/${d.to}`);
+      } catch (e) {
+        warnings.push(`${dir}：PDF ${pdfNames[d.from] ?? d.from.split("/").pop()} 沒有匯出（${reasonOf(e)}）`);
+      }
+    }
     await sink.write(`${dir}/note.md`, lines.join("\n"));
     for (const f of files) if (!dropped.has(f.path)) await sink.write(`${dir}/${f.path}`, f.data);
     if (full) {

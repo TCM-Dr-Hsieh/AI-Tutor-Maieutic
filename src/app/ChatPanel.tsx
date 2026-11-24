@@ -69,7 +69,7 @@ export interface ChatPanelProps {
 }
 
 /** 📎 可以選的檔案 */
-const ACCEPT = "image/*,.pdf,.docx,.xlsx,.xls,.xlsm,.ods,.csv,.txt,.md,.markdown,video/mp4,video/webm,.mp4,.webm,.m4v";
+const ACCEPT = "image/*,.heic,.heif,.pdf,.docx,.xlsx,.xls,.xlsm,.ods,.csv,.txt,.md,.markdown,video/mp4,video/webm,.mp4,.webm,.m4v";
 
 /** 學習總導師寫入學習者畫像：顯示寫了什麼 */
 function ProfileChip({ updates }: { updates: NonNullable<ChatMessage["profile"]> }) {

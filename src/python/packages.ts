@@ -102,7 +102,7 @@ export class PackageIndex {
 
   /**
    * 程式沒有 import、但套件內部會用到的（pandas 的 read_excel、to_excel 要 openpyxl，.xls 要 xlrd，
-   * df.plot 要 matplotlib，wb.table 要 pandas，wb.figure 要 matplotlib）：看程式的文字決定
+   * df.plot 要 matplotlib，wb.table 要 pandas，wb.figure 要 matplotlib，wb.image 要 Pillow）：看程式的文字決定
    */
   implicitPackages(code: string): string[] {
     const out: string[] = [];
@@ -120,6 +120,7 @@ export class PackageIndex {
     const usesWb = (fn: string) => wbNames.some((n) => new RegExp(`\\b${n}\\s*\\.\\s*${fn}\\b`).test(code)) || new RegExp(`\\b${fn}\\b|\\*`).test(fromWb);
     if (usesWb("table")) add("pandas");
     if (usesWb("figure")) add("matplotlib");
+    if (usesWb("image")) add("pillow");
     return out;
   }
 

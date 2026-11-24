@@ -176,7 +176,7 @@ export type RenderPdfPage = (bytes: Uint8Array, page: number) => Promise<{ dataU
  * 附件在虛擬檔案系統裡的檔案（root 例如 /this/attachments）：
  * 文件的內容是 docText（read、搜尋）；圖片、PDF 的頁、Word 的內嵌圖片用 view。
  */
-export function attachmentFiles(store: FileStore, dir: string, all: Attachment[], root: string, opts: { renderPdfPage?: RenderPdfPage } = {}): VFile[] {
+export function attachmentFiles(store: FileStore, dir: string, all: Attachment[], root: string, opts: { renderPdfPage?: RenderPdfPage; local?: boolean } = {}): VFile[] {
   const names = attachmentFileNames(all);
   const access = attachmentAccess(store, dir, all, opts);
   return all.map((raw): VFile => {
@@ -188,10 +188,13 @@ export function attachmentFiles(store: FileStore, dir: string, all: Attachment[]
     };
     // 原檔（Python 資料分析用）
     const bytes = () => readAttachmentBytes(store, dir, a.path);
-    if (a.kind === "image") return { path, title: attachmentLabel(a), view, bytes };
-    if (a.kind === "video") return { path, title: attachmentLabel(a), video: { kind: "file", store: joinPath(dir, a.path), duration: a.duration } };
+    // 這個對話自己的檔案：記下資料夾裡的路徑（AI 裁切的圖記下來源，SPEC §11.5）
+    const local = opts.local ? { local: a.path } : {};
+    if (a.kind === "image") return { path, title: attachmentLabel(a), view, bytes, ...local };
+    if (a.kind === "video") return { path, title: attachmentLabel(a), video: { kind: "file", store: joinPath(dir, a.path), duration: a.duration }, ...local };
     return {
       path,
+      ...local,
       title: attachmentLabel(a),
       text: async () => {
         const doc = await readDocText(store, dir, a);
