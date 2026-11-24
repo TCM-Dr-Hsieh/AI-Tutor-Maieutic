@@ -7,11 +7,11 @@ import { defaultQueryPrefix, httpEmbed, isLocalUrl, listEmbeddingModels } from "
 import { httpRerankScore, listRerankModels, RERANK_RANGE, RERANK_SAMPLE, RerankUnavailable } from "../agent/rerank";
 import { DEFAULT_SETTINGS, rerankConcurrency, rerankCount, SEMANTIC_RANGE, semanticTopK, type Settings } from "../lib/settings";
 
-type Up = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
-type Msg = { ok: boolean; text: string } | null;
+export type Up = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
+export type Msg = { ok: boolean; text: string } | null;
 
-/** 服務上的模型清單（讀取按鈕＋datalist） */
-function useModelList(load: () => Promise<string[]>) {
+/** 服務上的模型清單（讀取按鈕＋datalist；語音辨識、校稿服務也用） */
+export function useModelList(load: () => Promise<string[]>) {
   const [models, setModels] = useState<string[] | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
   const read = async () => {

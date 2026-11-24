@@ -15,7 +15,8 @@ import { t } from "../i18n";
 import { aiAccessChanged, DEFAULT_SETTINGS, effectiveApiKey, hasAiConsent, isDefaultEndpoint, loadDevKey, loadSettings, saveSettings, semanticConfig, type Settings } from "../lib/settings";
 import { cancelPackIndex, restartPackIndex, setCurrentSemantic } from "../session/indexJobs";
 import { applyAppearance } from "../lib/theme";
-import { loadSettingsWithKey, storeApiKey, storeEmbeddingKey, storeRerankKey } from "../lib/secrets";
+import { loadSettingsWithKey, storeApiKey, storeAsrKey, storeEmbeddingKey, storeProofKey, storeRerankKey } from "../lib/secrets";
+import { setCurrentVoice } from "../attach/voiceGuard";
 import { filesFromZip } from "../pack/sources";
 import type { PackFiles } from "../pack/validate";
 import { loadProjectIndex } from "../projects/projectIndex";
@@ -110,6 +111,8 @@ export default function App() {
   const semantic = useMemo(() => semanticConfig(settings), [settings]);
   // 目前的向量服務設定：撤回同意、關閉或換了服務時，用舊設定的索引工作立刻停止（SPEC §12.8）
   useEffect(() => setCurrentSemantic(semantic), [semantic]);
+  // 目前的語音辨識、校稿服務設定（SPEC §12.6）：設定改了時，送到一半的請求中止、結果不採用
+  useEffect(() => setCurrentVoice(settings), [settings]);
   const [devKey, setDevKey] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -205,6 +208,9 @@ export default function App() {
   const updateSettingsRef = (s: Settings) => {
     if (aiAccessChanged(settingsRef.current, s)) aiEpoch.current++;
     settingsRef.current = s;
+    // 語音辨識、校稿送資料的對象（含主 API 的同意）：撤回同意、換了服務時，送到一半的請求立刻中止；
+    // 同意視窗按了同意也立刻更新（不等畫面更新），剛連上的辨識才不會被當成「設定改了」（SPEC §12.6，第三輪複查）
+    setCurrentVoice(s);
   };
   /** 學習總導師：開著的對話或畫像（null = 在專案裡） */
   const [mentor, setMentor] = useState<MentorTarget | null>(null);
@@ -1222,6 +1228,9 @@ export default function App() {
             const keyChanged = s.apiKey !== settingsRef.current.apiKey;
             const embeddingKeyChanged = s.semanticKey !== settingsRef.current.semanticKey;
             const rerankKeyChanged = s.rerankKey !== settingsRef.current.rerankKey;
+            const asrKeyChanged = s.asrKey !== settingsRef.current.asrKey;
+            const proofKeyChanged = s.proofKey !== settingsRef.current.proofKey;
+            // 語音辨識、校稿的服務（updateSettingsRef 裡）：撤回同意或換了服務時，送到一半的請求立刻中止、結果不採用
             updateSettingsRef(s);
             // 撤回向量服務的同意、關閉或換了服務：進行中的索引工作立刻停止，不等畫面更新
             setCurrentSemantic(semanticConfig(s));
@@ -1231,6 +1240,8 @@ export default function App() {
             if (keyChanged) void storeApiKey(s.apiKey).catch((e: unknown) => setError(`儲存金鑰失敗：${(e as Error).message}`));
             if (embeddingKeyChanged) void storeEmbeddingKey(s.semanticKey).catch((e: unknown) => setError(`儲存向量服務的金鑰失敗：${(e as Error).message}`));
             if (rerankKeyChanged) void storeRerankKey(s.rerankKey).catch((e: unknown) => setError(`儲存 Rerank 服務的金鑰失敗：${(e as Error).message}`));
+            if (asrKeyChanged) void storeAsrKey(s.asrKey).catch((e: unknown) => setError(`儲存語音辨識服務的金鑰失敗：${(e as Error).message}`));
+            if (proofKeyChanged) void storeProofKey(s.proofKey).catch((e: unknown) => setError(`儲存校稿服務的金鑰失敗：${(e as Error).message}`));
           }}
           onClose={() => setDialog(null)}
         />

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import SemanticSettings from "./SemanticSettings";
+import VoiceSettings from "./VoiceSettings";
 import Modal from "./Modal";
 import { aiAccessChanged, BREAK_RANGE, breakConfig, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, isFreeSetup, MAX_STEPS_RANGE, maxSteps, PYTHON_RUNS_RANGE, PYTHON_TIMEOUT_RANGE, pythonMaxRuns, pythonTimeout, READ_LIMIT_RANGE, readLimit, rerankConcurrency, rerankCount, semanticTopK, type Settings } from "../lib/settings";
 import PythonSettings from "../python/PythonSettings";
 import ConfirmDialog from "../app/ConfirmDialog";
 import { t } from "../i18n";
 import { isTauri } from "../lib/secrets";
-import { FREE_LIMIT_TEXT, isFreeModel, pickFreePreset, type FreePreset, type Probe } from "../lib/freeModels";
+import { FREE_LIMIT_TEXT, pickFreePreset, type FreePreset, type Probe } from "../lib/freeModels";
 import { chatCompletion, LlmError } from "../agent/openrouter";
 import AppearanceSettings from "./AppearanceSettings";
 import { applyAppearance } from "../lib/theme";
@@ -379,22 +380,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
             <SemanticSettings s={s} up={up} />
           </div>
           <div className="form" role="tabpanel" id="settings-panel-media" aria-labelledby="settings-tab-media" hidden={tab !== "media"}>
-            <fieldset className="speech-group">
-              <legend>🎤 語音輸入（白板與對話框）</legend>
-              <label className="inline-check">
-                <input type="radio" checked={s.speechMode !== "asr"} onChange={() => up("speechMode", "browser")} /> 瀏覽器內建：免費、即時（預設）
-              </label>
-              <label className="inline-check">
-                <input type="radio" checked={s.speechMode === "asr"} onChange={() => up("speechMode", "asr")} /> AI 語音辨識：錄音後送語音辨識模型，比較準（每分鐘不到 0.0005 美元；錄音會送到上面的 AI 服務）
-              </label>
-              {s.speechMode === "asr" && (
-                <label>
-                  語音辨識模型
-                  <input value={s.asrModel} placeholder={DEFAULT_SETTINGS.asrModel} onChange={(e) => up("asrModel", e.target.value.trim())} />
-                </label>
-              )}
-              {s.speechMode === "asr" && isFreeModel(s.agentModel) && <p className="muted small">免費模式沒有免費的語音辨識模型，會改用瀏覽器內建。</p>}
-            </fieldset>
+            <VoiceSettings s={s} up={up} />
             <fieldset className="speech-group">
               <legend>🎬 AI 看影片（學習包的影片、對話附件的影片、白板上的影片）</legend>
               <label className="inline-check">
@@ -404,14 +390,8 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
                 <input type="radio" checked={s.videoInput === "native"} onChange={() => up("videoInput", "native")} /> 直接看影片：模型支援影片輸入時，把整支影片送給模型（20 MB 以內；比較貴，其他情況仍用截圖）
               </label>
               <label className="inline-check">
-                <input type="checkbox" checked={s.videoAsr !== false} onChange={(e) => up("videoAsr", e.target.checked)} /> 沒有字幕時，用語音辨識模型把那一段的聲音轉成文字（聲音會送到上面的 AI 服務；費用很低）
+                <input type="checkbox" checked={s.videoAsr !== false} onChange={(e) => up("videoAsr", e.target.checked)} /> 沒有字幕時，用語音辨識把那一段的聲音轉成文字（聲音會送到上面的「語音辨識服務」；不附前後文、不校稿）
               </label>
-              {s.videoAsr !== false && s.speechMode !== "asr" && (
-                <label>
-                  語音辨識模型
-                  <input value={s.asrModel} placeholder={DEFAULT_SETTINGS.asrModel} onChange={(e) => up("asrModel", e.target.value.trim())} />
-                </label>
-              )}
             </fieldset>
           </div>
           <div className="form" role="tabpanel" id="settings-panel-python" aria-labelledby="settings-tab-python" hidden={tab !== "python"}>

@@ -7,6 +7,7 @@ import { checkFile } from "../attach/store";
 import { MAX_ATTACHMENTS } from "../attach/types";
 import SketchPad from "../components/SketchPad";
 import { useVoice, type VoiceAccess } from "../components/useVoice";
+import { chatVoiceContext } from "../agent/voiceServices";
 import { uid } from "../session/attempts";
 import { MessageAttachments, PendingList, type AttachmentAccessUi, type PendingFile } from "./ChatAttachments";
 import { renderMarkdown } from "../lib/markdown";
@@ -179,7 +180,12 @@ export default function ChatPanel(p: ChatPanelProps) {
   }, [p.messages.length, p.liveTrace.length, p.busy]);
 
   const attachOff = !p.attachments || !!p.attachments.disabled;
-  const voice = useVoice(p.voice, (said) => setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, "")}${/[，。！？,.!?]$/.test(cur.trim()) ? "" : "，"}${said}` : said)));
+  const voice = useVoice(
+    p.voice,
+    (said) => setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, "")}${/[，。！？,.!?]$/.test(cur.trim()) ? "" : "，"}${said}` : said)),
+    // AI 語音辨識的前後文（SPEC §12.6）：最近兩輪對話，加上輸入框裡已經打的字（語音會接在後面）
+    () => chatVoiceContext(p.messages, text),
+  );
 
   /** 放進等待送出的附件（檢查格式、大小、數量） */
   const addFiles = (list: Array<{ name: string; type: string; blob: Blob; sketch?: boolean }>) => {
@@ -351,9 +357,9 @@ export default function ChatPanel(p: ChatPanelProps) {
         ))}
       </div>
       <PendingList files={files} onRemove={removeFile} />
-      {(notice || voice.error) && (
+      {(notice || voice.error || voice.notice) && (
         <div className="composer-notice warn small" role="alert">
-          <span>{notice ?? voice.error}</span>
+          <span>{notice ?? voice.error ?? voice.notice}</span>
           <button
             type="button"
             className="icon-btn small"
@@ -361,6 +367,7 @@ export default function ChatPanel(p: ChatPanelProps) {
             onClick={() => {
               setNotice(null);
               voice.clearError();
+              voice.clearNotice();
             }}
           >
             ✕

@@ -2,12 +2,19 @@
  * 語音輸入（SPEC §12.6）：白板與對話框共用。兩層選項（設定）：
  *
  * 1. 瀏覽器內建（預設）：網頁語音辨識，免費、即時。
- * 2. AI 語音辨識：錄音 → 轉成 16 kHz 單聲道 WAV → 送 ASR 模型（OpenRouter /audio/transcriptions）。一次最長 2 分鐘。
+ * 2. AI 語音辨識：錄音 → 轉成 16 kHz 單聲道 WAV → 送 ASR 模型（OpenRouter 或自訂服務的 /audio/transcriptions）。一次最長 2 分鐘。
+ *    可以附上前後文、再請 LLM 校稿（attach/browser.ts）。
  *
  * 辨識失敗時一定要讓使用者知道（onError），不能默默停止。
  */
 
 export const ASR_MAX_SECONDS = 120;
+
+/** AI 語音辨識的結果：文字，以及要提醒使用者的話（例如「校稿沒有完成，先用原本的辨識結果」） */
+export interface VoiceText {
+  text: string;
+  notice?: string;
+}
 
 interface SpeechRec {
   lang: string;
@@ -30,6 +37,8 @@ export interface SpeechHandlers {
   onError(kind: SpeechErrorKind, message: string): void;
   /** AI 語音辨識：錄音結束、正在辨識 */
   onTranscribing?(): void;
+  /** AI 語音辨識：要提醒使用者的話（不是錯誤，文字照樣放進來） */
+  onNotice?(text: string): void;
 }
 
 export interface SpeechSession {
@@ -164,18 +173,25 @@ export async function toWav16k(blob: Blob): Promise<Uint8Array> {
  * 開始錄音；stop 後把 WAV 交給 transcribe，辨識出的文字回呼 onText。
  * cancel()（例如離開頁面）在任何階段都有效：錄音中、轉檔中、辨識中都會停下，不送出、不回呼。
  * convert 只給測試替換（預設用 Web Audio 轉成 16 kHz WAV）。
+ * stillWanted：麥克風權限回來時確認這一次還要不要；不要了就關掉麥克風、不開始錄音，回傳 null（不回呼）
  */
 export async function startAsrSpeech(
   h: SpeechHandlers,
-  transcribe: (wav: Uint8Array, signal: AbortSignal) => Promise<string>,
+  transcribe: (wav: Uint8Array, signal: AbortSignal) => Promise<string | VoiceText>,
   convert: (blob: Blob) => Promise<Uint8Array> = toWav16k,
+  stillWanted?: () => boolean,
 ): Promise<SpeechSession | null> {
   let stream: MediaStream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (e) {
     const name = (e as DOMException).name;
+    if (stillWanted && !stillWanted()) return null;
     h.onError(name === "NotAllowedError" || name === "SecurityError" ? "denied" : "failed", name === "NotAllowedError" ? ERROR_TEXT.denied : `${ERROR_TEXT.failed}：找不到麥克風（${(e as Error).message}）`);
+    return null;
+  }
+  if (stillWanted && !stillWanted()) {
+    stream.getTracks().forEach((t) => t.stop());
     return null;
   }
   const chunks: Blob[] = [];
@@ -199,10 +215,13 @@ export async function startAsrSpeech(
       h.onTranscribing?.();
       const wav = await convert(blob);
       if (cancelled) return; // 轉檔時已經取消（例如離開頁面）：不送出
-      const text = await transcribe(wav, abort.signal);
+      const result = await transcribe(wav, abort.signal);
       if (cancelled) return; // 辨識時已經取消：結果不要寫進來
-      if (text) h.onText(text);
-      else h.onError("no-speech", ERROR_TEXT["no-speech"]);
+      const { text, notice } = typeof result === "string" ? { text: result, notice: undefined } : result;
+      if (text) {
+        h.onText(text);
+        if (notice) h.onNotice?.(notice);
+      } else h.onError("no-speech", ERROR_TEXT["no-speech"]);
     } catch (e) {
       if (!cancelled && (e as Error).name !== "AbortError") h.onError("failed", `${ERROR_TEXT.failed}：${(e as Error).message}`);
     } finally {

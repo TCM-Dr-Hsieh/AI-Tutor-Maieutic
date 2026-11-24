@@ -82,10 +82,14 @@ describe("設定頁的標籤", () => {
 
   it("每一項原本的設定都還在某個標籤裡（只搬位置）", () => {
     const src = readFileSync("src/components/SettingsDialog.tsx", "utf8");
-    for (const key of ["apiKey", "agentModel", "imageModel", "redPenModel", "mentorModel", "protocol", "maxSteps", "readLimit", "contextLimit", "aiConsent", "pubchem", "speechMode", "videoInput", "videoAsr", "breakEnabled", "strictMode"])
+    for (const key of ["apiKey", "agentModel", "imageModel", "redPenModel", "mentorModel", "protocol", "maxSteps", "readLimit", "contextLimit", "aiConsent", "pubchem", "videoInput", "videoAsr", "breakEnabled", "strictMode"])
       expect(src, key).toMatch(new RegExp(`up\\("${key}"`));
     expect(src).toContain("setBaseUrl(e.target.value.trim())");
     expect(src).toContain("<SemanticSettings s={s} up={up} />");
+    // 語音的設定搬到 VoiceSettings（2026-11-24：語音辨識服務、LLM 校稿）
+    expect(src).toContain("<VoiceSettings s={s} up={up} />");
+    const voice = readFileSync("src/components/VoiceSettings.tsx", "utf8");
+    for (const key of ["speechMode", "asrUrl", "asrModel", "asrKey", "asrContext", "proofEnabled"]) expect(voice, key).toMatch(new RegExp(`up\\("${key}"`));
     expect(src).toContain("<PythonSettings");
     expect(src).toContain("<AppearanceSettings");
   });

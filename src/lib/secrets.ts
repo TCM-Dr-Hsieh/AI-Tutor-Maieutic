@@ -10,6 +10,9 @@ const NAME = "api-key";
 const EMBEDDING_NAME = "embedding-key";
 /** LLM Rerank 服務的金鑰（選填） */
 const RERANK_NAME = "rerank-key";
+/** 自訂語音辨識服務、LLM 校稿服務的金鑰（選填） */
+const ASR_NAME = "asr-key";
+const PROOF_NAME = "proof-key";
 
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -37,6 +40,16 @@ export function storeRerankKey(key: string): Promise<void> {
   return storeApiKey(key, RERANK_NAME);
 }
 
+/** 存自訂語音辨識服務的金鑰（空字串＝刪除）。 */
+export function storeAsrKey(key: string): Promise<void> {
+  return storeApiKey(key, ASR_NAME);
+}
+
+/** 存校稿服務的金鑰（空字串＝刪除）。 */
+export function storeProofKey(key: string): Promise<void> {
+  return storeApiKey(key, PROOF_NAME);
+}
+
 /**
  * 啟動時讀設定：桌面版從認證管理員讀金鑰。
  * 舊版存在 localStorage 的金鑰搬進認證管理員，然後從 localStorage 移除。
@@ -44,16 +57,21 @@ export function storeRerankKey(key: string): Promise<void> {
 export async function loadSettingsWithKey(): Promise<Settings> {
   const s = loadSettings();
   if (!isTauri()) return s;
-  if (s.apiKey || s.semanticKey || s.rerankKey) {
+  if (s.apiKey || s.semanticKey || s.rerankKey || s.asrKey || s.proofKey) {
     if (s.apiKey) await storeApiKey(s.apiKey);
     if (s.semanticKey) await storeEmbeddingKey(s.semanticKey);
     if (s.rerankKey) await storeRerankKey(s.rerankKey);
+    if (s.asrKey) await storeAsrKey(s.asrKey);
+    if (s.proofKey) await storeProofKey(s.proofKey);
     saveSettings(s); // 桌面版的 saveSettings 不會寫入金鑰
   }
   const key = (await invoke<string | null>("secret_get", { name: NAME })) ?? "";
-  const embeddingKey = (await invoke<string | null>("secret_get", { name: EMBEDDING_NAME }).catch(() => null)) ?? "";
-  const rerankKey = (await invoke<string | null>("secret_get", { name: RERANK_NAME }).catch(() => null)) ?? "";
-  return { ...s, apiKey: key, semanticKey: embeddingKey, rerankKey };
+  const optional = async (name: string) => (await invoke<string | null>("secret_get", { name }).catch(() => null)) ?? "";
+  const embeddingKey = await optional(EMBEDDING_NAME);
+  const rerankKey = await optional(RERANK_NAME);
+  const asrKey = await optional(ASR_NAME);
+  const proofKey = await optional(PROOF_NAME);
+  return { ...s, apiKey: key, semanticKey: embeddingKey, rerankKey, asrKey, proofKey };
 }
 
 /** 設定裡有沒有殘留的金鑰（測試用）。 */

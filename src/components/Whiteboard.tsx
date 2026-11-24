@@ -24,6 +24,7 @@ import VideoDialog, { type WhiteboardVideo } from "./VideoDialog";
 import { clock, isVideoPath, parseVideoLine, videoLine, type VideoRef } from "../figure/video";
 import { hydrateVideos } from "../editor/videoBlock";
 import { useVoice, type VoiceAccess } from "./useVoice";
+import { editorVoiceContext } from "../agent/voiceServices";
 import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, locateActive, type RedPenMark } from "../session/annotations";
 import PdfFlows, { type PdfFlowsHandle } from "../pdf/PdfFlows";
 import type { WhiteboardPdf } from "../pdf/boardPdf";
@@ -304,11 +305,19 @@ export default function Whiteboard(p: WhiteboardProps) {
   };
 
   // ---- 語音輸入（SPEC §12.6：瀏覽器內建，或 AI 語音辨識）----
-  const voice = useVoice(p.voice, (text) => {
-    const b = boardRef.current;
-    if (!b || propsRef.current.locked) return;
-    b.insertInline(text, "voice", "語音輸入");
-  });
+  const voice = useVoice(
+    p.voice,
+    (text) => {
+      const b = boardRef.current;
+      if (!b || propsRef.current.locked) return;
+      b.insertInline(text, "voice", "語音輸入");
+    },
+    // AI 語音辨識的前後文（SPEC §12.6）：插入位置（游標或選取範圍）前 150 字、後 50 字
+    () => {
+      const st = boardRef.current?.view.state;
+      return st ? editorVoiceContext(st) : undefined;
+    },
+  );
   useEffect(() => {
     if (voice.error) setVoiceHelp(true);
   }, [voice.error]);
@@ -423,6 +432,14 @@ export default function Whiteboard(p: WhiteboardProps) {
       )}
 
       {p.locked && <div className="lock-banner">{p.lockMessage ?? "🤖 AI 正在使用白板，請稍候…"}</div>}
+      {voice.notice && (
+        <div className="composer-notice warn small" role="status">
+          <span>{voice.notice}</span>
+          <button type="button" className="icon-btn small" aria-label="關閉" onClick={voice.clearNotice}>
+            ✕
+          </button>
+        </div>
+      )}
 
       <div className="board-scroll">
         <div ref={hostRef} className="board-host" style={{ display: readMode ? "none" : undefined }} />

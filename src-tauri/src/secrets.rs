@@ -2,7 +2,7 @@
 //! 不寫進設定檔、不同步。只接受固定的名稱，避免前端拿來存任意資料。
 
 const SERVICE: &str = "io.github.tcmdrhsieh.aitutormaieutic";
-const ALLOWED: &[&str] = &["api-key", "embedding-key", "rerank-key", "selftest"];
+const ALLOWED: &[&str] = &["api-key", "embedding-key", "rerank-key", "asr-key", "proof-key", "selftest"];
 
 fn check(name: &str) -> Result<(), String> {
     if ALLOWED.contains(&name) {

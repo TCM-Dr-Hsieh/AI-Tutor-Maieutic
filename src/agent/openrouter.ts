@@ -74,14 +74,16 @@ const REDIRECT_HINT_PREFIX = "連線失敗：";
 /** 連不上時的說明：網址會轉到別的地方時，App 不跟過去（瀏覽器分不出這兩種情況） */
 export const REDIRECT_HINT = "如果這個 API 網址會轉到別的網址，App 不會跟過去（你同意的是這個網址）：請在設定填轉過去之後的最終 API 網址，並重新同意。";
 
+/** body 可以是產生請求內容的函式：每一次實際送出（包括 429／5xx 重試）前才產生（語音辨識照當下的設定決定附不附前後文） */
 async function postJson(cfg: LlmConfig, path: string, body: unknown, attempt = 0): Promise<Record<string, unknown>> {
   cfg.guard?.();
+  const payload: unknown = typeof body === "function" ? (body as () => unknown)() : body;
   const url = `${cfg.baseUrl.replace(/\/$/, "")}${path}`;
   let res: Response;
   try {
     // 不跟隨重新導向：使用者同意的是這個 API 網址，轉到別的網址時不把白板、對話送過去（SPEC §16.4；
     // LLM Rerank 第二輪複查）。要重新導向時 fetch 丟出 TypeError，和連不上一樣處理
-    res = await fetch(url, { method: "POST", headers: headers(cfg), body: JSON.stringify(body), signal: cfg.signal, redirect: "error" });
+    res = await fetch(url, { method: "POST", headers: headers(cfg), body: JSON.stringify(payload), signal: cfg.signal, redirect: "error" });
   } catch (e) {
     if ((e as Error).name === "AbortError") throw e;
     if (attempt < 1) return postJson(cfg, path, body, attempt + 1);
@@ -105,7 +107,7 @@ async function postJson(cfg: LlmConfig, path: string, body: unknown, attempt = 0
     if (status === 404 && /data policy|guardrail/i.test(err?.message ?? text)) throw new LlmError(DATA_POLICY_MESSAGE, status);
     // 次數用完：給好懂的說明（免費模型有每分鐘、每天的上限，SPEC §16.3）
     if (status === 429) {
-      const model = String((body as { model?: unknown })?.model ?? "");
+      const model = String((payload as { model?: unknown })?.model ?? "");
       throw new LlmError(isFreeModel(model) ? FREE_QUOTA_MESSAGE : "請求太頻繁或額度用完了（429），請稍後再試。", status);
     }
     throw new LlmError(`API 錯誤 ${status}：${err?.message ?? text.slice(0, 300)}`, status);
@@ -127,10 +129,14 @@ export async function chatCompletion(cfg: LlmConfig, body: Record<string, unknow
  */
 /**
  * 語音辨識（SPEC §12.6）：OpenRouter 的 /audio/transcriptions，音檔用 base64（不是 data URL）。
- * 回傳辨識出的文字。
+ * prompt：前後文（白板插入位置前後的字、最近兩輪對話）；供應商不支援時會被忽略。給函式時，每一次實際送出
+ * （包括 429／5xx 重試）前才決定（第二輪複查：關掉「附上前後文」後，重試不能再帶舊草稿）。回傳辨識出的文字。
  */
-export async function transcribeAudio(cfg: LlmConfig, model: string, audioBase64: string, format = "wav", language = "zh"): Promise<string> {
-  const json = await postJson(cfg, "/audio/transcriptions", { model, input_audio: { data: audioBase64, format }, language });
+export async function transcribeAudio(cfg: LlmConfig, model: string, audioBase64: string, format = "wav", language = "zh", prompt?: string | (() => string | undefined)): Promise<string> {
+  const json = await postJson(cfg, "/audio/transcriptions", () => {
+    const p = typeof prompt === "function" ? prompt() : prompt;
+    return { model, input_audio: { data: audioBase64, format }, language, ...(p ? { prompt: p } : {}) };
+  });
   const text = typeof json.text === "string" ? json.text : "";
   return text.trim();
 }

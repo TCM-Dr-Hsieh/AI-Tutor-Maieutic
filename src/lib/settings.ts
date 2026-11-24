@@ -4,6 +4,7 @@
  */
 import { defaultQueryPrefix, isLocalUrl, SEMANTIC_DEFAULTS, type SemanticConfig } from "../agent/semantic";
 import { RERANK_DEFAULTS, RERANK_RANGE, type RerankConfig } from "../agent/rerank";
+import type { VoiceServiceConfig } from "../agent/voiceServices";
 import { DEFAULT_FONT_SIZE, DEFAULT_THEME, type FontSize, type ThemeId } from "./theme";
 
 export type ToolProtocol = "auto" | "native" | "json";
@@ -31,7 +32,27 @@ export interface Settings {
   pythonMaxRuns: number;
   /** 語音輸入（SPEC §12.6）：browser = 瀏覽器內建（免費、即時）；asr = 錄音後送 AI 語音辨識模型 */
   speechMode: "browser" | "asr";
+  /**
+   * 語音辨識服務（SPEC §12.6，2026-11-24 合併成一組）：OpenRouter 的 /audio/transcriptions 格式。
+   * 網址空白（或和上面的 AI 服務一樣）＝用上面的 AI 服務，沿用它的金鑰與同意；有填就是另外的服務（例如自己架的 Qwen3-ASR）
+   */
+  asrUrl: string;
+  /** 語音辨識模型；空白用 qwen/qwen3-asr-1.7b */
   asrModel: string;
+  /** 另外的語音辨識服務的金鑰（選填，網址有填時才用；上面的金鑰不會送到別的網址）：桌面版存在系統的安全儲存，不寫進設定 */
+  asrKey: string;
+  /** 同意把錄音與前後文送去辨識的外部服務網址（本機不用同意） */
+  asrConsentUrl?: string;
+  /** 語音輸入時附上前後文（白板插入位置前後的字、最近兩輪對話），幫助辨識專有名詞；模型不支援時沒有影響 */
+  asrContext: boolean;
+  /** LLM 校稿（預設關閉）：AI 語音辨識的結果再請 LLM 參考前後文修正聽錯的字；OpenAI 相容的 /chat/completions */
+  proofEnabled: boolean;
+  proofUrl: string;
+  proofModel: string;
+  /** 校稿服務的金鑰（選填）：桌面版存在系統的安全儲存，不寫進設定 */
+  proofKey: string;
+  /** 同意把前後文與辨識結果送去校稿的外部服務網址（本機不用同意） */
+  proofConsentUrl?: string;
   /**
    * AI 看影片（SPEC §9.2）：frames = 在本機截圖、附上字幕（所有能讀圖的模型）；
    * native = 模型支援影片輸入、檔案不大時直接送整支影片
@@ -102,7 +123,14 @@ export const DEFAULT_SETTINGS: Settings = {
   pythonTimeout: 60,
   pythonMaxRuns: 8,
   speechMode: "browser",
+  asrUrl: "",
   asrModel: "qwen/qwen3-asr-1.7b",
+  asrKey: "",
+  asrContext: true,
+  proofEnabled: false,
+  proofUrl: SEMANTIC_DEFAULTS.baseUrl,
+  proofModel: "",
+  proofKey: "",
   videoInput: "frames",
   videoAsr: true,
   strictMode: false,
@@ -209,6 +237,42 @@ export function rerankConfig(s: Settings): RerankConfig | null {
   if (!s.rerankEnabled || !url || !model) return null;
   if (!isLocalUrl(url) && s.rerankConsentUrl !== url) return null;
   return { baseUrl: url, model, apiKey: s.rerankKey || undefined, count: rerankCount(s), concurrency: rerankConcurrency(s) };
+}
+
+const sameUrl = (a: string, b: string) => a.trim().replace(/\/+$/, "") === b.trim().replace(/\/+$/, "");
+
+/** 語音辨識模型；空白用預設（qwen/qwen3-asr-1.7b） */
+export function asrModel(s: Pick<Settings, "asrModel">): string {
+  return (s.asrModel ?? "").trim() || DEFAULT_SETTINGS.asrModel;
+}
+
+/** 語音辨識用上面的 AI 服務嗎：網址空白，或和上面的 AI 服務一樣（沿用它的金鑰與同意） */
+export function asrUsesAiService(s: Pick<Settings, "asrUrl" | "baseUrl">): boolean {
+  const url = (s.asrUrl ?? "").trim();
+  return !url || sameUrl(url, s.baseUrl ?? "");
+}
+
+/**
+ * 另外的語音辨識服務（SPEC §12.6）：網址有填、而且不是上面的 AI 服務時回傳；金鑰用這裡填的
+ * （上面的金鑰不會送到別的網址）。有沒有同意另外看 voiceServiceConsented
+ */
+export function asrCustomConfig(s: Settings): VoiceServiceConfig | null {
+  if (asrUsesAiService(s)) return null;
+  return { baseUrl: s.asrUrl.trim(), model: asrModel(s), apiKey: s.asrKey || undefined };
+}
+
+/** LLM 校稿（SPEC §12.6）：開啟、網址和模型都有填時回傳；有沒有同意另外看 voiceServiceConsented */
+export function proofConfig(s: Settings): VoiceServiceConfig | null {
+  if (!s.proofEnabled) return null;
+  const url = (s.proofUrl ?? "").trim();
+  const model = (s.proofModel ?? "").trim();
+  if (!url || !model) return null;
+  return { baseUrl: url, model, apiKey: s.proofKey || undefined };
+}
+
+/** 自訂語音辨識、校稿服務可以送資料嗎：本機的服務不用同意；外部的要同意過這個網址 */
+export function voiceServiceConsented(url: string, consentUrl: string | undefined): boolean {
+  return isLocalUrl(url) || (!!consentUrl && consentUrl === url.trim());
 }
 
 const KEY = "wb.settings.v1";
@@ -347,7 +411,7 @@ export function saveSettings(s: Settings): void {
   try {
     // 桌面版的金鑰存在 Windows 認證管理員（lib/secrets.ts），不寫進設定
     const tauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-    localStorage.setItem(KEY, JSON.stringify(tauri ? { ...s, apiKey: "", semanticKey: "", rerankKey: "" } : s));
+    localStorage.setItem(KEY, JSON.stringify(tauri ? { ...s, apiKey: "", semanticKey: "", rerankKey: "", asrKey: "", proofKey: "" } : s));
   } catch {
     /* 私密模式等情況存不了，就只在這次使用 */
   }
