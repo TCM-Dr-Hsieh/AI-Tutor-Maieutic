@@ -184,3 +184,35 @@ describe("匯出：白板上的 PDF", () => {
     expect(lines[use.line].slice(use.col, use.col + use.text.length)).toBe(use.text);
   });
 });
+
+describe("第二輪程式複查：裁圖也受「每輪最多改兩次白板」限制", () => {
+  it("「教我下一段」「幫我寫一步」已經改了兩次白板：第三次裁圖插入也擋下，白板不變", async () => {
+    for (const mode of ["step", "teach"] as const) {
+      const h = host("第一行\n第二行");
+      const t: TurnState = { ...turn(mode), boardEdits: 2 };
+      const out = await executeTool("insert_image_region", { source: "/course/ch1/images/心臟.png", box: [0, 0, 0.5, 0.5], insert_before_line: 1 }, h, t);
+      expect(out.ok, mode).toBe(false);
+      expect(h.board).toBe("第一行\n第二行");
+      expect(h.figures.size).toBe(0);
+    }
+  });
+
+  it("其他模式照常可以裁第三次", async () => {
+    const h = host("第一行");
+    const out = await executeTool("insert_image_region", { source: "/course/ch1/images/心臟.png", box: [0, 0, 0.5, 0.5], insert_before_line: 1 }, h, { ...turn("chat"), boardEdits: 2 });
+    expect(out.ok).toBe(true);
+  });
+
+  it("重裁這一輪裁的那一張不另外算：寫一步、裁一張之後照樣可以重裁；插入新的圖照樣擋", async () => {
+    const h = host("第一行\n第二行");
+    const t: TurnState = { ...turn("step"), boardEdits: 1 };
+    const first = await executeTool("insert_image_region", { source: "/course/ch1/images/心臟.png", box: [0, 0, 0.5, 0.5], insert_before_line: 1 }, h, t);
+    expect(first.ok).toBe(true);
+    expect(t.boardEdits).toBe(2);
+    const again = await executeTool("insert_image_region", { source: "/course/ch1/images/心臟.png", box: [0.1, 0, 0.5, 0.5], replace_path: pathIn(first.content) }, h, t);
+    expect(again.ok).toBe(true);
+    expect(t.boardEdits).toBe(2);
+    const more = await executeTool("insert_image_region", { source: "/course/ch1/images/心臟.png", box: [0, 0, 0.3, 0.3], insert_before_line: 1 }, h, t);
+    expect(more.ok).toBe(false);
+  });
+});

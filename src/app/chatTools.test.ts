@@ -6,7 +6,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import ChatPanel, { lastPromptAfterTurn, tokensText, type ContextStatus, type MessageSpeech } from "./ChatPanel";
+import ChatPanel, { lastPromptAfterTurn, tokensText, type ChatPanelProps, type ContextStatus, type MessageSpeech } from "./ChatPanel";
 import { ConsentDeclinedError } from "./ai";
 import type { ChatMessage } from "../session/types";
 
@@ -26,15 +26,46 @@ const MESSAGES: ChatMessage[] = [
   { id: "a2", role: "assistant", text: "出錯了", time: "", error: true },
 ];
 
-function render(extra: { busy?: boolean; context?: ContextStatus; speech?: MessageSpeech } = {}) {
+const panelProps = (extra: Partial<ChatPanelProps>): ChatPanelProps => ({ title: "t", subtitle: "", intro: null, messages: MESSAGES, busy: false, liveTrace: [], hasKey: true, actions: [], modeIcon: {}, onAction: () => undefined, onSend: () => undefined, onStop: () => undefined, ...extra });
+
+function render(extra: Partial<ChatPanelProps> = {}) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  const props = { title: "t", subtitle: "", intro: null, messages: MESSAGES, busy: !!extra.busy, liveTrace: [], hasKey: true, actions: [], modeIcon: {}, onAction: () => undefined, onSend: () => undefined, onStop: () => undefined, ...extra };
-  act(() => root!.render(createElement(ChatPanel, props)));
+  act(() => root!.render(createElement(ChatPanel, panelProps(extra))));
   return host;
 }
 const toolsOf = (host: HTMLElement, i: number) => [...host.querySelectorAll(".msg")[i].querySelectorAll(".msg-tool")].map((b) => b.textContent);
+
+it("口試答題會保留原本等待送出的附件，回到一般對話就可以送出", () => {
+  const access = { url: async () => "", text: async () => "" };
+  const onSend = vi.fn<ChatPanelProps["onSend"]>((_text, _files, accepted) => accepted());
+  const props = { attachments: { access }, onSend };
+  const host = render(props);
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const file = new File(["原始資料"], "教材.txt", { type: "text/plain" });
+  Object.defineProperty(input, "files", { value: [file] });
+  act(() => input.dispatchEvent(new Event("change", { bubbles: true })));
+  expect(host.querySelector(".pending-name")?.textContent).toBe(file.name);
+
+  act(() => root!.render(createElement(ChatPanel, panelProps({ ...props, attachments: { access, disabled: "口試中" } }))));
+  const send = host.querySelector<HTMLButtonElement>(".composer-send .primary")!;
+  const emptyDisabled = send.disabled;
+  const textarea = host.querySelector("textarea")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "我的答案");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  act(() => send.click());
+  expect(onSend).toHaveBeenCalledWith("我的答案", [], expect.any(Function));
+  expect(emptyDisabled).toBe(true);
+  expect(host.querySelector(".pending-name")?.textContent).toBe(file.name);
+
+  act(() => root!.render(createElement(ChatPanel, panelProps(props))));
+  act(() => send.click());
+  expect(onSend).toHaveBeenLastCalledWith("", [expect.objectContaining({ blob: file })], expect.any(Function));
+  expect(host.querySelector(".pending-files")).toBeNull();
+});
 
 describe("訊息下方的 📋 複製、🔊 朗讀", () => {
   it("學生的訊息只有複製；AI 的回覆有複製與朗讀；出錯的訊息不朗讀", () => {
@@ -120,4 +151,31 @@ describe("上下文用量與 🗜 壓縮", () => {
     expect(lastPromptAfterTurn(23456, { error: new DOMException("已停止", "AbortError") })).toBeUndefined();
     expect(lastPromptAfterTurn(23456, { error: new ConsentDeclinedError("對話") })).toBe(23456);
   });
+});
+
+it("一次選 7 張圖：只留 6 張、多的預覽釋放；離開時待送的預覽也釋放", () => {
+  const live = new Set<string>();
+  let n = 0;
+  const orig = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+  URL.createObjectURL = () => {
+    const u = `blob:test-${++n}`;
+    live.add(u);
+    return u;
+  };
+  URL.revokeObjectURL = (u: string) => void live.delete(u);
+  try {
+    const host = render({ attachments: { access: { url: async () => "", text: async () => "" } } });
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const files = Array.from({ length: 7 }, (_, i) => new File(["x"], `圖${i + 1}.png`, { type: "image/png" }));
+    Object.defineProperty(input, "files", { value: files });
+    act(() => input.dispatchEvent(new Event("change", { bubbles: true })));
+    expect(host.querySelectorAll(".pending-files > *").length).toBe(6);
+    expect(live.size).toBe(6);
+    act(() => root!.unmount());
+    root = null;
+    expect(live.size).toBe(0);
+  } finally {
+    URL.createObjectURL = orig.create;
+    URL.revokeObjectURL = orig.revoke;
+  }
 });

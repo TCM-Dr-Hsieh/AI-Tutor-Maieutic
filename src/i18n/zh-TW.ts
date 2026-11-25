@@ -3,6 +3,13 @@ export const zhTW = {
   "app.name": "AI-Tutor-Maieutic",
   "app.tagline": "AI 個別指導學習",
   "app.loading": "載入中…",
+  "app.crashTitle": "畫面出了問題",
+  "app.crashBody": "有一部分的資料格式不對或程式出錯，畫面沒辦法顯示。已經存好的內容都還在，重新載入後通常就能繼續；同一個地方一直出錯時，請回報下面的訊息。",
+  "app.reload": "重新載入",
+  "app.reloadSaving": "存檔中…",
+  "app.crashUnsaved": "還有修改沒存好（{reason}）。現在重新載入，這些修改會不見；可以先再試一次存檔。",
+  "app.retrySave": "再試一次",
+  "app.reloadDiscard": "不存，直接重新載入",
   "app.menu": "選單",
   "app.storageMemory": "這個瀏覽器不支援本機儲存（OPFS），資料只會留在記憶體，重新整理就會消失。",
 

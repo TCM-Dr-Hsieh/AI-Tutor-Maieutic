@@ -54,6 +54,8 @@ export interface ChatMessage {
   quiz?: { id: string; n: number; kind: "answer" | "examiner"; result?: QuizResult; done?: boolean };
   /** 這一輪被學生按 ⏹ 手動停止（trace、actions 是停止前已經完成的部分） */
   stopped?: boolean;
+  /** 這一輪的步驟用完了：text 是 App 自己的「步驟用完了」，不是 AI 寫的（評分判斷有沒有真的用到這個模式） */
+  exhausted?: boolean;
   /** 學生這一則訊息附上的圖片、文件、手寫圖（SPEC §12.6） */
   attachments?: Attachment[];
   /** 學習總導師這一輪寫入的學習者畫像（append：追加的內容；summarize：整理後的全文） */

@@ -6,7 +6,7 @@
  */
 import { attemptMedia } from "../export/media";
 import { safeName } from "../export/paths";
-import type { CollectedAttempt } from "../export/run";
+import { skipForExport, type CollectedAttempt } from "../export/run";
 import { loadQuickRecords } from "../session/analytics";
 import { emptyAttempt } from "../session/attempts";
 import { joinPath, type FileStore } from "../storage/fs";
@@ -36,7 +36,7 @@ export async function collectQuick(store: FileStore, chapter: ChapterMeta, onlyN
   for (const [i, n] of notes.entries()) {
     if (onlyNote && n.id !== onlyNote) continue;
     const attempt = await loadNote(store, chapter.id, n.id);
-    if (!attempt.markdown.trim() && !attempt.chat.length) continue;
+    if (skipForExport(attempt)) continue;
     const dir = noteDir(chapter.id, n.id);
     out.push({
       unit: { session: { kind: "notes", node: n.id }, dirs: [], crumbs: [chapter.name] },

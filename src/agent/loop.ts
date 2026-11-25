@@ -104,7 +104,12 @@ export interface RunResult {
   lastPromptTokens?: number;
   /** 這一輪用的有效上下文門檻（token） */
   contextLimit: number;
+  /** 步驟用完了：回覆是 App 自己的「步驟用完了」，不是模型寫的（評分判斷學生有沒有真的用到這個模式；2026-11-25 程式複查） */
+  exhausted?: boolean;
 }
+
+/** 一輪的回覆：exhausted 是步驟用完了（回覆是 App 自己的說明） */
+type TurnReply = { text: string; steps: number; exhausted?: boolean };
 
 
 /** 影片（view_video 直接看影片）：說明＋影片 */
@@ -456,11 +461,11 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
   const ctx: Ctx = { supportsImages, push, actions, limit, cache: needsCacheMarkers(opts.model), startBoard, plan };
   if (protocol === "json") {
     const reply = await runJson(opts, turn, ctx);
-    return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit };
+    return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
   }
   try {
     const reply = await runNative(opts, turn, ctx);
-    return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit };
+    return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
   } catch (e) {
     // 「自動」模式：服務拒絕原生工具呼叫（多半是 400 類錯誤），而且還沒有執行任何工具時，改用 JSON 協定重來一次。
     const status = e instanceof LlmError ? e.status ?? 0 : 0;
@@ -469,7 +474,7 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
     if (opts.protocol !== "auto" || !rejected || !nothingDone) throw e;
     push({ kind: "error", title: "這個服務不接受原生工具呼叫，改用 JSON 協定", detail: (e as Error).message });
     const reply = await runJson(opts, turn, ctx);
-    return { reply: reply.text, trace, actions, steps: reply.steps, protocol: "json", lastPromptTokens: ctx.lastPrompt, contextLimit: limit };
+    return { reply: reply.text, trace, actions, steps: reply.steps, protocol: "json", lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
   }
 }
 
@@ -509,7 +514,7 @@ function noteTrim(push: Push, step: number, trimmed: number): void {
   if (trimmed) push({ kind: "observation", title: `第 ${step} 步前・上下文接近上限，省略了 ${trimmed} 個較早的工具結果` });
 }
 
-async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<{ text: string; steps: number }> {
+async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<TurnReply> {
   const { supportsImages, push, actions } = ctx;
   const tools = toolsForMode(opts.mode, toolOptions(opts));
   const { startBoard } = ctx;
@@ -579,7 +584,7 @@ async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<{
       win.record(`第 ${step} 步產生的圖片`, step, true);
     }
   }
-  return { text: "（這一輪的步驟用完了，我先停在這裡。你可以再問我一次。）", steps: opts.maxSteps };
+  return { text: "（這一輪的步驟用完了，我先停在這裡。你可以再問我一次。）", steps: opts.maxSteps, exhausted: true };
 }
 
 /** 這一輪提供哪些工具（依學習包、設定與白板介面） */
@@ -609,7 +614,7 @@ function toolDocsForJson(mode: AgentMode, o: ToolOptions): string {
     .join("\n");
 }
 
-async function runJson(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<{ text: string; steps: number }> {
+async function runJson(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<TurnReply> {
   const { supportsImages, push, actions } = ctx;
   const { startBoard } = ctx;
   const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode, toolOptions(opts))), supportsImages, startBoard, ctx.plan);
@@ -657,5 +662,5 @@ async function runJson(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<{ t
     win.record(`第 ${step} 步 ${outcome.summary}`, step);
     if (outcome.scratchpad != null) pad = outcome.scratchpad;
   }
-  return { text: "（這一輪的步驟用完了，我先停在這裡。你可以再問我一次。）", steps: opts.maxSteps };
+  return { text: "（這一輪的步驟用完了，我先停在這裡。你可以再問我一次。）", steps: opts.maxSteps, exhausted: true };
 }

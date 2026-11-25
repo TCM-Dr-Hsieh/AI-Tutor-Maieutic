@@ -37,9 +37,26 @@ export interface SessionStats {
   summaryChars: number;
 }
 
+/** AI 這一輪已經有輸出給學生看過：思考、工具呼叫（工具的參數在執行之前就顯示在步驟紀錄裡，例如整份詳解） */
+const aiShowedOutput = (m: ChatMessage) => !!m.trace?.some((x) => x.kind === "tool" || x.kind === "thinking");
+
+/**
+ * 學生按的模式（user 訊息的 mode）真的用到了才算：後面接的是出錯、停止或「步驟用完了」（App 自己的說明）的訊息，而且 AI 還沒有任何輸出時不算
+ * （2026-11-25 程式複查 P2：「看完整詳解」第一個請求就失敗，白板、對話都沒有詳解，獨立程度照樣從 3 分變 0 分）。
+ * AI 已經顯示過思考或工具呼叫的照算（看到詳解的參數就按停止，不能不扣；App 自己的說明，例如摘要了較早的對話，不算輸出）；
+ * 還沒有回覆的（例如中途關掉）也照舊算
+ */
+export function usedModeMessages(chat: ChatMessage[]): ChatMessage[] {
+  return chat.filter((m, i) => {
+    if (m.role !== "user" || !m.mode) return false;
+    const next = chat[i + 1];
+    return !(next?.role === "assistant" && (next.error || next.stopped || next.exhausted) && !aiShowedOutput(next));
+  });
+}
+
 export function computeStats(blame: LineBlame[], chat: ChatMessage[], checkpoints: Checkpoint[]): SessionStats {
   const modes: Record<string, number> = {};
-  for (const m of chat) if (m.role === "user" && m.mode) modes[m.mode] = (modes[m.mode] ?? 0) + 1;
+  for (const m of usedModeMessages(chat)) modes[m.mode!] = (modes[m.mode!] ?? 0) + 1;
 
   let studentChars = 0;
   let agentChars = 0;
@@ -198,9 +215,9 @@ export function boardForAssessor(blame: LineBlame[]): string {
   return blame.map((b, i) => `${i + 1} [${SOURCE_TAG[b.source] ?? "學生"}] ${b.text}`).join("\n");
 }
 
-/** 第一次按「看完整詳解」那一刻的白板（之前最後一個 diff 點的快照）；沒看過詳解回傳 null。 */
+/** 第一次按「看完整詳解」（真的用到的，usedModeMessages）那一刻的白板（之前最後一個 diff 點的快照）；沒看過詳解回傳 null。 */
 export function boardAtReveal(chat: ChatMessage[], checkpoints: Checkpoint[]): string | null {
-  const reveal = chat.find((m) => m.role === "user" && m.mode === "reveal");
+  const reveal = usedModeMessages(chat).find((m) => m.mode === "reveal");
   if (!reveal) return null;
   const t = Date.parse(reveal.time);
   let snap = "";

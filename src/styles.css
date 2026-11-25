@@ -118,6 +118,22 @@ code,
 .mobile-bar {
   display: none;
 }
+/* 最外層的錯誤邊界（AppErrorBoundary） */
+.app-crash {
+  max-width: 640px;
+  margin: 48px auto;
+  padding: 0 16px;
+}
+.app-crash pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.app-crash-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .loading {
   padding: 40px;
   color: var(--muted);

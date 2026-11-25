@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "katex/dist/katex.min.css";
 import "./styles.css";
 import App from "./app/App";
+import AppErrorBoundary from "./app/AppErrorBoundary";
 import { loadSettings } from "./lib/settings";
 import { applyAppearance } from "./lib/theme";
 
@@ -11,6 +12,9 @@ applyAppearance(loadSettings());
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    {/* 沒預料到的畫面錯誤顯示說明與「重新載入」，不是整個白畫面 */}
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
   </StrictMode>,
 );

@@ -6,8 +6,11 @@ import type { AgentTraceItem, ChatMessage } from "./types";
 /** 下一輪給 AI 看的：上一輪被停止了 */
 export const STOPPED_HISTORY_REPLY = "（這一輪還沒完成，就被學生按 ⏹ 手動停止了）";
 
+/** 這一輪已經完成的步驟（工具的結果，不含回覆） */
+const doneActions = (trace: AgentTraceItem[]) => trace.filter((x) => x.kind === "observation" && x.title !== "回覆學生").map((x) => x.title);
+
 export function stoppedMessage(trace: AgentTraceItem[]): ChatMessage {
-  const actions = trace.filter((x) => x.kind === "observation" && x.title !== "回覆學生").map((x) => x.title);
+  const actions = doneActions(trace);
   return { id: uid(), role: "assistant", text: actions.length ? t("chat.stoppedDone") : t("chat.stopped"), time: new Date().toISOString(), stopped: true, trace: [...trace], actions };
 }
 
@@ -21,7 +24,9 @@ export function outputsField(paths: string[]): Pick<ChatMessage, "outputs"> {
  * kept：這一輪已經做了、要照樣顯示的（Python 存好的檔案、寫進學習者畫像的內容）
  */
 export function interruptedMessage(err: Error, trace: AgentTraceItem[], kept: Partial<ChatMessage> = {}): ChatMessage {
-  const base: ChatMessage =
-    err.name === "AbortError" ? stoppedMessage(trace) : { id: uid(), role: "assistant", text: t("chat.error", { message: err.message }), time: new Date().toISOString(), error: true };
-  return { ...base, ...kept };
+  if (err.name === "AbortError") return { ...stoppedMessage(trace), ...kept };
+  // 出錯之前的步驟紀錄也留下來（和停止一樣）：AI 已經顯示過思考、工具呼叫（例如詳解）時，評分照樣算用過（2026-11-25 程式複查）
+  const actions = doneActions(trace);
+  const done = { ...(trace.length ? { trace: [...trace] } : {}), ...(actions.length ? { actions } : {}) };
+  return { id: uid(), role: "assistant", text: t("chat.error", { message: err.message }), time: new Date().toISOString(), error: true, ...done, ...kept };
 }

@@ -862,14 +862,16 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
     }
   }
   const modifies =
-    name === "edit_whiteboard" ||
+    !recropThisTurn(name, args, turn) &&
+    (name === "edit_whiteboard" ||
     name === "insert_result" ||
     name === "annotate_image" || // 會用新版本取代白板上的圖
     name === "edit_image" ||
     name === "insert_lecture_image" ||
     name === "insert_chat_image" ||
     name === "insert_video" ||
-    ((name === "draw_figure" || name === "draw_chem" || name === "generate_image") && (args.insert_before_line != null || args.replace_path != null));
+    name === "insert_image_region" || // 2026-11-25 程式複查：原本漏了，「一步一步」「教我下一段」第三次裁圖照樣插入
+    ((name === "draw_figure" || name === "draw_chem" || name === "generate_image") && (args.insert_before_line != null || args.replace_path != null)));
   if (modifies && STEPWISE_MODES.includes(turn.mode) && turn.boardEdits >= MAX_STEP_EDITS) {
     return {
       ok: false,
@@ -991,8 +993,12 @@ async function runTool(name: string, args: Record<string, unknown>, host: Whiteb
         return countEdit(await insertVideo(args, host), turn);
       case "view_video":
         return await withGrid(await viewVideo(args, host, turn), args, host);
-      case "insert_image_region":
-        return countEdit(await insertImageRegion(args, host, turn), turn);
+      case "insert_image_region": {
+        // 重裁這一輪裁的那一張：修正自己剛裁的圖，不另外算一次白板修改（本來就有 MAX_RECROPS 的上限）
+        const recrop = recropThisTurn(name, args, turn);
+        const out = await insertImageRegion(args, host, turn);
+        return recrop ? out : countEdit(out, turn);
+      }
       case "list":
       case "read":
       case "search":
@@ -1047,6 +1053,11 @@ async function runTool(name: string, args: Record<string, unknown>, host: Whiteb
   } catch (e) {
     return { ok: false, content: `錯誤：${(e as Error).message}`, summary: `${name} 失敗` };
   }
+}
+
+/** insert_image_region 取代的是這一輪裁的那一張（重裁） */
+function recropThisTurn(name: string, args: Record<string, unknown>, turn: TurnState): boolean {
+  return name === "insert_image_region" && typeof args.replace_path === "string" && turn.regionCrops?.[args.replace_path.trim()] !== undefined;
 }
 
 function countEdit(o: ToolOutcome, turn: TurnState): ToolOutcome {

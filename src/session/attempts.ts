@@ -34,6 +34,7 @@ import { sessionKey, type Attempt, type AttemptIndex, type AttemptMeta, type Ses
 import { emptyAnnotations, normalizeAnnotations } from "./annotations";
 import { normalizeCoverage } from "./coverage";
 import { normalizeQuizzes } from "./quiz";
+import { normalizeRecord } from "./recordFormat";
 
 export const sessionDir = (projectId: string, s: SessionRef): string => joinPath(PROJECTS_DIR, projectId, "sessions", sessionKey(s));
 export const attemptsIndexPath = (projectId: string, s: SessionRef) => joinPath(sessionDir(projectId, s), "index.json");
@@ -189,6 +190,24 @@ export function contentHash(bytes: Uint8Array): string {
 }
 
 /**
+ * 把壞掉的檔案複製一份備份（「<原檔>.corrupt-<內容雜湊>」：重複打開不會一直多出備份），回傳備份的路徑。
+ * 已經有同名的備份時確認內容一樣：上次寫到一半留下的空檔、讀不到的舊備份，照樣重新寫（2026-11-25 程式複查：
+ * 原本只看檔名，空的備份也當成備份好了；只有連重新寫也失敗才丟出錯誤）
+ */
+export async function writeBackup(store: FileStore, path: string, bytes: Uint8Array): Promise<string> {
+  const hash = contentHash(bytes);
+  const target = `${path}.corrupt-${hash}`;
+  let existing: Uint8Array | null = null;
+  try {
+    if (await store.exists(target)) existing = await store.readBytes(target);
+  } catch {
+    existing = null;
+  }
+  if (!existing || contentHash(existing) !== hash) await store.writeBytes(target, bytes);
+  return target;
+}
+
+/**
  * 讀取一個資料夾裡的白板與對話（各刷、學習總導師的對話共用同一個格式）：
  * - 排進這一刷的存檔佇列（storage/saveQueue 的 readInQueue）：前面的存檔寫完才讀，讀完之前後面的存檔不會開始。
  *   離開又馬上回到同一刷時，新畫面一定讀到舊畫面最後存下的內容與版本號；讀到的一定是同一次存檔的內容
@@ -234,26 +253,95 @@ async function readAttempt(store: FileStore, dir: string, id: string): Promise<A
     if (!(await store.exists(dir))) return emptyAttempt(id);
     const notices: string[] = [];
     let revUnknown = false;
-    const part = async <T>(name: string): Promise<T | undefined> => {
+    // 只複製一份備份、不刪原檔（原檔等下一次正常存檔時覆蓋）。備份檔名用內容雜湊，重複打開不會一直多出備份。
+    // 已經排在這一刷的佇列裡（刪除時會等它）；正在刪除、已經刪除時不寫。回傳備份的檔名
+    const backup = async (name: string): Promise<string> => {
       const path = joinPath(dir, name);
+      if (writesBlocked(dir)) throw new WritesBlockedError();
+      return (await writeBackup(store, path, await store.readBytes(path))).split("/").pop()!;
+    };
+    const part = async <T>(name: string): Promise<T | undefined> => {
       try {
-        return await readJsonIfExists<T>(store, path);
+        return await readJsonIfExists<T>(store, joinPath(dir, name));
       } catch (e) {
         if (!(e instanceof CorruptJsonError)) throw e;
         if (name === "meta.json") revUnknown = true;
-        // 只複製一份備份、不刪原檔（原檔等下一次正常存檔時覆蓋）。備份檔名用內容雜湊，重複打開不會一直多出備份。
-        // 已經排在這一刷的佇列裡（刪除時會等它）；正在刪除、已經刪除時不寫
-        if (writesBlocked(dir)) throw new WritesBlockedError();
-        const bytes = await store.readBytes(path);
-        const target = `${path}.corrupt-${contentHash(bytes)}`;
-        if (!(await store.exists(target))) await store.writeBytes(target, bytes);
-        notices.push(`這一刷的 ${name} 內容壞掉了，已經備份成 ${target.split("/").pop()}，這部分先從空白開始。`);
+        notices.push(`這一刷的 ${name} 內容壞掉了，已經備份成 ${await backup(name)}，這部分先從空白開始。`);
         return undefined;
       }
     };
-    const meta = (await part<{ rev?: number; updatedAt?: string }>("meta.json")) ?? {};
-    const rev = meta.rev ?? 0;
-    const updatedAt = meta.updatedAt ?? new Date().toISOString();
+    /**
+     * 整理時拿掉了內容：先備份再提示（和內容壞掉一樣；下一次存檔會用整理過的覆蓋，不默默丟掉資料）。source 是讀的那個檔；
+     * 從交易紀錄讀的（source 是 saving.json）另外備份下一次存檔會覆蓋的那個檔（overwritten：比較舊，但可能是完好的）
+     */
+    const cleaned = async (source: string, what: string, overwritten?: string): Promise<void> => {
+      const names = [await backup(source)];
+      if (overwritten && (await store.exists(joinPath(dir, overwritten)))) names.push(await backup(overwritten));
+      notices.push(`這一刷的 ${source} 裡，${what}有些內容的格式不對，已經備份成 ${names.join("、")}；格式不對的部分先拿掉。`);
+    };
+    const chatOf = async (raw: unknown, file: string): Promise<Attempt["chat"]> => {
+      const r = normalizeChat(raw);
+      if (r.changed) await cleaned(file, "對話");
+      return r.chat;
+    };
+    /**
+     * 交易紀錄裡的對話。App 寫的一定是陣列（比 chat.json 新）：只有部分項目壞掉時照樣用它、整理掉壞的（chat.json 也先備份）；
+     * 沒有、不是陣列，或整理之後一則都不剩（整份對話都不能用，檔案被改壞）時先備份、提示，對話改用 chat.json 的
+     * （2026-11-25 程式複查：原本當成空的，下一次存檔就用空的對話覆蓋原本完好的 chat.json，備份裡只有壞掉的交易紀錄）
+     */
+    const journalChat = async (raw: unknown): Promise<Attempt["chat"]> => {
+      if (Array.isArray(raw)) {
+        const r = normalizeChat(raw);
+        if (!raw.length || r.chat.length) {
+          if (r.changed) await cleaned(JOURNAL, "對話", "chat.json");
+          return r.chat;
+        }
+      }
+      const why = raw === undefined || raw === null ? "沒有對話" : "對話的格式不對";
+      notices.push(`這一刷上一次沒存完的內容（${JOURNAL}）裡${why}，已經備份成 ${await backup(JOURNAL)}；對話先用 chat.json 的。`);
+      return chatOf(await part("chat.json"), "chat.json");
+    };
+    /**
+     * 白板的修改紀錄（history.json）：不是陣列、有不是物件或沒有文字的項目時拿掉那些（先備份、提示）。
+     * 2026-11-25 程式複查：合法的 JSON 但不是陣列（例如 {}）時，白板一開始就出錯，筆記打不開
+     */
+    const checkpointsOf = async (raw: unknown, file: string, overwritten?: string): Promise<Attempt["checkpoints"]> => {
+      if (raw === undefined || raw === null) return [];
+      const out = Array.isArray(raw) ? raw.filter(validCheckpoint) : [];
+      if (!Array.isArray(raw) || out.length !== raw.length) await cleaned(file, "白板的修改紀錄", overwritten);
+      return out as Attempt["checkpoints"];
+    };
+    /** 交易紀錄裡的修改紀錄：和對話一樣，整份不能用（沒有、不是陣列、一筆都不剩）時先備份、提示，改用 history.json 的 */
+    const journalCheckpoints = async (raw: unknown): Promise<Attempt["checkpoints"]> => {
+      if (Array.isArray(raw) && (!raw.length || raw.some(validCheckpoint))) return checkpointsOf(raw, JOURNAL, "history.json");
+      const why = raw === undefined || raw === null ? "沒有白板的修改紀錄" : "白板的修改紀錄的格式不對";
+      notices.push(`這一刷上一次沒存完的內容（${JOURNAL}）裡${why}，已經備份成 ${await backup(JOURNAL)}；修改紀錄先用 history.json 的。`);
+      return checkpointsOf(await part("history.json"), "history.json");
+    };
+    // 紅筆、涵蓋度、口試：整理函式只在最外層拿掉整筆，照筆數判斷有沒有丟掉（2026-11-25 程式複查：原本默默整理，下一次存檔就覆蓋）
+    const annotationsOf = async (raw: unknown, file: string, overwritten?: string) => {
+      const out = normalizeAnnotations(raw);
+      if (annotationsLost(raw, out)) await cleaned(file, "紅筆", overwritten);
+      return out;
+    };
+    const coverageOf = async (raw: unknown, file: string, overwritten?: string) => {
+      const out = normalizeCoverage(raw);
+      if (raw !== undefined && raw !== null && out === null) await cleaned(file, "涵蓋度", overwritten);
+      return out;
+    };
+    const quizzesOf = async (raw: unknown, file: string, overwritten?: string) => {
+      const out = normalizeQuizzes(raw);
+      if (raw !== undefined && raw !== null && (!Array.isArray(raw) || raw.length !== out.length)) await cleaned(file, "口試紀錄", overwritten);
+      return out;
+    };
+    const meta = (await part<{ rev?: unknown; updatedAt?: unknown }>("meta.json")) ?? {};
+    // 版本號不是整數（例如字串 "5"）：和內容壞掉一樣，先備份、當成不知道版本（2026-11-25 程式複查：原本存檔時版本號接成字串 "51"）
+    if (meta.rev !== undefined && !Number.isInteger(meta.rev)) {
+      revUnknown = true;
+      notices.push(`這一刷的 meta.json 裡版本號的格式不對，已經備份成 ${await backup("meta.json")}，先當成不知道版本。`);
+    }
+    const rev = revUnknown ? 0 : ((meta.rev as number | undefined) ?? 0);
+    const updatedAt = typeof meta.updatedAt === "string" ? meta.updatedAt : new Date().toISOString();
     // 圖檔不可變（每次修改都是新檔、交易紀錄之前就寫好），照磁碟上的
     const figures: Record<string, string> = {};
     for (const e of await store.list(joinPath(dir, "figures"))) {
@@ -261,7 +349,12 @@ async function readAttempt(store: FileStore, dir: string, id: string): Promise<A
     }
     // 上一次存檔沒做完（交易紀錄比版本檔新，或版本檔壞掉）：照那一次要存的整份內容、版本號，不讀寫了一半的檔案
     // （第 54 輪審查：版本檔原本就壞掉時不用交易紀錄，拿到舊的白板和新的對話）
-    const journal = usableJournal(await readJournal(store, dir), rev, revUnknown);
+    const raw = await readJournalRaw(store, dir);
+    // 交易紀錄壞掉（不是合法的 JSON、少了版本號或白板文字）：用不了，但可能是新版白板唯一的一份，先備份、提示
+    // （2026-11-25 程式複查：原本當成沒有，再存檔時交易紀錄被覆蓋，新版白板就找不到了）
+    if (raw === "broken")
+      notices.push(`這一刷上一次沒存完的內容（${JOURNAL}）壞掉了（不是合法的 JSON，或少了版本號、白板文字），已經備份成 ${await backup(JOURNAL)}；先用上一次存好的內容。`);
+    const journal = usableJournal(raw === "broken" ? null : raw, rev, revUnknown);
     let a: Attempt;
     if (journal) {
       const j = journal.attempt;
@@ -269,11 +362,11 @@ async function readAttempt(store: FileStore, dir: string, id: string): Promise<A
         id,
         markdown: j.markdown,
         figures,
-        checkpoints: j.checkpoints,
-        chat: j.chat,
-        annotations: normalizeAnnotations(j.annotations),
-        coverage: normalizeCoverage(j.coverage),
-        quizzes: normalizeQuizzes(j.quizzes),
+        checkpoints: await journalCheckpoints(j.checkpoints),
+        chat: await journalChat(j.chat),
+        annotations: await annotationsOf(j.annotations, JOURNAL, "annotations.json"),
+        coverage: await coverageOf(j.coverage, JOURNAL, "coverage.json"),
+        quizzes: await quizzesOf(j.quizzes, JOURNAL, "quizzes.json"),
         undo: validUndo(j.undo) ? j.undo : undefined,
         updatedAt,
         rev: journal.rev,
@@ -283,11 +376,11 @@ async function readAttempt(store: FileStore, dir: string, id: string): Promise<A
         id,
         markdown: (await store.exists(joinPath(dir, "note.md"))) ? await readText(store, joinPath(dir, "note.md")) : "",
         figures,
-        checkpoints: (await part<Attempt["checkpoints"]>("history.json")) ?? [],
-        chat: (await part<Attempt["chat"]>("chat.json")) ?? [],
-        annotations: normalizeAnnotations(await part("annotations.json")),
-        coverage: normalizeCoverage(await part("coverage.json")),
-        quizzes: normalizeQuizzes(await part("quizzes.json")),
+        checkpoints: await checkpointsOf(await part("history.json"), "history.json"),
+        chat: await chatOf(await part("chat.json"), "chat.json"),
+        annotations: await annotationsOf(await part("annotations.json"), "annotations.json"),
+        coverage: await coverageOf(await part("coverage.json"), "coverage.json"),
+        quizzes: await quizzesOf(await part("quizzes.json"), "quizzes.json"),
         // 復原紀錄要是同一次存檔寫的（版本號和 meta.json 一樣）；版本檔壞掉、版本不明時不套用
         undo: revUnknown ? undefined : await readUndo(store, dir, rev),
         updatedAt,
@@ -300,6 +393,82 @@ async function readAttempt(store: FileStore, dir: string, id: string): Promise<A
   } catch (e) {
     throw new Error(`讀不到這一刷的內容（${(e as Error).message}）。為了不覆蓋原有內容，先不開啟，請稍後再試。`);
   }
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** 白板的修改紀錄的一筆：物件、有文字 */
+const validCheckpoint = (c: unknown): boolean => isObj(c) && typeof c.text === "string";
+
+/** 整理紅筆時有沒有丟掉內容：有值卻不是物件、marks 或 runs 不是陣列、拿掉了標記 */
+function annotationsLost(raw: unknown, out: ReturnType<typeof normalizeAnnotations>): boolean {
+  if (raw === undefined || raw === null) return false;
+  if (!isObj(raw)) return true;
+  if ((raw.marks != null && !Array.isArray(raw.marks)) || (raw.runs != null && !Array.isArray(raw.runs))) return true;
+  return (Array.isArray(raw.marks) ? raw.marks.length : 0) !== out.marks.length;
+}
+
+/**
+ * 對話紀錄（chat.json、交易紀錄裡的）的格式整理，免得一個欄位壞掉整個筆記打不開（2026-11-25 程式複查：chat.json 裡評分卡的
+ * lines: "1"，重開筆記時評分卡出錯）：
+ * - 不是陣列當成空的；不是物件、role 不對的項目略過
+ * - id、text、time 不是文字時補上（text 轉成文字）；mode 不是文字拿掉
+ * - trace、profile 只留物件，attachments 只留有 id 與名稱的，actions、outputs 只留文字，不是陣列的拿掉；review、quiz 不是物件、
+ *   redPen 沒有 items 陣列的拿掉
+ * - 評分卡（assessment）照評分紀錄的格式整理（normalizeRecord），整筆對不上的拿掉、訊息留著
+ * changed：有沒有丟掉內容（略過整則、拿掉欄位、濾掉陣列裡的項目、拿掉評分卡或卡裡有值的內容、text 是物件或陣列、time 有值卻不是文字；
+ * 呼叫端先備份原檔、提示）。補上沒有的 id、time，把數字、布林的 text 轉成文字不算（沒有丟掉東西）。
+ * 更裡面的欄位（紅筆的每一項、步驟紀錄的標題…）不在這裡整理：顯示時每一則訊息各自有錯誤邊界（ChatPanel 的 MessageBoundary）
+ */
+export function normalizeChat(raw: unknown): { chat: Attempt["chat"]; changed: boolean } {
+  if (raw === undefined || raw === null) return { chat: [], changed: false };
+  if (!Array.isArray(raw)) return { chat: [], changed: true };
+  let changed = false;
+  const chat: Attempt["chat"] = [];
+  for (const m of raw) {
+    if (!isObj(m) || (m.role !== "user" && m.role !== "assistant" && m.role !== "system")) {
+      changed = true;
+      continue;
+    }
+    const out: Record<string, unknown> = { ...m };
+    /** 格式不對：換成 value，沒有 value 就拿掉；lost：丟掉了內容 */
+    const fix = (key: string, ok: boolean, value?: unknown, lost = true) => {
+      if (ok) return;
+      if (lost) changed = true;
+      if (value === undefined) delete out[key];
+      else out[key] = value;
+    };
+    fix("id", typeof m.id === "string", typeof m.id === "number" ? String(m.id) : uid(), false);
+    fix("text", typeof m.text === "string", m.text == null ? "" : String(m.text), typeof m.text === "object" && m.text !== null);
+    fix("time", typeof m.time === "string", "", m.time != null);
+    if ("mode" in m) fix("mode", typeof m.mode === "string");
+    for (const [key, ok] of [
+      ["trace", isObj],
+      // 附件要有 id 與名稱：畫面每次顯示都會算附件的檔名（attachmentFileNames），在每一則訊息的錯誤邊界外面（2026-11-25 程式複查）
+      ["attachments", (x: unknown) => isObj(x) && typeof x.id === "string" && typeof x.name === "string"],
+      ["profile", isObj],
+    ] as const)
+      if (key in m) {
+        const v = m[key];
+        fix(key, Array.isArray(v) && v.every(ok), Array.isArray(v) ? v.filter(ok) : undefined);
+      }
+    for (const key of ["actions", "outputs"])
+      if (key in m) {
+        const v = m[key];
+        fix(key, Array.isArray(v) && v.every((x) => typeof x === "string"), Array.isArray(v) ? v.filter((x) => typeof x === "string") : undefined);
+      }
+    for (const key of ["review", "quiz"]) if (key in m) fix(key, isObj(m[key]));
+    if ("redPen" in m) fix("redPen", isObj(m.redPen) && Array.isArray(m.redPen.items));
+    if ("assessment" in m) {
+      const rec = normalizeRecord(m.assessment, () => {
+        changed = true;
+      });
+      if (rec) out.assessment = rec;
+      else fix("assessment", false);
+    }
+    chat.push(out as unknown as Attempt["chat"][number]);
+  }
+  return { chat, changed };
 }
 
 /**
@@ -338,15 +507,25 @@ function usableJournal(j: Journal | null, metaRev: number, revUnknown: boolean):
 
 /** 讀交易紀錄：沒有、沒寫完（不是合法的 JSON）、格式不對時 null；暫時讀不到時丟出錯誤（不打開，免得用了寫了一半的檔案） */
 async function readJournal(store: FileStore, dir: string): Promise<Journal | null> {
+  const j = await readJournalRaw(store, dir);
+  return j === "broken" ? null : j;
+}
+
+/** 讀交易紀錄：沒有時 null；不是合法的 JSON、少了版本號或白板文字時 "broken"（打開時先備份）；暫時讀不到時丟出錯誤 */
+async function readJournalRaw(store: FileStore, dir: string): Promise<Journal | null | "broken"> {
   let j: Journal | undefined;
   try {
     j = await readJsonIfExists<Journal>(store, joinPath(dir, JOURNAL));
   } catch (e) {
-    if (e instanceof CorruptJsonError) return null;
+    if (e instanceof CorruptJsonError) return "broken";
     throw e;
   }
+  if (j === undefined) return null;
   const x = j?.attempt;
-  if (!j || !Number.isInteger(j.rev) || !x || typeof x.markdown !== "string" || !Array.isArray(x.checkpoints) || !Array.isArray(x.chat)) return null;
+  // 對話、修改紀錄格式不對不算整份不能用：照樣用它的白板，對話、修改紀錄在 readAttempt 整理（先備份 saving.json、提示；
+  // 整份不能用時改用 chat.json、history.json 的）。2026-11-25 程式複查：原本整份略過，重開讀到舊的白板、沒有提示，
+  // 再存檔時交易紀錄被清掉，新版的白板就不見了
+  if (!j || !Number.isInteger(j.rev) || !x || typeof x.markdown !== "string") return "broken";
   return j;
 }
 
@@ -485,7 +664,10 @@ async function writeAttempt(store: FileStore, dir: string, a: Attempt, written: 
   let metaRev = 0;
   let revUnknown = false;
   try {
-    metaRev = (await readJsonIfExists<{ rev?: number }>(store, joinPath(dir, "meta.json")))?.rev ?? 0;
+    const r = (await readJsonIfExists<{ rev?: unknown }>(store, joinPath(dir, "meta.json")))?.rev;
+    // 版本號不是整數：和內容壞掉一樣當成不知道（打開時已經備份）
+    if (r !== undefined && !Number.isInteger(r)) revUnknown = true;
+    else metaRev = (r as number | undefined) ?? 0;
   } catch (e) {
     if (!(e instanceof CorruptJsonError)) throw e;
     revUnknown = true;
@@ -528,6 +710,7 @@ async function writeFiles(store: FileStore, dir: string, a: Attempt, rev: number
   await writeJson(store, joinPath(dir, "chat.json"), a.chat);
   if (a.annotations.marks.length || a.annotations.runs.length) await writeJson(store, joinPath(dir, "annotations.json"), a.annotations);
   if (a.coverage) await writeJson(store, joinPath(dir, "coverage.json"), a.coverage);
+  else await store.remove(joinPath(dir, "coverage.json"));
   if (a.quizzes.length) await writeJson(store, joinPath(dir, "quizzes.json"), a.quizzes);
   // 白板的復原紀錄：重新打開後還能復原、重做。和其他檔案一樣：寫不進去就停在這裡，交易紀錄（含復原紀錄）留著、
   // 版本號不更新，重新打開照交易紀錄（第 61 輪審查：原本略過它照樣寫完、刪掉交易紀錄，重新打開時舊的 undo.json

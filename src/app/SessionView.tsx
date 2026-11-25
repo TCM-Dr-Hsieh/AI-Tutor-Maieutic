@@ -452,12 +452,12 @@ export default function SessionView(props: SessionViewProps) {
   );
 
   const updateCoverage = useCallback(
-    (c: CoverageResult) => {
+    (c: CoverageResult | null) => {
       const a = attRef.current;
       if (!a) return;
       attRef.current = { ...a, coverage: c };
       setCoverage(c);
-      setCoverageStale(isStale(c, a.markdown, materialRef.current ? materialKey(materialRef.current) : undefined));
+      setCoverageStale(c !== null && isStale(c, a.markdown, materialRef.current ? materialKey(materialRef.current) : undefined));
       schedule();
     },
     [schedule],
@@ -1256,7 +1256,10 @@ export default function SessionView(props: SessionViewProps) {
       });
       // 上一次請求實際用了多少（對話框的上下文用量；SPEC §12.8）：沒回報就不顯示
       setLastPrompt((prev) => lastPromptAfterTurn(prev, { result: res }));
-      updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, redPen: turnReview, ...(review.checked || review.errors ? { review } : {}), ...outputsField(turnOutputs) }]);
+      updateChat((c) => [
+        ...c,
+        { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, redPen: turnReview, ...(review.checked || review.errors ? { review } : {}), ...(res.exhausted ? { exhausted: true } : {}), ...outputsField(turnOutputs) },
+      ]);
       startQuizAfter = pendingQuiz;
     } catch (e) {
       setLastPrompt((prev) => lastPromptAfterTurn(prev, { error: e }));
@@ -1284,10 +1287,13 @@ export default function SessionView(props: SessionViewProps) {
     }
     const started = await begin(t("session.purposeAssess"), t("assess.running"));
     if (!started) return;
-    const { conn } = started;
+    const { conn, controller } = started;
     let m = material!;
     updateChat((c) => [...c, { id: uid(), role: "user", text: t("assess.request"), mode: "assess", time: new Date().toISOString() }]);
     try {
+      // 先確認這台裝置的 id（存評分紀錄要用）：寫不進 device.json 時在呼叫評分 API 之前就停（2026-11-25 程式複查：
+      // 原本評分完才讀，重試照樣花費用、分數存不下來）
+      const deviceId = await getDeviceId(store);
       // 快速學習：評分前重讀章節的教材（批改、涵蓋度、評分員都用這一版；第二輪複查）
       m = (await freshMaterial()).m;
       // 評分前先用紅筆批改、檢查涵蓋度（兩個同時跑；白板在上次之後沒變就沿用）；任何一個失敗就不評分（fail-closed）
@@ -1330,7 +1336,7 @@ export default function SessionView(props: SessionViewProps) {
       const counts = countMarks(shownMarks);
       const rec: AssessmentRecord = {
         id: uid(),
-        deviceId: await getDeviceId(store),
+        deviceId,
         // 快速學習：專案 id 是章節 id，節點與這一刷都是筆記（SPEC §8.4.8）
         projectId: quickPlace ? quickPlace.chapter.id : projectId,
         ...(quickPlace ? { source: "quick" as const } : {}),
@@ -1361,6 +1367,8 @@ export default function SessionView(props: SessionViewProps) {
       updateChat((c) => [...c, { id: uid(), role: "assistant", text: t("assess.summary", { score: rec.score }), time: rec.time, assessment: rec }]);
       propsRef.current.onAssessed(rec);
     } catch (e) {
+      // 一項前置檢查先失敗時，停止另一項，避免白板解鎖後還寫回結果。
+      controller.abort();
       const err = e as Error;
       const stopped = err.name === "AbortError";
       updateChat((c) => [...c, { id: uid(), role: "assistant", text: stopped ? t("chat.stopped") : err.message, time: new Date().toISOString(), error: true }]);
@@ -1377,11 +1385,7 @@ export default function SessionView(props: SessionViewProps) {
     setMaterial((m) => (m ? { ...m, lecture: { ...m.lecture, objectives: saved } } : m));
     propsRef.current.onQuickNoteChanged?.();
     const a = attRef.current;
-    if (a?.coverage && !normalizeCoverage(a.coverage, saved)) {
-      attRef.current = { ...a, coverage: null };
-      setCoverage(null);
-      setCoverageStale(false);
-    }
+    if (a?.coverage && !normalizeCoverage(a.coverage, saved)) updateCoverage(null);
   };
 
   /** 🪄 請 AI 擬學習目標：和 AI 回答一樣鎖定、可以按 ⏹；結果放進編輯框，學生按「儲存」才存 */

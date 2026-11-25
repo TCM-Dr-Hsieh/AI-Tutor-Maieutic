@@ -63,7 +63,7 @@ export default function ExportDialog(props: { source: ExportSource; onClose(): v
     setError(null);
     setResult(null);
     try {
-      const { exportMarkdown } = await import("../export/run");
+      const { exportMarkdown, loadWarnings } = await import("../export/run");
       setProgress(t("export.collecting"));
       await source.prepare?.();
       const items = await (useWider && source.wider ? source.wider.collect() : source.collect());
@@ -108,8 +108,9 @@ export default function ExportDialog(props: { source: ExportSource; onClose(): v
                 const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
                 await revealItemInDir(saved);
               },
+              warnings: loadWarnings(items),
             });
-          } else setResult({ text: t("export.printDialog") });
+          } else setResult({ text: t("export.printDialog"), warnings: loadWarnings(items) });
         } finally {
           doc.dispose();
         }

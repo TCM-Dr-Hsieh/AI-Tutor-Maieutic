@@ -69,9 +69,15 @@ export function isStale(c: CoverageResult, text: string, material?: string): boo
 }
 
 /** 讀檔後整理；學習目標改過（學習包更新）時結果作廢 */
+/** 涵蓋度的一項：學習目標的文字、等級、證據的行號（2026-11-25 程式複查：items: [null] 時比對學習目標讀 null.objective 出錯，筆記打不開） */
+function validCoverageItem(it: unknown): it is CoverageItem {
+  const x = it as Partial<CoverageItem> | null;
+  return !!x && typeof x === "object" && typeof x.objective === "string" && (x.level === "full" || x.level === "partial" || x.level === "none") && Array.isArray(x.lines);
+}
+
 export function normalizeCoverage(raw: unknown, objectives?: string[]): CoverageResult | null {
   const o = raw as Partial<CoverageResult> | null;
-  if (!o || !Array.isArray(o.items) || typeof o.boardHash !== "string") return null;
+  if (!o || typeof o !== "object" || !Array.isArray(o.items) || !o.items.every(validCoverageItem) || typeof o.boardHash !== "string") return null;
   if (objectives && (o.items.length !== objectives.length || o.items.some((it, i) => it.objective !== objectives[i]))) return null;
   return o as CoverageResult;
 }

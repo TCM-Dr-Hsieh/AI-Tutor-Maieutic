@@ -69,7 +69,10 @@ export function emptyAnnotations(): Annotations {
 /** 讀檔後整理（舊檔、壞掉的欄位） */
 export function normalizeAnnotations(raw: unknown): Annotations {
   const o = (raw ?? {}) as Partial<Annotations>;
-  const marks = Array.isArray(o.marks) ? o.marks.filter((m) => m && typeof m.quote === "string" && MARK_TYPES.includes(m.type)) : [];
+  // 說明要是文字、建議是文字或沒有：白板點開那一筆的說明時直接顯示（2026-11-25 程式複查：是物件時整個畫面出錯）
+  const marks = Array.isArray(o.marks)
+    ? o.marks.filter((m) => m && typeof m.quote === "string" && MARK_TYPES.includes(m.type) && typeof m.comment === "string" && (m.suggestion == null || typeof m.suggestion === "string"))
+    : [];
   return { version: 1, marks, runs: Array.isArray(o.runs) ? o.runs : [] };
 }
 

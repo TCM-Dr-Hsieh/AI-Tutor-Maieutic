@@ -7,6 +7,7 @@ import { enqueueSave } from "../storage/saveQueue";
 import { PROJECTS_DIR } from "../projects/projects";
 import { QUICK_DIR } from "../quick/paths";
 import { uid } from "./attempts";
+import { normalizeRecord } from "./recordFormat";
 import { sessionKey } from "./types";
 
 export interface AssessmentItem {
@@ -51,16 +52,22 @@ const analyticsDir = (projectId: string, quick = false) => joinPath(quick ? QUIC
 
 let deviceIdPromise: Promise<string> | null = null;
 
-/** 這台裝置的 id（第一次使用時產生，存在 device.json）。 */
+/**
+ * 這台裝置的 id（第一次使用時產生，存在 device.json）。讀寫失敗時不快取，下次重試
+ * （2026-11-25 程式複查：原本快取了失敗的結果，儲存恢復之後評分照樣存不下來，要重新啟動）
+ */
 export function getDeviceId(store: FileStore): Promise<string> {
-  deviceIdPromise ??= (async () => {
+  const p = (deviceIdPromise ??= (async () => {
     const saved = await tryReadJson<{ id?: string }>(store, "device.json");
     if (saved?.id) return saved.id;
     const id = `dev-${uid()}`;
     await writeJson(store, "device.json", { id, createdAt: new Date().toISOString() });
     return id;
-  })();
-  return deviceIdPromise;
+  })());
+  p.catch(() => {
+    if (deviceIdPromise === p) deviceIdPromise = null;
+  });
+  return p;
 }
 
 /** 測試用：清掉快取的裝置 id。 */
@@ -96,7 +103,8 @@ async function loadRecordsIn(store: FileStore, dir: string): Promise<AssessmentR
     for (const line of (await readText(store, joinPath(dir, e.name))).split("\n")) {
       if (!line.trim()) continue;
       try {
-        out.push(JSON.parse(line) as AssessmentRecord);
+        const r = normalizeRecord(JSON.parse(line));
+        if (r) out.push(r);
       } catch {
         /* 壞掉的行略過 */
       }

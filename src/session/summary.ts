@@ -4,7 +4,7 @@
  */
 import { CorruptJsonError, joinPath, readJsonIfExists, writeJson, type FileStore } from "../storage/fs";
 import { enqueueSave, waitForSaves } from "../storage/saveQueue";
-import { contentHash } from "./attempts";
+import { writeBackup } from "./attempts";
 
 export interface ConversationSummary {
   /** 摘要到哪一則訊息（那一輪 AI 回覆的 id） */
@@ -26,26 +26,40 @@ const path = (dir: string) => joinPath(dir, "summary.json");
  */
 export async function readSummary(store: FileStore, dir: string): Promise<ConversationSummary | null> {
   await waitForSaves(dir);
-  let s: ConversationSummary | undefined;
-  try {
-    s = await readJsonIfExists<ConversationSummary>(store, path(dir));
-  } catch (e) {
-    if (!(e instanceof CorruptJsonError)) throw e;
-    await enqueueSave(dir, async () => {
+  // 備份排進存檔佇列；排到時已經被換成正常內容就不備份。已經有同名的備份時確認內容一樣（writeBackup）
+  const backupIfStillBad = () =>
+    enqueueSave(dir, async () => {
       if (!(await store.exists(path(dir)))) return;
       const bytes = await store.readBytes(path(dir));
       try {
-        JSON.parse(new TextDecoder().decode(bytes));
-        return;
+        if (validSummary(JSON.parse(new TextDecoder().decode(bytes)))) return;
       } catch {
         /* 還是壞的：備份 */
       }
-      const target = `${path(dir)}.corrupt-${contentHash(bytes)}`;
-      if (!(await store.exists(target))) await store.writeBytes(target, bytes);
+      await writeBackup(store, path(dir), bytes);
     });
+  let s: unknown;
+  try {
+    s = await readJsonIfExists<unknown>(store, path(dir));
+  } catch (e) {
+    if (!(e instanceof CorruptJsonError)) throw e;
+    await backupIfStillBad();
     return null;
   }
-  return s && typeof s.upToId === "string" && typeof s.text === "string" ? s : null;
+  if (s === undefined) return null;
+  // 格式不對（例如 turns 是物件）也和內容壞掉一樣：備份、當成還沒有摘要（2026-11-25 程式複查：對話框顯示摘要時出錯，
+  // 連原本的訊息都看不到）
+  if (!validSummary(s)) {
+    await backupIfStillBad();
+    return null;
+  }
+  return s;
+}
+
+/** 摘要的格式：摘要到哪一則（文字）、幾輪（數字）、內容（文字） */
+function validSummary(s: unknown): s is ConversationSummary {
+  const o = s as Partial<ConversationSummary> | null;
+  return !!o && typeof o === "object" && typeof o.upToId === "string" && typeof o.text === "string" && typeof o.turns === "number" && Number.isFinite(o.turns);
 }
 
 /** 寫入摘要；guard 在真正寫入前再檢查一次（已經按了 ⏹、這一刷已關閉就丟出錯誤，不寫入） */

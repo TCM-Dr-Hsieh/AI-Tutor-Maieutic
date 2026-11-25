@@ -1,7 +1,7 @@
 /**
  * 右側：AI 家教對話。快捷按鈕依 session 類型而不同（教學筆記、經典題目），由呼叫端提供。
  */
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../i18n";
 import { checkFile } from "../attach/store";
 import { MAX_ATTACHMENTS } from "../attach/types";
@@ -268,6 +268,25 @@ function Trace({ items, open }: { items: AgentTraceItem[]; open?: boolean }) {
   );
 }
 
+/**
+ * 一則訊息顯示不出來（存檔裡的欄位格式壞掉，例如紅筆的某一項是 null、步驟的標題是物件）時，只有那一則換成說明，
+ * 整個對話（和筆記）照樣打得開；存檔的內容不動（2026-11-25 程式複查）
+ */
+class MessageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="msg msg-assistant msg-broken">
+        <div className="bubble muted small">（這一則訊息的格式不對，顯示不出來；內容還在這一刷的 chat.json）</div>
+      </div>
+    );
+  }
+}
+
 export default function ChatPanel(p: ChatPanelProps) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<PendingFile[]>([]);
@@ -287,6 +306,15 @@ export default function ChatPanel(p: ChatPanelProps) {
   }, [p.messages.length, p.liveTrace.length, p.busy]);
 
   const attachOff = !p.attachments || !!p.attachments.disabled;
+  // 離開（對話框關掉、換筆記）時，還沒送出的附件的預覽也釋放
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  useEffect(
+    () => () => {
+      for (const f of filesRef.current) if (f.preview) URL.revokeObjectURL(f.preview);
+    },
+    [],
+  );
   const voice = useVoice(
     p.voice,
     (said) => setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, "")}${/[，。！？,.!?]$/.test(cur.trim()) ? "" : "，"}${said}` : said)),
@@ -308,9 +336,11 @@ export default function ChatPanel(p: ChatPanelProps) {
       else ok.push({ id: uid(), name: f.name, type: f.type, blob: f.blob, sketch: f.sketch, preview: f.type.startsWith("image/") ? URL.createObjectURL(f.blob) : undefined });
     }
     setFiles((cur) => {
-      const room = MAX_ATTACHMENTS - cur.length;
+      const room = Math.max(0, MAX_ATTACHMENTS - cur.length);
       if (ok.length > room) problems.push(`一則訊息最多 ${MAX_ATTACHMENTS} 個附件。`);
-      return [...cur, ...ok.slice(0, Math.max(0, room))];
+      // 放不下的預覽釋放（2026-11-25 程式複查：一次選 7 張，第 7 張的預覽一直留在記憶體；釋放兩次沒有關係）
+      for (const f of ok.slice(room)) if (f.preview) URL.revokeObjectURL(f.preview);
+      return [...cur, ...ok.slice(0, room)];
     });
     setNotice(problems.length ? problems.join("\n") : null);
   };
@@ -323,10 +353,11 @@ export default function ChatPanel(p: ChatPanelProps) {
 
   const send = () => {
     const v = text.trim();
-    if ((!v && !files.length) || p.busy) return;
+    const sendFiles = attachOff ? [] : files;
+    if ((!v && !sendFiles.length) || p.busy) return;
     if (voice.state !== "idle") voice.cancel();
-    const sent = new Set(files.map((f) => f.id));
-    p.onSend(v, files, () => {
+    const sent = new Set(sendFiles.map((f) => f.id));
+    p.onSend(v, sendFiles, () => {
       // 送出後又打了新的字就不要清掉
       setText((cur) => (cur.trim() === v ? "" : cur));
       setFiles((cur) => {
@@ -394,49 +425,51 @@ export default function ChatPanel(p: ChatPanelProps) {
         )}
         {p.messages.map((m) => (
           <Fragment key={m.id}>
-            <div className={`msg msg-${m.role} ${m.error ? "msg-error" : ""} ${m.quiz ? "msg-quiz" : ""}`}>
-              {m.role === "user" ? (
-                <div className="bubble">
-                  {m.mode && p.modeIcon[m.mode] && <span className="mode-tag">{p.modeIcon[m.mode]}</span>}
-                  {m.quiz && <span className="mode-tag">🙋</span>}
-                  {m.text}
-                  {!!m.attachments?.length && <MessageAttachments items={m.attachments} access={p.attachments?.access} />}
-                </div>
-              ) : m.quiz ? (
-                // 口試官的題目、回饋與摘要
-                <div className={`bubble examiner ${m.quiz.result ? `quiz-${m.quiz.result}` : ""}`}>
-                  <div className="examiner-name">{t("quiz.examiner")}</div>
-                  <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
-                </div>
-              ) : m.assessment ? (
-                <AssessmentCard record={m.assessment} />
-              ) : m.redPen && m.redPen.trigger !== "agent" ? (
-                // 🖍 按鈕、評分前的批改：只顯示卡片（文字版留給匯出）
-                <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />
-              ) : (
-                <div className={`bubble ${m.stopped ? "stopped" : ""}`}>
-                  {m.review && <ReviewChip review={m.review} />}
-                  <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
-                  {m.redPen && <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />}
-                  {m.profile && <ProfileChip updates={m.profile} />}
-                  {m.outputs && m.outputs.length > 0 && p.onDownloadOutput && (
-                    <div className="py-outputs">
-                      <span className="muted small">🐍 產生的檔案：</span>
-                      {m.outputs.map((o) => (
-                        <button key={o} type="button" className="chip" onClick={() => p.onDownloadOutput?.(o)} title="下載這個檔案">
-                          ⬇ {o.replace(/^run-[^/]+\//, "")}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {m.trace && <Trace items={m.trace} />}
-                </div>
-              )}
-              {/* 複製（學生與 AI 的訊息）、朗讀（AI 的回覆）；評分卡片、紅筆卡片不加 */}
-              {!m.assessment && !(m.redPen && m.redPen.trigger !== "agent") && !!m.text.trim() && (
-                <MessageTools id={m.id} text={m.text} speech={m.role !== "user" && !m.error ? p.speech : undefined} />
-              )}
-            </div>
+            <MessageBoundary>
+              <div className={`msg msg-${m.role} ${m.error ? "msg-error" : ""} ${m.quiz ? "msg-quiz" : ""}`}>
+                {m.role === "user" ? (
+                  <div className="bubble">
+                    {m.mode && p.modeIcon[m.mode] && <span className="mode-tag">{p.modeIcon[m.mode]}</span>}
+                    {m.quiz && <span className="mode-tag">🙋</span>}
+                    {m.text}
+                    {!!m.attachments?.length && <MessageAttachments items={m.attachments} access={p.attachments?.access} />}
+                  </div>
+                ) : m.quiz ? (
+                  // 口試官的題目、回饋與摘要
+                  <div className={`bubble examiner ${m.quiz.result ? `quiz-${m.quiz.result}` : ""}`}>
+                    <div className="examiner-name">{t("quiz.examiner")}</div>
+                    <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
+                  </div>
+                ) : m.assessment ? (
+                  <AssessmentCard record={m.assessment} />
+                ) : m.redPen && m.redPen.trigger !== "agent" ? (
+                  // 🖍 按鈕、評分前的批改：只顯示卡片（文字版留給匯出）
+                  <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />
+                ) : (
+                  <div className={`bubble ${m.stopped ? "stopped" : ""}`}>
+                    {m.review && <ReviewChip review={m.review} />}
+                    <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
+                    {m.redPen && <RedPenCard summary={m.redPen} onJump={p.onJumpMark} />}
+                    {m.profile && <ProfileChip updates={m.profile} />}
+                    {m.outputs && m.outputs.length > 0 && p.onDownloadOutput && (
+                      <div className="py-outputs">
+                        <span className="muted small">🐍 產生的檔案：</span>
+                        {m.outputs.map((o) => (
+                          <button key={o} type="button" className="chip" onClick={() => p.onDownloadOutput?.(o)} title="下載這個檔案">
+                            ⬇ {o.replace(/^run-[^/]+\//, "")}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {m.trace && <Trace items={m.trace} />}
+                  </div>
+                )}
+                {/* 複製（學生與 AI 的訊息）、朗讀（AI 的回覆）；評分卡片、紅筆卡片不加 */}
+                {!m.assessment && !(m.redPen && m.redPen.trigger !== "agent") && !!m.text.trim() && (
+                  <MessageTools id={m.id} text={m.text} speech={m.role !== "user" && !m.error ? p.speech : undefined} />
+                )}
+              </div>
+            </MessageBoundary>
             {p.summary?.upToId === m.id && (
               <details className="chat-summary">
                 <summary>較早的 {p.summary.turns} 輪對話已摘要（AI 之後看的是摘要；原本的訊息照常留在這裡）</summary>
@@ -539,7 +572,7 @@ export default function ChatPanel(p: ChatPanelProps) {
           }}
         />
         <div className="composer-send">
-          <button type="button" className="btn primary" onClick={send} disabled={p.busy || (!text.trim() && !files.length)}>
+          <button type="button" className="btn primary" onClick={send} disabled={p.busy || (!text.trim() && (attachOff || !files.length))}>
             {t("chat.send")}
           </button>
           <button

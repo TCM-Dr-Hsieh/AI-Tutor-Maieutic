@@ -48,8 +48,42 @@ export const MIN_QUESTIONS = 3;
 export const MAX_QUESTIONS = 5;
 export const RESULT_BADGE: Record<QuizResult, string> = { correct: "✓ 答對", partial: "◐ 部分對", wrong: "✗ 答錯" };
 
+const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const optional = (v: unknown, ok: (x: unknown) => boolean) => v === undefined || ok(v);
+const isStr = (x: unknown) => typeof x === "string";
+
+/** 口試的一題：家教、評分、口試官整理口試上下文時用到的欄位（quizForPrompt、correctObjectives、answered） */
+function validQuestion(x: unknown): boolean {
+  return (
+    isRec(x) &&
+    typeof x.n === "number" &&
+    isStr(x.question) &&
+    (x.objective === null || optional(x.objective, (v) => typeof v === "number")) &&
+    optional(x.objectiveText, isStr) &&
+    optional(x.objectiveNth, (v) => typeof v === "number") &&
+    optional(x.answer, isStr) &&
+    optional(x.result, (v) => v === "correct" || v === "partial" || v === "wrong") &&
+    optional(x.feedback, isStr)
+  );
+}
+
+/**
+ * 口試紀錄的格式整理：狀態、每一題、摘要的格式都要對，不然那一筆口試不用（2026-11-25 程式複查：有一題是 null、
+ * 摘要少了 weak、答案是數字時，筆記打得開，但每一輪家教、評分整理口試上下文都出錯，這一則筆記的 AI 都不能用）。
+ * 拿掉的整筆由 readAttempt 照筆數判斷、先備份
+ */
 export function normalizeQuizzes(raw: unknown): QuizRecord[] {
-  return Array.isArray(raw) ? raw.filter((q): q is QuizRecord => !!q && typeof q.id === "string" && Array.isArray(q.questions)) : [];
+  return Array.isArray(raw)
+    ? raw.filter(
+        (q): q is QuizRecord =>
+          isRec(q) &&
+          isStr(q.id) &&
+          (q.status === "active" || q.status === "finished" || q.status === "ended") &&
+          Array.isArray(q.questions) &&
+          q.questions.every(validQuestion) &&
+          optional(q.summary, (s) => isRec(s) && isStr(s.text) && Array.isArray(s.weak) && s.weak.every(isStr)),
+      )
+    : [];
 }
 
 export function activeQuiz(quizzes: QuizRecord[]): QuizRecord | undefined {

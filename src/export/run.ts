@@ -117,7 +117,7 @@ export async function collectAttempts(
     for (const meta of attempts) {
       if (only && meta.id !== only) continue;
       const attempt = await loadAttempt(store, projectId, unit.session, meta.id);
-      if (!attempt.markdown.trim() && !attempt.chat.length) continue;
+      if (skipForExport(attempt)) continue;
       const key = sessionKey(unit.session);
       const recs = records.filter(
         (r) => r.attemptId === meta.id && sessionKey({ kind: r.sessionKind, node: r.nodePath, pid: r.problemId }) === key,
@@ -139,7 +139,7 @@ export async function collectOrphan(store: FileStore, projectId: string, packTit
   for (const meta of o.attempts) {
     if (onlyAttempt && meta.id !== onlyAttempt) continue;
     const attempt = await loadAttempt(store, projectId, o.ref, meta.id);
-    if (!attempt.markdown.trim() && !attempt.chat.length) continue;
+    if (skipForExport(attempt)) continue;
     const dir = attemptDir(projectId, o.ref, meta.id);
     // 原有的評分紀錄照樣帶上（節點不在了，紀錄還在）
     const recs = records.filter((r) => r.attemptId === meta.id && sessionKey({ kind: r.sessionKind, node: r.nodePath, pid: r.problemId }) === key);
@@ -155,6 +155,22 @@ export interface ExportResult {
   reveal?: () => Promise<void>;
   /** 沒有匯出成功的影片（白板上的影片、影片附件），完成時列給使用者看 */
   warnings: string[];
+}
+
+/**
+ * 讀這一刷時的提示（內容壞掉已經備份、交易紀錄壞掉先用上一次存好的內容…）：匯出完成時列出來，免得以為匯出的是完整的
+ * （2026-11-25 程式複查：原本只在打開筆記時顯示，匯出照常顯示成功，匯出的其實是舊版白板）。PDF 匯出也用這一份
+ */
+export function loadWarnings(items: CollectedAttempt[]): string[] {
+  return items.flatMap((it) => (it.attempt.loadNotices ?? []).map((n) => `${[...it.unit.crumbs, it.meta.name].join(" › ")}：${n}`));
+}
+
+/**
+ * 匯出時略過的一刷：白板與對話都是空的，而且讀檔時沒有提示。有提示的（例如交易紀錄壞掉、回退成空白）照樣列出，
+ * 完成時看得到警告（2026-11-25 程式複查：原本連同警告一起略過，完整版顯示成功、少了一筆）
+ */
+export function skipForExport(a: Attempt): boolean {
+  return !a.markdown.trim() && !a.chat.length && !a.loadNotices?.length;
 }
 
 /** 錯誤的簡短說明 */
@@ -183,6 +199,7 @@ export async function exportMarkdown(opts: {
     // Windows 的資料夾不分大小寫：Review 和 review 要當成同名
     for (let n = 2; used.has(dir.toLowerCase()); n++) dir = [...unit.dirs, safeName(`${meta.name}（${n}）`)].join("/");
     used.add(dir.toLowerCase());
+    for (const n of attempt.loadNotices ?? []) warnings.push(`${dir}：${n}`);
     // 紅筆：紅色 HTML 標記與註腳（精簡版、完整版都有）
     const marked = applyRedPen(attempt.markdown, attempt.annotations, "md").markdown;
     const media = items[i].media;
@@ -257,8 +274,9 @@ export async function exportMarkdown(opts: {
           if (!items[i].readFile) break;
           await sink.write(`${dir}/appendix/${file}`, await items[i].readFile!(a.path));
           links.set(a.id, `appendix/${file}`);
-        } catch {
-          /* 附件不見了：chat.md 只列檔名 */
+        } catch (e) {
+          // 附件不見了、寫不進去：chat.md 只列檔名，完成時列出來（2026-11-25 程式複查：原本不說，當成備份會缺原檔）
+          warnings.push(`${dir}：對話附件 ${a.name} 沒有匯出（${reasonOf(e)}；chat.md 只列檔名）`);
         }
       }
       await sink.write(`${dir}/chat.md`, chatMarkdown(title, attempt.chat, links, { obsidian }));

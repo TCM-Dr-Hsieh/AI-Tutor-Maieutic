@@ -74,9 +74,22 @@ const REDIRECT_HINT_PREFIX = "連線失敗：";
 /** 連不上時的說明：網址會轉到別的地方時，App 不跟過去（瀏覽器分不出這兩種情況） */
 export const REDIRECT_HINT = "如果這個 API 網址會轉到別的網址，App 不會跟過去（你同意的是這個網址）：請在設定填轉過去之後的最終 API 網址，並重新同意。";
 
+function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
 /** body 可以是產生請求內容的函式：每一次實際送出（包括 429／5xx 重試）前才產生（語音辨識照當下的設定決定附不附前後文） */
 async function postJson(cfg: LlmConfig, path: string, body: unknown, attempt = 0): Promise<Record<string, unknown>> {
-  cfg.guard?.();
+  ensureActive(cfg);
   const payload: unknown = typeof body === "function" ? (body as () => unknown)() : body;
   const url = `${cfg.baseUrl.replace(/\/$/, "")}${path}`;
   let res: Response;
@@ -100,7 +113,7 @@ async function postJson(cfg: LlmConfig, path: string, body: unknown, attempt = 0
     const err = json.error as { message?: string; code?: number } | undefined;
     const status = res.ok ? Number(err?.code ?? 500) : res.status;
     if ((status === 429 || status >= 500) && attempt < 2) {
-      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+      await waitForRetry(1500 * (attempt + 1), cfg.signal);
       return postJson(cfg, path, body, attempt + 1);
     }
     // 隱私設定擋下（多半是免費模型：供應商可能用輸入內容訓練，OpenRouter 帳號沒有允許）
