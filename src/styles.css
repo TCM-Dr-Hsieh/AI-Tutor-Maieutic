@@ -1081,6 +1081,31 @@ code,
   border-color: var(--accent-line);
   background: var(--accent-wash);
 }
+/* 動畫的旁白（SPEC §11.6）：字幕一行、還沒配音的說明；閱讀模式的動畫 */
+.cm-anim-caption {
+  min-height: 1.5em;
+  margin-top: 4px;
+  font-size: calc(14px * var(--font-scale));
+  line-height: 1.5;
+}
+.cm-anim-caption:empty {
+  min-height: 0;
+  margin: 0;
+}
+.cm-anim-note {
+  font-size: calc(12px * var(--font-scale));
+  color: var(--muted);
+}
+.cm-anim-note:empty {
+  display: none;
+}
+.read-anim svg {
+  display: block;
+  max-width: 100%;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: #fff;
+}
 .cm-figure-caption {
   font-size: calc(13px * var(--font-scale));
   color: var(--muted);

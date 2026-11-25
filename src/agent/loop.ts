@@ -499,6 +499,11 @@ function fixedTokens(opts: RunOptions, startBoard: string): number {
   return estimateTokens(`${systemFor(opts)}\n${ctxText}\n${turn}\n${startBoard}\n${opts.scratchpad ?? ""}`) + images * 1000;
 }
 
+/** 訊息裡有沒有這段文字（文字內容；圖片不算） */
+export function messagesContain(msgs: ChatMsg[], text: string): boolean {
+  return msgs.some((m) => (typeof m.content === "string" ? m.content.includes(text) : Array.isArray(m.content) && m.content.some((p) => p.type === "text" && p.text.includes(text))));
+}
+
 /** 修剪時在步驟紀錄註明 */
 function noteTrim(push: Push, step: number, trimmed: number): void {
   if (trimmed) push({ kind: "observation", title: `第 ${step} 步前・上下文接近上限，省略了 ${trimmed} 個較早的工具結果` });
@@ -510,6 +515,8 @@ async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<{
   const { startBoard } = ctx;
   const messages = baseMessages(opts, systemFor(opts), supportsImages, startBoard, ctx.plan);
   const win = new TurnWindow(messages, ctx.limit, ctx.cache);
+  // 工具指引載入了沒有：照這一輪實際要送的訊息找（被修剪掉的工具結果找不到；SPEC §12.10）
+  turn.hasInContext = (text) => messagesContain(messages, text);
   let pad = opts.scratchpad ?? "";
   for (let step = 1; step <= opts.maxSteps; step++) {
     const last = step === opts.maxSteps;
@@ -607,6 +614,8 @@ async function runJson(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<{ t
   const { startBoard } = ctx;
   const messages = baseMessages(opts, systemFor(opts) + jsonProtocolAddendum(toolDocsForJson(opts.mode, toolOptions(opts))), supportsImages, startBoard, ctx.plan);
   const win = new TurnWindow(messages, ctx.limit, ctx.cache);
+  // 工具指引載入了沒有：照這一輪實際要送的訊息找（被修剪掉的工具結果找不到；SPEC §12.10）
+  turn.hasInContext = (text) => messagesContain(messages, text);
   let pad = opts.scratchpad ?? "";
   for (let step = 1; step <= opts.maxSteps; step++) {
     if (step === opts.maxSteps) messages.push({ role: "user", content: "這是最後一步，請輸出 action = reply。" });

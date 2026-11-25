@@ -134,7 +134,7 @@ describe("學習總導師的工具", () => {
 
   it("agent 迴圈：總導師只有白板的基本工具加上資料工具", async () => {
     const names = toolsForMode("chat", { extra: MENTOR_TOOL_DEFS }).map((t) => t.function.name);
-    expect(names).toEqual(["edit_whiteboard", "draw_figure", "view_figure", "calculate", ...MENTOR_TOOL_DEFS.map((t) => t.function.name), "reply"]);
+    expect(names).toEqual(["edit_whiteboard", "draw_figure", "view_figure", "calculate", ...MENTOR_TOOL_DEFS.map((t) => t.function.name), "read_tool_guide", "reply"]);
     expect(names).not.toContain("generate_image");
     let called = "";
     const host = {

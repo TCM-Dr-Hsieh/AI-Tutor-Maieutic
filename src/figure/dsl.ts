@@ -138,6 +138,10 @@ export interface FigureSpec {
   background?: string;
   /** 動畫（只有 agent 用）：見 figure/animate.ts */
   animation?: AnimationOpt;
+  /** 動畫的旁白與對話（SPEC §11.6；narration/spec.ts） */
+  narration?: Array<{ at: number; text: string; speaker?: string }>;
+  /** 角色用哪個聲音（{"老師": "uncle_fu"}） */
+  cast?: Record<string, string>;
   elements: FigureElement[];
 }
 
@@ -1305,36 +1309,25 @@ function drawAxes3d(opt: { length?: number; labels?: [string, string, string] },
 export const FIGURE_DSL_GUIDE = `繪圖 spec（JSON）規則：
 - 一律用數學座標（y 軸朝上）。可給 view: {xMin, xMax, yMin, yMax, aspect}，aspect 預設 "equal"（等比例，幾何圖必用）；資料圖表（如溫度-時間）兩軸尺度差很多時用 "fit"。沒給 view 會自動依元素範圍決定。
 - width / height：圖的像素大小，預設 480×360。
-- axes: { x: {label, step}, y: {label, step}, grid: true }，畫 2D 坐標軸（label 可用 LaTeX，如 "$t$ (s)"）。axes3d: { length, labels } 畫 3D 坐標軸（斜投影）。
+- axes: { x: {label, step}, y: {label, step}, grid: true }，畫 2D 坐標軸（label 可用 LaTeX，如 "$t$ (s)"）。
 - elements 陣列，依序繪製。點可命名（name），之後用名稱引用，例如 "A"。
   - {type:"point", at:[x,y], name:"A", label?:"A", labelPos?:"ne|n|nw|w|sw|s|se|e|c", hidden?:true}
   - {type:"segment", from:"A", to:"B", label?:"5", arrow?:"end|start|both", ticks?:1（等長記號）, style?}
   - {type:"line", through:["A","B"]}、{type:"ray", from:"A", through:"B"}
   - {type:"polygon", points:["A","B","C"], closed?:true, style:{fill:"blue-1"}}
-  - 混合環（封閉）、混合線（開放）：每一段可以是直線或曲線，曲線一定通過每個點。curve:true 全部是曲線；curve:[true,false,…] 指定每一段（第 i 段是第 i 點到下一點）。
-    兩邊都是曲線的點預設圓順、直線接曲線的點預設尖角；corners:[序號…] 設成尖角（愛心的尖端、葉子的兩端）、smooth:[序號…] 設成圓順（跑道的直道轉彎道）。
-    {type:"polygon", points:[...], curve:true}：平滑的封閉曲線（細胞、器官輪廓、雲、透鏡）；{type:"polygon", points:[...], curve:[false,true,false,false]}：一邊彎的多邊形
-    {type:"polyline", points:[...], curve?:true, arrow?:"end|start|both", arc?:true（剛好 3 點時是通過 3 點的正圓弧）, label?}：曲線、折線、彎的箭頭（河流、軌跡）
+  - {type:"polyline", points:[...], arrow?:"end|start|both", label?}：折線、箭頭
   - {type:"ellipse", center:[x,y], rx:3, ry:2, rotate?:30（度，逆時針）}
   - {type:"circle", center:"O", radius:3}、{type:"arc", center:"O", radius:2, start:0, end:90}（角度制、逆時針）
   - {type:"angle", vertex:"B", from:"A", to:"C", label:"$60^\\circ$", right?:true（直角記號）}
   - {type:"function", expr:"-(x+5)^2-20", domain:[-10,0], label:"$y=f(x)$"}（mathjs 語法：^ 次方、sqrt()、sin()）
   - {type:"text", at:[x,y], text:"文字或 $LaTeX$", size?:15, anchor?:"start|middle|end", box?:true（字的外面圍一個方框，框線用文字的顏色）, boxFill?:"#fef3c7"（方框的底色）}
   - {type:"rect", from:[x1,y1], to:[x2,y2]}
-  - 3D：{type:"point3d", at:[x,y,z], name}、{type:"segment3d", from, to}、{type:"polygon3d", points:[...]}
   - x = g(y)：{type:"xfunction", expr:"y^2-4", domain?:[yMin,yMax]}
   - 方程式（隱函數）：{type:"implicit", expr:"x^2+y^2=4"}（圓、橢圓、雙曲線等；需要給 view）
   - 不等式區域（交集塗色；< > 的邊界畫虛線、≤ ≥ 畫實線）：{type:"inequality", exprs:["x+y<=4","y>=0","x>=0"], label?:"可行解"}（需要給 view）
   - 參數式：{type:"parametric", x:"cos(t)", y:"sin(t)", t:[0, 2*pi]}
-  - 3D 曲面 z = f(x, y)：{type:"surface", expr:"x^2-y^2", x:[-2,2], y:[-2,2], grid?:24}；空間曲線：{type:"curve3d", x:"cos(t)", y:"sin(t)", z:"t/4", t:[0, 12]}。搭配 axes3d:true，可給 view3d:{azimuth:30, elevation:25}（度）調整觀看角度。
 - style: {color:"blue-6", width:2, dashed:true, fill:"yellow-2", fillOpacity:0.5（只有填色透明）, opacity:0.5（整個元素透明）}；color:"none" 不畫框線（只留填色）。
 - 顏色：任何色碼（#2563eb）都可以，也可以用色票：紅 red、橘 orange、黃 yellow、綠 green、青 teal、藍 blue、靛 indigo、紫 purple、粉 pink、灰 gray，各 7 階，寫成 "blue-1"（最淡）～"blue-7"（最深）或 "藍1"～"藍7"；另有 black、white。
-  - 配色：一張圖用 2～5 個色系；區域、背景用 1～3 階，線、重點、文字用 5～7 階；同一類東西用同一個色系；要表示一層比一層深（濃度、深度、層次）時沿著同一個色系的階數排，例如 blue-1、blue-3、blue-5。
-  - 漸層填色（只用在 polygon、circle、ellipse、rect）：fill:{type:"linear", angle:90（度：0 由左到右、90 由下到上）, colors:["blue-1","blue-6"]} 或 fill:{type:"radial", colors:["yellow-1","orange-5"], center?:[0.5,0.5]（0～1，圖形範圍內的位置）}，2～5 個顏色；適合溫度、濃度、光照、深淺的變化。
 - 文字中 $...$ 會用 LaTeX 渲染，支援 \\ce{} 化學式；一般中文直接寫。
-- 動畫：只在學生明確要求「動畫」「動態演示」，或同一個會動、會變的概念（運動、波動、變化過程）用文字和靜態圖解釋了兩三次學生還是不懂時才用；做動畫比較花時間，每一輪最多 2 次（含重畫）。
-  - spec 加上 animation: {duration: 一輪秒數（1～30）, loop?: true（false 時停在最後）, params?: {A:2, w:3}（式子裡的常數）}，並給 view 固定範圍。
-  - 座標、radius、arc 的 start/end、範圍裡的數字可以寫成時間 t（秒）的式子字串：{type:"point", at:["A*cos(w*t)", 0], name:"P"}、{type:"circle", center:"O", radius:"1+0.5*t"}、{type:"arc", center:"O", radius:1, start:0, end:"90*t"}。
-  - function、implicit、inequality、surface 的式子也可以用 t：{type:"function", expr:"sin(x - 2*t)"}（行進波）。parametric、curve3d 的 x、y、z 裡 t 是曲線自己的參數（動畫時間寫 time）；畫到目前為止的軌跡用 t:[0, "t"]。
-  - 依序出現：元素加 show:[出現秒數, 消失秒數?]；強調：flash:[秒數, ...]（閃兩下）。
-  - 回傳的是 t = 0、D/4、D/2、3D/4 四個時間點的靜態圖，請逐格檢查。`;
+- 進階功能用之前先呼叫 read_tool_guide(["figure"]) 讀「進階繪圖指引」（沒讀過時 draw_figure 會先回傳指引、這次不畫）：3D（axes3d、view3d、point3d、segment3d、polygon3d、surface、curve3d）、混合曲線（polygon、polyline 的 curve、corners、smooth、arc：細胞、透鏡、愛心、彎的箭頭）、漸層填色與配色原則。指引裡也有力圖、電路、光路、數線、尺規作圖、統計圖、生物輪廓的畫法。
+- 動畫：只在學生明確要求「動畫」「動態演示」，或同一個會動、會變的概念用文字和靜態圖解釋了兩三次學生還是不懂時才用；每一輪最多 2 次（含重畫）。spec 加 animation（可以加旁白 narration）；完整的寫法在「動畫製作技巧指引」：做動畫前先呼叫 read_tool_guide(["animation"])。`;

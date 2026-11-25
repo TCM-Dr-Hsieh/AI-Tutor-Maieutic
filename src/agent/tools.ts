@@ -12,6 +12,11 @@ import { markdownTable } from "../python/table";
 import { clampBox } from "../pdf/transcribe";
 import { RESULT_ID_RE } from "../python/types";
 import { animationSettings, animationStrip, isAnimatedSpec, renderAnimatedFigure, stillFigureSvg } from "../figure/animate";
+import { hasNarration, parseNarration } from "../narration/spec";
+import { narrationReport, systemNarration, type NarrationAudioMeta } from "../narration/synth";
+import type { NarrationAccess } from "../narration/host";
+import { GUIDES, guideLoaded, guidesForTools, guideText, requiredGuides } from "./guides";
+import { advancedFeatures } from "../figure/advanced";
 import type { ToolDef } from "./openrouter";
 import type { CompoundHit } from "../chem/pubchem";
 import type { AttachmentAccess } from "../attach/agent";
@@ -98,6 +103,8 @@ export interface WhiteboardHost {
   python?: PythonAccess;
   /** 裁切圖片（SPEC §11.5）：insert_image_region、view 的格線（瀏覽器畫圖） */
   imageRegion?: ImageRegionAccess;
+  /** 動畫的旁白（SPEC §11.6）：合成、對齊、存進這一刷的 voice/。沒有時旁白照系統語音估時間（播放時現唸） */
+  narration?: NarrationAccess;
 }
 
 /** 一張圖（data URL 與像素尺寸） */
@@ -185,6 +192,13 @@ export interface TurnState extends ToolOptions {
   pythonRuns?: number;
   /** insert_image_region 這一輪放上的圖 → 重裁了幾次（同一張最多重裁 MAX_RECROPS 次；SPEC §11.5） */
   regionCrops?: Record<string, number>;
+  /**
+   * 這一輪的上下文裡找不找得到這段文字（工具指引載入了沒有；被修剪掉的工具結果找不到，SPEC §12.10）。
+   * 沒有提供時（開發入口、測試直接呼叫工具）當成已經載入
+   */
+  hasInContext?: (text: string) => boolean;
+  /** 這一輪工具送過哪些指引（read_tool_guide、被擋時附上的）；配合 hasInContext 判斷指引在不在（SPEC §12.10） */
+  guidesDelivered?: Set<string>;
 }
 
 /** 嚴格模式審查的模式與工具（從講義插入的圖是原始教材，不審查） */
@@ -603,14 +617,7 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
     function: {
       name: "run_python",
       description:
-        "在 App 內建的 Python（Pyodide，Python 3.14）裡執行程式：分析表格（統計、分組、迴歸、檢定）、整理文件（Excel、Word、PDF、文字）、進階數學（SymPy：積分、極限、微分方程）、畫圖表（matplotlib）。在使用者的電腦上執行，不能連網。" +
-        "可以 import：numpy、pandas、matplotlib、scipy、statsmodels、scikit-learn、sympy、seaborn、openpyxl（Excel）、xlrd（.xls）、python-docx（import docx）、pypdf、pdfplumber（PDF 的文字與表格）、pdfminer、lxml、bs4、yaml、regex、networkx、tabulate、jieba（中文斷詞）、opencc（簡繁轉換）；其他套件不能用。第一次用到某些套件時 App 會自動下載。" +
-        "files：這次要用的檔案（虛擬檔案系統的路徑，例如 /this/attachments/成績.xlsx），放在 Python 的 /data/<同一個路徑>（附件是原檔）。" +
-        "PDF 的某一頁要當圖片處理時寫 /this/documents/講義.pdf#page=3（App 先畫成圖片，Python 裡是 /data/this/documents/講義.pdf-page-3.png；Python 自己畫不出 PDF）。" +
-        "PDF 裡的表格放上白板時，帶入 PDF 用 pdfplumber 抽出（page.extract_tables()），再 wb.table、insert_result：數字照 PDF，不要看圖抄。" +
-        "存檔寫在目前目錄（/outputs），使用者可以下載；每次執行產生的檔案存在 /this/outputs/run-<n>/（回傳時列出路徑），之後要用就照列出的路徑用 files 帶入。" +
-        "把表格放上白板：wb.table(df, '標題')（最多 200 列）；圖：畫好後 wb.figure(title='標題')（沒存的圖執行完也會自動存）；Python 處理好的圖片（PIL 的 Image、numpy 陣列、圖片檔，例如裁好、調亮的）用 wb.image(圖, '標題')。每份結果有編號，之後用 insert_result 放上白板，數字不要自己抄。" +
-        "變數在同一個對話裡一直留著（像筆記本）；reset: true 先清空。print 的內容會回給你（太長會截斷：只印需要的）。最後一行是運算式時會顯示它的值。",
+        "在 App 內建的 Python（Pyodide）裡執行程式：分析表格（統計、迴歸、檢定）、整理文件（Excel、Word、PDF）、進階數學（SymPy）、畫圖表（matplotlib），結果用 insert_result 放上白板。不能連網。用之前先呼叫 read_tool_guide([\"python\"]) 讀「Python 資料分析指引」（可以用的套件、檔案路徑、把表格與圖放上白板的方法；沒讀過時會先回傳指引、這次不執行）。",
       parameters: {
         type: "object",
         properties: {
@@ -675,7 +682,7 @@ export function toolsForMode(mode: AgentMode, opts: ToolOptions = {}): ToolDef[]
     ...(opts.viewVideo ? [TOOL_DEFS.view_video] : []),
     ...(opts.scratchpad ? [TOOL_DEFS.update_scratchpad] : []),
   ];
-  if (opts.extra) return [...MENTOR_BOARD_TOOLS.map((n) => TOOL_DEFS[n]), ...opts.extra, ...attach, ...info, TOOL_DEFS.reply];
+  if (opts.extra) return withGuideTool([...MENTOR_BOARD_TOOLS.map((n) => TOOL_DEFS[n]), ...opts.extra, ...attach, ...info, TOOL_DEFS.reply]);
   const { chem = false, redPen = false, quiz = false, lectureImages = false, imageGen = true } = opts;
   const chatOnly = mode === "chat" ? [...(redPen ? ["red_pen_review"] : []), ...(quiz ? ["start_quiz"] : [])] : [];
   const names = readOnly
@@ -694,7 +701,30 @@ export function toolsForMode(mode: AgentMode, opts: ToolOptions = {}): ToolDef[]
       ];
   const chemNames = !chem ? [] : readOnly ? ["chem_check", "lookup_compound"] : ["draw_chem", "chem_check", "lookup_compound"];
   // reply 放在最後
-  return [...names.slice(0, -1).map((n) => TOOL_DEFS[n]), ...chemNames.map((n) => CHEM_TOOL_DEFS[n]), ...attach, ...info, TOOL_DEFS.reply];
+  return withGuideTool([...names.slice(0, -1).map((n) => TOOL_DEFS[n]), ...chemNames.map((n) => CHEM_TOOL_DEFS[n]), ...attach, ...info, TOOL_DEFS.reply]);
+}
+
+/** read_tool_guide 的定義：只列這一輪用得到的指引（SPEC §12.10） */
+function readToolGuideDef(names: string[]): ToolDef {
+  return {
+    type: "function",
+    function: {
+      name: "read_tool_guide",
+      description: `讀工具指引（需要時才讀；一輪讀一次就好，已經在上面就不用再讀；一次可以讀好幾篇）：${names.map((n) => `${n}＝${GUIDES[n].title}（${GUIDES[n].when}）`).join("；")}。`,
+      parameters: {
+        type: "object",
+        properties: { names: { type: "array", items: { type: "string", enum: names }, description: '指引名稱，可以一次讀好幾篇，例如 ["figure", "animation"]' } },
+        required: ["names"],
+      },
+    },
+  };
+}
+
+/** 這一輪有用得到指引的工具時，在 reply 前面加上 read_tool_guide */
+function withGuideTool(tools: ToolDef[]): ToolDef[] {
+  const names = guidesForTools(tools.map((t) => t.function.name));
+  if (!names.length) return tools;
+  return [...tools.slice(0, -1), readToolGuideDef(names), tools[tools.length - 1]];
 }
 
 // ---------------------------------------------------------------------------
@@ -788,6 +818,17 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
                 ? "目前沒有產圖模型（免費模式），不能產圖。請改用 draw_figure 畫精確的示意圖，或用文字說明。"
                 : `沒有這個工具：${name}`;
     return { ok: false, content: `錯誤：${why}`, summary: `拒絕 ${name}` };
+  }
+  // 有指引的工具：這一輪的上下文裡缺指引就擋下、一次回傳所有缺的指引（不算次數；SPEC §12.10）
+  const missing = requiredGuides(name, name === "draw_figure" ? specArg(args.spec) : undefined).filter((g) => !guideLoaded(g, turn.hasInContext, turn.guidesDelivered));
+  if (missing.length) return guidesFirst(name, missing, host, args, turn);
+  // 動畫的旁白格式不對：不畫、不算次數，請 AI 改（SPEC §11.6）
+  if (name === "draw_figure") {
+    const spec = specArg(args.spec);
+    if (spec && hasNarration(spec)) {
+      const { errors } = parseNarration(spec, isAnimatedSpec(spec) ? animationSettings(spec, []).duration : 0);
+      if (errors.length) return { ok: false, content: `錯誤：旁白（narration）的格式不對，這次沒有畫、不算次數：\n- ${errors.join("\n- ")}`, summary: "畫圖失敗：旁白格式" };
+    }
   }
   if (name === "draw_figure" || name === "draw_chem" || name === "generate_image" || name === "annotate_image" || name === "edit_image") {
     turn.drawCalls = (turn.drawCalls ?? 0) + 1;
@@ -932,6 +973,8 @@ async function runTool(name: string, args: Record<string, unknown>, host: Whiteb
         return countEdit(editWhiteboard(args, host, turn), turn);
       case "draw_figure":
         return countEdit(await drawFigure(args, host, turn.mode), turn);
+      case "read_tool_guide":
+        return readToolGuide(args, host, turn);
       case "generate_image":
         return countEdit(await genImage(args, host, turn.mode), turn);
       case "annotate_image":
@@ -1124,6 +1167,42 @@ export function placeFigure(
   return { placed: `圖檔已建立，尚未插入白板。要插入時用 edit_whiteboard 加入這一行：${mdLine}`, modified: false };
 }
 
+/** 指引附上的即時狀態：動畫附朗讀服務（有旁白的地方照目前的設定；沒有時是系統語音）、Python 附這一輪最多執行幾次 */
+function guideStatus(name: string, host: WhiteboardHost): string | undefined {
+  if (name === "animation") return host.narration?.status() ?? "- 朗讀：系統語音（播放時現唸；時間照每秒約 4.5 字估）。";
+  if (name === "python" && host.python) return `- 這一輪最多執行 ${host.python.maxRuns()} 次（設定可以調）。`;
+  return undefined;
+}
+
+/** 缺指引：這次不畫（不執行）、不算次數，附上所有缺的指引 */
+function guidesFirst(tool: string, missing: string[], host: WhiteboardHost, args: Record<string, unknown>, turn: TurnState): ToolOutcome {
+  for (const g of missing) (turn.guidesDelivered ??= new Set()).add(g);
+  const titles = missing.map((g) => `「${GUIDES[g].title}」`).join("");
+  const verb = tool === "run_python" ? "執行" : "畫";
+  const features = tool === "draw_figure" && missing.includes("figure") ? `（用到的進階功能：${advancedFeatures(specArg(args.spec)).join("、")}）` : "";
+  return {
+    ok: false,
+    content: `這一輪還沒有讀${titles}，這次沒有${verb}、不算次數${features}。指引在下面，請照著寫好再呼叫 ${tool}。\n\n${missing.map((g) => guideText(g, guideStatus(g, host))).join("\n\n")}`,
+    summary: `載入指引：${missing.map((g) => GUIDES[g].title).join("、")}`,
+  };
+}
+
+/** 讀工具指引（SPEC §12.10）：一次可以讀好幾篇；這一輪的上下文裡已經有的不再送 */
+function readToolGuide(args: Record<string, unknown>, host: WhiteboardHost, turn: TurnState): ToolOutcome {
+  const raw = Array.isArray(args.names) ? args.names : args.names != null ? [args.names] : args.name != null ? [args.name] : [];
+  const names = [...new Set(raw.map((n) => String(n)))];
+  const unknown = names.filter((n) => !GUIDES[n]);
+  const known = names.filter((n) => GUIDES[n]);
+  if (!known.length) return { ok: false, content: `錯誤：沒有這個指引${unknown.length ? `「${unknown.join("」「")}」` : ""}。可以讀的：${Object.keys(GUIDES).join("、")}`, summary: "讀指引失敗" };
+  const parts = known.map((n) => {
+    if (turn.hasInContext && guideLoaded(n, turn.hasInContext, turn.guidesDelivered)) return `「${GUIDES[n].title}」已經在上面（這一輪的上下文裡），不用再讀。`;
+    (turn.guidesDelivered ??= new Set()).add(n);
+    return guideText(n, guideStatus(n, host));
+  });
+  if (unknown.length) parts.push(`沒有這個指引：「${unknown.join("」「")}」。`);
+  return { ok: true, content: parts.join("\n\n"), summary: `讀指引：${known.map((n) => GUIDES[n].title).join("、")}` };
+}
+
 /** draw_figure 的 spec 參數（可能是 JSON 字串）；不是物件回傳 undefined */
 function specArg(raw: unknown): FigureSpec | undefined {
   let spec = raw;
@@ -1152,9 +1231,26 @@ async function drawFigure(args: Record<string, unknown>, host: WhiteboardHost, m
     const why = animated ? "整輪播放都看不到任何東西（元素沒畫出來、show 的出現時間不在一輪之內，或透明度是 0）" : "元素都沒畫出來，或透明度是 0";
     return { ok: false, content: `錯誤：沒有畫出任何東西（${why}），白板上的圖沒有改。\n${r.warnings.join("\n")}`, summary: "畫圖失敗" };
   }
+  // 旁白（SPEC §11.6）：合成、對齊、存檔，算出時間表回報給 AI；沒有存聲音的地方時照系統語音估時間
+  let narration: NarrationAudioMeta | undefined;
+  let narrationText = "";
+  let releaseVoices: (() => void) | undefined;
+  if (animated && hasNarration(spec)) {
+    const duration = animationSettings(spec, []).duration;
+    const { lines, cast } = parseNarration(spec, duration);
+    const n = host.narration ? await host.narration.prepare(lines, cast) : await systemNarration(lines);
+    narration = n.meta;
+    narrationText = `\n\n${narrationReport(lines, n, duration)}`;
+    releaseVoices = n.release;
+  }
   const path = newFigurePath("fig");
-  const svg = wrapFigure(r.svg, { format: "wb-figure", version: 1, origin: "dsl", caption, spec, createdBy: "agent", createdAt: new Date().toISOString() });
-  host.saveFigure(path, svg);
+  const svg = wrapFigure(r.svg, { format: "wb-figure", version: 1, origin: "dsl", caption, spec, ...(narration ? { narration } : {}), createdBy: "agent", createdAt: new Date().toISOString() });
+  // 存圖失敗、停止也解除這次聲音的「準備中」（第三次複查 P3）
+  try {
+    host.saveFigure(path, svg);
+  } finally {
+    releaseVoices?.();
+  }
   const { placed, modified } = placeFigure(host, path, caption, args.insert_before_line, args.replace_path, `AI ${animated ? "動畫" : "畫圖"}：${caption}`, mode);
   // 四格並排照剛剛畫好、存下來的那一份取樣（第 22 輪：不重新畫）
   const strip = animated ? animationStrip(r.svg) : null;
@@ -1170,7 +1266,7 @@ async function drawFigure(args: Record<string, unknown>, host: WhiteboardHost, m
       modified,
       content:
         `動畫圖檔 ${path} 已建立（一輪 ${s.duration} 秒，${s.loop ? "重複播放" : "播完停在最後"}）。${placed}${warn}\n` +
-        `附上的是 t = ${at} 秒四個時間點的靜態圖（白板上會自動播放，學生可以暫停、重播）。請檢查每一格的位置、標籤是否正確；若有錯，用 draw_figure 並填 replace_path: "${path}" 重畫（重畫也算一次動畫）。${board}`,
+        `附上的是 t = ${at} 秒四個時間點的靜態圖（白板上會自動播放，學生可以暫停、重播${narration ? "；按「🔊 有旁白播放」從頭播一次旁白" : ""}）。請檢查每一格的位置、標籤是否正確；若有錯，用 draw_figure 並填 replace_path: "${path}" 重畫（重畫也算一次動畫）。${narrationText}${board}`,
       images: png ? [{ label: `draw_figure 動畫的四個時間點（${path}）`, dataUrl: png }] : undefined,
       summary: `動畫：${caption}`,
     };

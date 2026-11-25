@@ -21,7 +21,7 @@ const focusTracker = EditorView.focusChangeEffect.of((_state, focusing) => focus
 import { FIGURE_LINE_RE } from "../figure/svgFile";
 import { parseVideoLine, videoLine } from "../figure/video";
 import { buildVideoBlock } from "./videoBlock";
-import { animationControls } from "../figure/animPlayer";
+import { animationControls, type NarrationControl } from "../figure/animPlayer";
 
 export type BlockKind = "figure" | "video" | "mermaid" | "smiles" | "reaction" | "math" | "table" | "inline-math";
 
@@ -45,6 +45,8 @@ export interface PreviewHandlers {
   media?(path: string): Promise<{ url: string; release(): void } | null>;
   /** 動畫圖（SPEC §11.3）：可以內嵌的 <svg>（才能暫停、重播）；不是動畫回傳 null，照常用 <img> */
   animatedFigure?(path: string): SVGSVGElement | null;
+  /** 有旁白的動畫（SPEC §11.6）：控制列的「🔊 有旁白播放」、字幕、「🔄 配音」；沒有旁白回傳 null */
+  narration?(path: string): NarrationControl | null;
   /** 📷 截圖到白板（SPEC §11.5）：本機影片 src 在 time 秒的畫面，放在 after（影片那一行）之後 */
   videoSnapshot?(src: string, time: number, after: number): void;
 }
@@ -222,7 +224,7 @@ function renderBody(view: EditorView, b: Block, handlers: PreviewHandlers | null
       // 動畫：內嵌 SVG，下面一排 ⏸ 暫停、⟲ 重播
       anim.setAttribute("aria-label", b.content || "動畫");
       body.appendChild(anim);
-      body.appendChild(animationControls(anim));
+      body.appendChild(animationControls(anim, handlers?.narration?.(b.extra ?? "")));
     } else {
       const img = document.createElement("img");
       const url = handlers?.resolveAsset(b.extra ?? "");

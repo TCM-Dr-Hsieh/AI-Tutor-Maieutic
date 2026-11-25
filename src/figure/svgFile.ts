@@ -15,6 +15,7 @@
  */
 import type { FigureSpec } from "./dsl";
 import type { ChemSpec } from "../chem/spec";
+import type { NarrationAudioMeta } from "../narration/synth";
 
 export type FigureOrigin = "dsl" | "editor" | "ai-image" | "chem" | "import" | "lecture" | "python" | "page";
 
@@ -55,6 +56,8 @@ export interface FigureMeta {
   origin: FigureOrigin;
   caption?: string;
   spec?: FigureSpec;
+  /** 動畫旁白的聲音（SPEC §11.6；narration/synth.ts 的 NarrationAudioMeta）：每句存在 voice/ 的雜湊 */
+  narration?: NarrationAudioMeta;
   /** origin = "chem"：化學圖 JSON */
   chem?: ChemSpec;
   fabric?: unknown;

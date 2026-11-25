@@ -17,6 +17,7 @@ import FillControls from "./FillControls";
 import { ellipsePoints, pieceAt, pieces } from "./curves";
 import { paletteColor, PALETTE, resolveColor } from "./palette";
 import { FIGURE_DSL_GUIDE, renderFigure, type FigureSpec } from "./dsl";
+import { GUIDES } from "../agent/guides";
 import { specAt } from "./animate";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -470,7 +471,11 @@ describe("AI 的繪圖 spec：混合環、混合線、橢圓、色票、漸層",
     expect(at.style.fillOpacity).toBe(0.5);
   });
 
-  it("說明寫了混合環、混合線、橢圓、色票（7 階、2～5 個色系）、漸層、fillOpacity、無框線", () => {
-    for (const s of ['type:"polyline"', "corners:[", "smooth:[", 'type:"ellipse"', '"blue-1"（最淡）～"blue-7"（最深）', "2～5 個色系", 'type:"radial"', "fillOpacity", 'color:"none"']) expect(FIGURE_DSL_GUIDE).toContain(s);
+  it("工具說明寫了折線、橢圓、色票（7 階）、fillOpacity、無框線；混合曲線、配色、漸層在「進階繪圖指引」（SPEC §12.10）", () => {
+    for (const s of ['type:"polyline"', 'type:"ellipse"', '"blue-1"（最淡）～"blue-7"（最深）', "fillOpacity", 'color:"none"', "curve、corners、smooth、arc", 'read_tool_guide(["figure"])']) expect(FIGURE_DSL_GUIDE).toContain(s);
+    for (const s of ["corners:[", "smooth:[", "2～5 個色系", 'type:"radial"']) {
+      expect(GUIDES.figure.text).toContain(s);
+      expect(FIGURE_DSL_GUIDE).not.toContain(s);
+    }
   });
 });

@@ -1,5 +1,5 @@
 /**
- * 語音辨識、LLM 校稿、朗讀服務的「目前設定」（SPEC §12.6；比照 LLM Rerank 的 session/indexJobs.ts）。
+ * 語音辨識、LLM 校稿、朗讀、對齊服務的「目前設定」（SPEC §12.6；比照 LLM Rerank 的 session/indexJobs.ts）。
  *
  * App 在設定改變時呼叫 setCurrentVoice：送資料的對象改了，就換一個版本，中止舊版本送到一半的請求；
  * 送出前（含逾時重送）、拿到結果後都再確認版本沒變，結果才採用。
@@ -10,11 +10,12 @@
  * - 校稿：網址、模型、金鑰，而且要開啟、有同意。
  * - 朗讀（API）：服務、模型、聲音、語氣；用上面的 AI 服務時也記主 API 的網址、金鑰與同意。換成系統語音也算改了
  *   （第二輪複查：撤回同意又重新同意、切到系統語音又切回，舊的朗讀原本會又繼續送）。
+ * - 對齊（動畫旁白的逐字時間）：網址、模型，而且要有同意（動畫旁白第一次複查：撤回同意後，合成到一半的旁白還會送）。
  */
-import { asrCustomConfig, asrModel, hasAiConsent, proofConfig, ttsUsesAiService, voiceServiceConsented, type Settings } from "../lib/settings";
+import { alignConfig, asrCustomConfig, asrModel, hasAiConsent, proofConfig, ttsUsesAiService, voiceServiceConsented, type Settings } from "../lib/settings";
 import type { VoiceServiceConfig } from "../agent/voiceServices";
 
-type Kind = "asr" | "proof" | "tts";
+type Kind = "asr" | "proof" | "tts" | "align";
 
 const serviceOf = (cfg: VoiceServiceConfig) => `${cfg.baseUrl.trim().replace(/\/+$/, "")}|${cfg.model.trim()}|${cfg.apiKey ?? ""}`;
 
@@ -44,6 +45,12 @@ export function ttsTarget(s: Settings): string | null {
   return voiceServiceConsented(url, s.ttsConsentUrl) ? JSON.stringify(["custom", url, s.ttsKey ?? "", ...voice]) : null;
 }
 
+/** 對齊服務（動畫旁白的逐字時間，SPEC §11.6）送資料的對象；沒有設定、沒有同意時 null */
+export function alignTarget(s: Settings): string | null {
+  const cfg = alignConfig(s);
+  return cfg && voiceServiceConsented(cfg.baseUrl, s.alignConsentUrl) ? serviceOf(cfg) : null;
+}
+
 interface Slot {
   /** 目前的對象；undefined = App 還沒設定（測試、腳本：不限制），null = 不能送 */
   current: string | null | undefined;
@@ -55,14 +62,15 @@ const slots: Record<Kind, Slot> = {
   asr: { current: undefined, version: 0, stop: new AbortController() },
   proof: { current: undefined, version: 0, stop: new AbortController() },
   tts: { current: undefined, version: 0, stop: new AbortController() },
+  align: { current: undefined, version: 0, stop: new AbortController() },
 };
 let latest: Settings | undefined;
 
 /** App 在設定改變時呼叫（undefined：不限制，測試用） */
 export function setCurrentVoice(s: Settings | undefined): void {
   latest = s;
-  const next: Record<Kind, string | null | undefined> = s ? { asr: asrTarget(s), proof: proofTarget(s), tts: ttsTarget(s) } : { asr: undefined, proof: undefined, tts: undefined };
-  for (const kind of ["asr", "proof", "tts"] as const) {
+  const next: Record<Kind, string | null | undefined> = s ? { asr: asrTarget(s), proof: proofTarget(s), tts: ttsTarget(s), align: alignTarget(s) } : { asr: undefined, proof: undefined, tts: undefined, align: undefined };
+  for (const kind of ["asr", "proof", "tts", "align"] as const) {
     const slot = slots[kind];
     if (next[kind] !== slot.current) {
       slot.version++;

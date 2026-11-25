@@ -9,7 +9,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { forgetSpeechCache, useMessageSpeech, type MessageSpeechState } from "./useMessageSpeech";
 import { setCurrentVoice } from "../attach/voiceGuard";
 import { DEFAULT_SETTINGS, type Settings } from "../lib/settings";
+import { ttsReady } from "../lib/ttsTest";
 import type { AiAccess } from "./ai";
+
+// 朗讀 API 要先測試通過（SPEC §11.6）：這裡的流程測試當成已經測試過；沒測試過的情況另外測
+vi.mock("../lib/ttsTest", async (orig) => ({ ...(await orig<typeof import("../lib/ttsTest")>()), ttsReady: vi.fn(() => true) }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -236,6 +240,17 @@ describe("朗讀 API", () => {
     expect(calls[0].url).toBe("https://openrouter.ai/api/v1/audio/speech");
     expect((calls[0].init.headers as Record<string, string>).Authorization).toBe("Bearer 主金鑰");
     expect(calls[0].body).toMatchObject({ model: "google/gemini-3.8-flash-lite-tts", voice: "Kore" });
+  });
+
+  it("朗讀 API 還沒測試（或改了設定沒重測）：不送、不建立播放器，說明要先到設定按「測試」（SPEC §11.6）；系統語音不用測試", async () => {
+    const calls = stubSpeech();
+    vi.mocked(ttsReady).mockReturnValueOnce(false);
+    const s = mount(makeAi(LOCAL));
+    act(() => s.get().toggle("m1", "你好。"));
+    await vi.waitFor(() => expect(s.get().error).toMatch(/要先到「設定」→「🎤 語音與影片」按「測試」/));
+    expect(calls).toHaveLength(0);
+    expect(contexts).toHaveLength(0);
+    expect(s.get().current).toBeNull();
   });
 
   it("網址空白但沒有金鑰：打開設定並說明", async () => {

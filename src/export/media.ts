@@ -18,6 +18,7 @@ export function attemptMedia(store: FileStore, dir: string): AttemptMedia {
   const full = (rel: string) => joinPath(dir, rel);
   return {
     exists: (rel) => store.exists(full(rel)),
+    bytes: (rel) => store.readBytes(full(rel)),
     url: (rel) => mediaUrl(store, full(rel), videoMime(rel)),
     blob: (rel) => store.readBlob(full(rel), videoMime(rel)),
     ...(store.diskPath ? { diskPath: (rel: string) => store.diskPath!(full(rel)) } : {}),

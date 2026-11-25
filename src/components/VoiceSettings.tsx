@@ -8,8 +8,9 @@ import { isLocalUrl } from "../agent/semantic";
 import { listRerankModels } from "../agent/rerank";
 import { httpProofread, PROOF_SAMPLE, PROOF_TIMEOUT_MS, VOICE_CONTEXT } from "../agent/voiceServices";
 import { isFreeModel } from "../lib/freeModels";
-import { asrUsesAiService, DEFAULT_SETTINGS, ttsRate, ttsUsesAiService, type Settings } from "../lib/settings";
+import { asrUsesAiService, DEFAULT_ALIGN_MODEL, DEFAULT_SETTINGS, ttsRate, ttsUsesAiService, type Settings } from "../lib/settings";
 import { httpSpeech, listSpeechVoices, pickSystemVoice, systemVoices } from "../lib/tts";
+import { describeTtsTest, parseTtsTest, runTtsTest, TTS_NOT_TESTED, ttsReady } from "../lib/ttsTest";
 import { useModelList, type Msg, type Up } from "./SemanticSettings";
 
 export default function VoiceSettings(props: { s: Settings; up: Up }) {
@@ -100,9 +101,26 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
     }
   };
 
+  /** 測試（SPEC §11.6）：每個聲音唸一句範例、量每秒幾字、試對齊服務；通過了才能用朗讀 API */
+  const test = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await runTtsTest(s, { signal: AbortSignal.timeout(120_000) });
+      up("ttsTest", JSON.stringify(r));
+      setMsg(null);
+    } catch (e) {
+      setMsg({ ok: false, text: `測試失敗：${(e as Error).name === "TimeoutError" ? "2 分鐘沒有完成" : (e as Error).message}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const tested = parseTtsTest(s);
+  const ready = ttsReady(s);
+
   return (
     <fieldset className="speech-group">
-      <legend>🔊 朗讀 AI 的回覆（對話裡每一則回覆下方的「🔊 朗讀」）</legend>
+      <legend>🔊 朗讀（AI 回覆下方的「🔊 朗讀」、動畫的旁白與對話）</legend>
       <label className="inline-check">
         <input type="radio" checked={!api} onChange={() => up("ttsService", "system")} /> 系統語音：免費，用這台電腦內建的聲音（預設）
       </label>
@@ -119,6 +137,19 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
               ))}
             </select>
           </label>
+          {(["ttsSystemVoice2", "ttsSystemVoice3"] as const).map((k, i) => (
+            <label key={k}>
+              對話用的第 {i + 2} 個聲音
+              <select value={s[k]} onChange={(e) => up(k, e.target.value)}>
+                <option value="">不用</option>
+                {(voices ?? []).map((v) => (
+                  <option key={v.name} value={v.name}>
+                    {v.name}（{v.lang}）
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
           <label>
             語速
             <select value={String(ttsRate(s))} onChange={(e) => up("ttsRate", Number(e.target.value))}>
@@ -162,6 +193,24 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
             {apiVoices.msg && <span className="warn small">{apiVoices.msg.text}</span>}
           </label>
           <label>
+            這個聲音的描述（選填；做動畫對話時給 AI 分配角色用）
+            <input value={s.ttsVoiceNote} placeholder="例如：年輕女聲，清楚明亮" onChange={(e) => up("ttsVoiceNote", e.target.value)} />
+          </label>
+          <fieldset className="speech-subgroup">
+            <legend>動畫對話用的聲音（選填，最多再 2 個；AI 照描述分配角色）</legend>
+            {(
+              [
+                ["ttsVoice2", "ttsVoice2Note"],
+                ["ttsVoice3", "ttsVoice3Note"],
+              ] as const
+            ).map(([voiceKey, noteKey], i) => (
+              <span className="row" key={voiceKey}>
+                <input list="tts-voices" value={s[voiceKey]} placeholder={`第 ${i + 2} 個聲音（空白＝不用）`} onChange={(e) => up(voiceKey, e.target.value.trim())} />
+                <input value={s[noteKey]} placeholder="描述，例如：成熟男聲" onChange={(e) => up(noteKey, e.target.value)} />
+              </span>
+            ))}
+          </fieldset>
+          <label>
             語氣指示（選填）
             <input value={s.ttsInstructions} placeholder="例如：溫和清楚，適合教學" onChange={(e) => up("ttsInstructions", e.target.value)} />
           </label>
@@ -184,13 +233,52 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
           )}
         </>
       )}
+      {api && <AlignSettings s={s} up={up} />}
       <p className="row">
         <button type="button" className="btn small" onClick={() => void preview()} disabled={busy || (api && (!s.ttsModel.trim() || (!aiService && !url)))}>
           {busy ? "產生中…" : "試聽"}
         </button>
+        {api && (
+          <button type="button" className="btn small" onClick={() => void test()} disabled={busy || !s.ttsModel.trim() || (!aiService && !url)}>
+            {busy ? "測試中…" : "測試"}
+          </button>
+        )}
         <span className="muted small">{api ? "用一句範例（不用學習資料）；用上面的 AI 服務時會用它的金鑰。" : "唸一句範例。"}</span>
       </p>
+      {api && <p className={ready ? "muted small" : "warn small"}>{ready && tested ? `✅ ${describeTtsTest(tested)}` : `⚠ ${TTS_NOT_TESTED}`}</p>}
       {msg && <p className={msg.ok ? "muted small" : "warn small"}>{msg.text}</p>}
+    </fieldset>
+  );
+}
+
+/**
+ * 對齊服務（SPEC §11.6）：動畫旁白的逐字時間（強制對齊：聲音＋原稿）。空白＝用語音辨識服務的逐字時間；
+ * 都沒有時只能整句處理（照音量找停頓）
+ */
+function AlignSettings(props: { s: Settings; up: Up }) {
+  const { s, up } = props;
+  const url = (s.alignUrl ?? "").trim();
+  const external = !!url && !isLocalUrl(url);
+  return (
+    <fieldset className="speech-subgroup">
+      <legend>動畫旁白的逐字時間：對齊服務（選填）</legend>
+      <label>
+        網址（強制對齊的 /audio/alignments；空白＝用語音辨識服務的逐字時間）
+        <input value={s.alignUrl} placeholder="例如自己架的 http://127.0.0.1:7200/v1" onChange={(e) => up("alignUrl", e.target.value.trim())} />
+      </label>
+      {url && (
+        <label>
+          模型
+          <input value={s.alignModel} placeholder={DEFAULT_ALIGN_MODEL} onChange={(e) => up("alignModel", e.target.value.trim())} />
+        </label>
+      )}
+      {external && (
+        <label className="inline-check">
+          <input type="checkbox" checked={s.alignConsentUrl === url} onChange={(e) => up("alignConsentUrl", e.target.checked ? url : undefined)} />
+          <span>我同意把動畫旁白的聲音和原稿送到這個對齊服務（不是本機的服務）</span>
+        </label>
+      )}
+      <p className="muted small">讓旁白的關鍵詞剛好在畫面的那一刻說出。服務要允許跨來源請求（CORS），App 才連得上；連不上時改用語音辨識服務的逐字時間。</p>
     </fieldset>
   );
 }

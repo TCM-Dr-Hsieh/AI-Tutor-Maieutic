@@ -2,7 +2,6 @@
  * AI 家教的化學工具（SPEC §9.1.4、§9.1.6）：draw_chem、chem_check、lookup_compound。
  */
 import { describeSmiles, sameMolecule, splitComponents, type MolCheck } from "../chem/engine";
-import { CHEM_JSON_GUIDE } from "../chem/guide";
 import type { CompoundHit } from "../chem/pubchem";
 import { renderChem } from "../chem/render";
 import { checkSpec, specMolecules } from "../chem/spec";
@@ -16,8 +15,7 @@ export const CHEM_TOOL_DEFS: Record<string, ToolDef> = {
     function: {
       name: "draw_chem",
       description:
-        "畫化學圖：機構圖（彎箭頭、孤對電子、δ±、中間體方括號）、反應式、投影式（Newman、椅式、Fischer、Haworth），存成白板圖檔（可在化學編輯視窗繼續修改）。單純的反應式也可以直接在白板寫 ```reaction 區塊。完成後你會收到渲染圖，請檢查每個箭頭的起點與終點。\n" +
-        CHEM_JSON_GUIDE,
+        "畫化學圖：機構圖（彎箭頭、孤對電子、δ±、中間體方括號）、反應式、投影式（Newman、椅式、Fischer、Haworth），存成白板圖檔（可在化學編輯視窗繼續修改）。單純的反應式直接在白板寫 ```reaction 區塊。用之前先呼叫 read_tool_guide([\"chem\"]) 讀「化學機構圖指引」（化學圖 JSON 的格式、常見錯誤、範例；沒讀過時會先回傳指引、這次不畫）。完成後你會收到渲染圖，請檢查每個箭頭的起點與終點。",
       parameters: {
         type: "object",
         properties: {

@@ -60,6 +60,7 @@ import { packImageDataUrl } from "../session/lectureImages";
 import { allAttachments, removeAttachments, retryPendingRemovals } from "../attach/store";
 import type { PendingFile } from "../app/ChatAttachments";
 import { boardVideo } from "../session/boardVideo";
+import { llmLink, narrationAccess, whiteboardNarration } from "../narration/host";
 import { mentorTools, type ProfileUpdate } from "./tools";
 
 
@@ -169,6 +170,21 @@ export default function MentorView(props: MentorViewProps) {
   const attachUi = useMemo(() => attachmentUi(store, dir), [store, dir]);
   /** 白板裡的影片（SPEC §9.2）：總導師沒有「這一講」，只有電腦的影片檔、對話附件的影片、線上影片 */
   const boardVideoAccess = useMemo(() => boardVideo({ store, dir, chat: () => attRef.current?.chat ?? [] }), [store, dir]);
+  /** 動畫的旁白（SPEC §11.6）：讀這一刷 voice/ 的聲音、「🔄 配音」補上還沒配音的句子 */
+  const boardNarration = useMemo(
+    () =>
+      whiteboardNarration({
+        store,
+        dir,
+        settings: () => propsRef.current.ai.settings,
+        figures: () => attRef.current?.figures ?? {},
+        saveFigure: (path, svg) => addFigure(path, svg),
+        locked: () => busyRef.current,
+        connect: async (signal) => (await propsRef.current.ai.connect(signal, "朗讀")).llm,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [store, dir],
+  );
   useEffect(() => () => attachUi.dispose(), [attachUi]);
   /** 白板上的 PDF（SPEC §11.5）：插入的存在這一刷的 documents/，對話附件裡的直接引用 */
   const boardPdfAccess = useMemo(
@@ -356,6 +372,8 @@ export default function MentorView(props: MentorViewProps) {
       getFigure: (path) => attRef.current?.figures[path],
       svgToPng: (svg) => svgToPngDataUrl(stillFigureSvg(svg)),
       generateImage: () => Promise.reject(new Error("學習總導師不產圖")),
+      // 動畫的旁白（SPEC §11.6）：存進這個對話的 voice/
+      narration: narrationAccess({ store, dir, settings: () => propsRef.current.ai.settings, figures: () => attRef.current?.figures ?? {}, signal: llm.signal, ai: llmLink(llm) }),
       getLineSources: () => guard().currentBlame().map((b) => b.source),
       // 插入影片（SPEC §9.2）：學習包、別刷附件的影片複製進這個對話的 media/
       videoFile: async (storePath) => {
@@ -685,6 +703,7 @@ export default function MentorView(props: MentorViewProps) {
           video={boardVideoAccess}
           pdf={boardPdfAccess}
           voice={voice}
+          narration={boardNarration}
           onChange={onBoardChange}
           onReady={onBoardReady}
         />

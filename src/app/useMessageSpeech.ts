@@ -17,6 +17,8 @@ import { ensureActive } from "../agent/openrouter";
 import { currentVoiceSettings, ttsTarget, voiceGuard } from "../attach/voiceGuard";
 import { ttsRate, ttsUsesAiService, type Settings } from "../lib/settings";
 import { SpeechPlayer } from "../lib/speechPlayer";
+import { TTS_NOT_TESTED, ttsReady } from "../lib/ttsTest";
+import { takeSound } from "../lib/soundGate";
 import { fetchSpeech, pickSystemVoice, SETTINGS_CHANGED, SpeechError, speechTextFromMarkdown, splitSpeech, systemVoices, type SpeechApiConfig, type SpeechAudio } from "../lib/tts";
 
 /** 唸過的聲音（這次開著 App 的期間；最多記幾則、最多多少位元組） */
@@ -88,9 +90,12 @@ export function useMessageSpeech(ai: AiAccess): MessageSpeechState {
       const s = currentVoiceSettings() ?? aiRef.current.settings;
       const controller = new AbortController();
       let player: SpeechPlayer | null = null;
+      /** 同一時間只播一個有聲音的東西（動畫的旁白開始播時，這裡停；SPEC §11.6） */
+      let release = () => {};
       const handle = {
         id,
         stop: () => {
+          release();
           controller.abort();
           if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
           player?.close();
@@ -98,8 +103,14 @@ export function useMessageSpeech(ai: AiAccess): MessageSpeechState {
       };
       run.current = handle;
       setCurrent(id);
+      release = takeSound({
+        stop: () => {
+          if (run.current === handle) stop();
+        },
+      });
       const active = () => run.current === handle && !controller.signal.aborted;
       const finish = (message?: string) => {
+        release();
         if (run.current !== handle) return;
         run.current = null;
         setCurrent(null);
@@ -131,6 +142,8 @@ export function useMessageSpeech(ai: AiAccess): MessageSpeechState {
       }
 
       // ---- API ----
+      // 要先在設定按「測試」通過（網址、模型、金鑰、聲音改了要重測；SPEC §11.6）
+      if (!ttsReady(s)) return finish(TTS_NOT_TESTED);
       // 播放器在按下去的當下建立（瀏覽器只讓使用者點了之後的網頁出聲音）
       if (typeof AudioContext === "undefined") return finish("這個環境不能播放聲音，可以改用系統語音。");
       const ctx = speechContext();

@@ -111,14 +111,30 @@ function prefixIds(root: Element, prefix: string): void {
   }
 }
 
+/** 有旁白的動畫（SPEC §11.6）：控制列多一個「🔊 有旁白播放」、圖下面一行字幕、還沒配音時的「🔄 配音」 */
+export interface NarrationControl {
+  /** 幾句還沒配音（朗讀 API 存不到聲音的；播放時用系統語音） */
+  pending: number;
+  /** 實際查一次：還沒配音的，加上聲音檔不見了的（被清掉、復原回舊圖；第二次複查） */
+  checkPending?(): Promise<number>;
+  /** 從頭播一次（要在按下去的當下呼叫）；ended 的 held：自然播完、停在最後一格 */
+  play(svg: SVGSVGElement, ui: { caption(text: string): void; ended(message?: string, held?: boolean): void }): { stop(): void; pause(): void; resume(): void };
+  /** 補上還沒配音的句子；回傳說明（null＝都補上了） */
+  redub?(): Promise<string | null>;
+}
+
 /**
  * ⏸ 暫停／▶ 播放、⟲ 重播。裡面的 <svg>（公式）也一起控制：Chrome 裡每個 <svg> 有自己的時鐘，
- * 外層的暫停、重播管不到（實測；第 32 輪：移動的公式標籤按了暫停還在動、重播時沒有回到開頭）
+ * 外層的暫停、重播管不到（實測；第 32 輪：移動的公式標籤按了暫停還在動、重播時沒有回到開頭）。
+ * 有旁白時（SPEC §11.6）：「🔊 有旁白播放」從頭播一次；播的時候暫停、繼續一起控制聲音，重播改成不出聲重播
  */
-export function animationControls(svg: SVGSVGElement): HTMLElement {
+export function animationControls(svg: SVGSVGElement, narration?: NarrationControl | null): HTMLElement {
   const clocks = () => [svg, ...Array.from(svg.querySelectorAll("svg"))];
+  const wrap = document.createElement("div");
   const bar = document.createElement("div");
   bar.className = "cm-anim-controls";
+  wrap.appendChild(bar);
+  let voice: { stop(): void; pause(): void; resume(): void } | null = null;
   const button = (title: string, run: () => void) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -139,14 +155,19 @@ export function animationControls(svg: SVGSVGElement): HTMLElement {
     toggle.setAttribute("aria-pressed", String(paused));
   };
   const toggle = button("暫停動畫", () => {
-    for (const s of clocks()) {
-      if (paused) s.unpauseAnimations();
-      else s.pauseAnimations();
-    }
+    if (voice) {
+      if (paused) voice.resume();
+      else voice.pause();
+    } else
+      for (const s of clocks()) {
+        if (paused) s.unpauseAnimations();
+        else s.pauseAnimations();
+      }
     paused = !paused;
     show();
   });
   const replay = button("從頭播放", () => {
+    voice?.stop();
     for (const s of clocks()) {
       s.setCurrentTime(0);
       s.unpauseAnimations();
@@ -156,5 +177,67 @@ export function animationControls(svg: SVGSVGElement): HTMLElement {
   });
   replay.textContent = "⟲ 重播";
   show();
-  return bar;
+  if (!narration) return wrap;
+
+  // ---- 旁白（SPEC §11.6）----
+  const caption = document.createElement("div");
+  caption.className = "cm-anim-caption";
+  caption.setAttribute("aria-live", "polite");
+  const note = document.createElement("div");
+  note.className = "cm-anim-note";
+  const speak = button("有旁白、從頭播一次", () => {
+    if (voice) return voice.stop();
+    paused = false;
+    show();
+    note.textContent = "";
+    voice = narration.play(svg, {
+      caption: (text) => {
+        caption.textContent = text;
+      },
+      ended: (message, held) => {
+        voice = null;
+        caption.textContent = "";
+        // 自然播完：停在最後一格，按鈕是「▶ 播放」（按一次就繼續；第二次複查 P3：原本顯示暫停，要按兩次）
+        paused = !!held;
+        speak.textContent = "🔊 有旁白播放";
+        show();
+        if (message) note.textContent = message;
+      },
+    });
+    speak.textContent = "⏹ 停止旁白";
+  });
+  speak.textContent = "🔊 有旁白播放";
+  bar.insertBefore(speak, bar.firstChild);
+  wrap.appendChild(caption);
+  let redub: HTMLButtonElement | null = null;
+  /** 按過「🔄 配音」就換一代：之前開始的缺檔檢查晚回來時不採用（第三次複查 P3：原本把「已經配好音了」改回還沒配音） */
+  let generation = 0;
+  /** 顯示還沒配音的句數與「🔄 配音」 */
+  const showPending = (n: number) => {
+    if (n <= 0) return;
+    note.textContent = `還沒配音 ${n} 句（先用系統語音唸）`;
+    if (!narration.redub || redub) return;
+    const b = (redub = button("補上還沒配音的句子", async () => {
+      generation++;
+      b.disabled = true;
+      b.textContent = "配音中…";
+      const msg = await narration.redub!().catch((e: unknown) => (e as Error).message);
+      if (msg) {
+        note.textContent = msg;
+        b.disabled = false;
+        b.textContent = "🔄 配音";
+      } else {
+        note.textContent = "已經配好音了。";
+        b.remove();
+        redub = null;
+      }
+    }));
+    b.textContent = "🔄 配音";
+  };
+  showPending(narration.pending);
+  // 聲音檔不見了的句子也算還沒配音（實際查過才知道）
+  const asked = generation;
+  void narration.checkPending?.().then((n) => generation === asked && n > narration.pending && showPending(n), () => undefined);
+  wrap.appendChild(note);
+  return wrap;
 }

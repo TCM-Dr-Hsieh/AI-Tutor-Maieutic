@@ -21,6 +21,10 @@
 import { readFigureMeta, stripFigureMeta } from "../figure/svgFile";
 import { parsePdfHref } from "../pdf/documents";
 import { isAnimatedFigure } from "../figure/animate";
+import { figureNarration } from "../narration/control";
+import { buildNarration, captionText, mixTrack, narrationVtt } from "../narration/render";
+import { loadLine, type VoiceStore } from "../narration/synth";
+import { pcmToWavFile } from "../narration/audio";
 import { hasTimeRange, linkSafeUrl, onlineOpen, rangeText, videoRefOf, type VideoRef } from "../figure/video";
 import { linkTextOf, markdownSpans, normalizeNewlines, type MarkdownSpan } from "../lib/markdown";
 import { codeBlocks } from "../pack/markdown";
@@ -40,6 +44,8 @@ export interface ExportRenderer {
 /** 這一刷資料夾裡的影片（白板影片、影片附件）：路徑相對於這一刷的資料夾 */
 export interface ExportMedia {
   exists(rel: string): Promise<boolean>;
+  /** 讀整個檔案（動畫旁白的聲音，voice/；SPEC §11.6）。沒有時旁白只匯出旁白稿 */
+  bytes?(rel: string): Promise<Uint8Array>;
   /** 播放網址（截圖用）；用完 release */
   url(rel: string): Promise<{ url: string; release(): void }>;
 }
@@ -251,6 +257,36 @@ export async function transformNote(
     }
     return { shown, source: `images/_source/${base}.svg` };
   };
+  /**
+   * 有旁白的動畫（SPEC §11.6）：旁白稿（一行一句，對話加角色名）；聲音都存好時再附一個合成好的旁白音檔（照播放時的時間）
+   * 與字幕檔（.vtt）。音檔不會和動畫自動同步。沒有旁白回傳 null
+   */
+  const narrationOut = async (path: string): Promise<string | null> => {
+    const n = figureNarration(figures[path]);
+    if (!n) return null;
+    const base = path.replace(/^figures\//, "").replace(/\.svg$/i, "");
+    const script = ["> **🔊 旁白**", ...n.lines.map((l) => `> - ${escapeLinkText(captionText(l))}`)].join("\n");
+    const keys = n.audio?.engine === "api" ? n.audio.lines.map((l) => l.key) : [];
+    if (!keys.length || keys.some((k) => !k) || !media?.bytes) return script;
+    const store: VoiceStore = {
+      read: async (name) => ((await media.exists(`voice/${name}`).catch(() => false)) ? media.bytes!(`voice/${name}`) : null),
+      write: async () => undefined,
+      list: async () => [],
+      remove: async () => undefined,
+    };
+    const loaded = await Promise.all(keys.map((k) => loadLine(store, k!)));
+    if (loaded.some((x) => !x)) return script;
+    const built = buildNarration(
+      n.lines,
+      loaded.map((x) => ({ pcm: x!.pcm, chars: x!.words.chars })),
+    );
+    const wav = `images/${base}-narration.wav`;
+    const vtt = `images/${base}-narration.vtt`;
+    files.push({ path: wav, data: pcmToWavFile(mixTrack(built.clips)) });
+    files.push({ path: vtt, data: narrationVtt(n.lines, built.plan.lines) });
+    const audio = obsidian ? `![[${obsidianPath(wav)}]]\n[字幕](<${obsidianPath(vtt)}>)` : `🔊 [旁白音檔](${linkPath(wav)})（[字幕](${linkPath(vtt)})）`;
+    return `${audio}（不會和動畫自動同步，按播放跟著看）\n\n${script}`;
+  };
   /** 這一刷的一支本機影片匯出後的位置（第一次用到時決定、排進要複製的清單）；找不到回傳 null */
   const videoTargetOf = async (src: string): Promise<string | null> => {
     let target = videoTarget.get(src);
@@ -331,6 +367,11 @@ export async function transformNote(
       const meta = readFigureMeta(figures[fig!]);
       const from = meta?.origin === "page" && meta.from?.kind === "pdf" ? meta.from : null;
       const whole = lines[sp.line]?.trim() === lines[sp.line]?.slice(sp.from, sp.to).trim();
+      // 有旁白的動畫（SPEC §11.6）：自成一行時，下面附旁白音檔、字幕檔與旁白稿
+      if (whole && !sp.inTable) {
+        const narration = await narrationOut(fig!);
+        if (narration) return { text: shown, after: narration };
+      }
       if (from && whole && !sp.inTable) {
         const to = await pdfTargetOf(from.path, from.name);
         if (to) {
@@ -464,8 +505,9 @@ export async function transformNote(
       last = sp.to;
     }
     out.push(result + line.slice(last));
-    // PDF 頁面圖片下面的原頁連結：另起一行（同一行的影片位置已經記好，後面的行號照實際的算）
-    if (after.length) out.push("", ...after);
+    // PDF 頁面圖片下面的原頁連結、動畫的旁白：另起一行（同一行的影片位置已經記好，後面的行號照實際的算；
+    // 旁白有好幾行，拆成一行一個，之後影片的行號才對得上）
+    if (after.length) out.push("", ...after.flatMap((a) => a.split("\n")));
   }
   return { text: out.join("\n"), files, videos, pdfs, missing, unconverted };
 }

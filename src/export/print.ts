@@ -12,6 +12,8 @@ import { applyRedPen, printHtml } from "./redPen";
 import { onlineOpen, rangeText, type VideoRef } from "../figure/video";
 import { posterFrame } from "../figure/videoFrames";
 import { isAnimatedFigure, stillFigureSvg } from "../figure/animate";
+import { figureNarration } from "../narration/control";
+import { captionText } from "../narration/render";
 
 export interface PrintOptions {
   pack: Pick<PackJson, "title">;
@@ -140,7 +142,7 @@ export async function buildPrintRoot(o: PrintOptions): Promise<{ root: HTMLEleme
       };
       // 紅筆直接顯示紅色，旁註列在白板後面
       const rp = applyRedPen(it.attempt.markdown, it.attempt.annotations, "print");
-      const board = it.attempt.markdown.trim() ? printHtml(renderMarkdown(rp.markdown, resolve)) : `<p class="pr-empty">（白板是空的）</p>`;
+      const board = it.attempt.markdown.trim() ? withNarrationScripts(printHtml(renderMarkdown(rp.markdown, resolve)), it.attempt.figures) : `<p class="pr-empty">（白板是空的）</p>`;
       const notes = rp.notes.length
         ? `<section class="pr-rp-notes"><h3>🖍 紅筆批改</h3><ol>${rp.notes.map((x) => `<li value="${x.n}">${escapeHtml(x.text.replace(/^🖍 /, ""))}</li>`).join("")}</ol></section>`
         : "";
@@ -198,4 +200,20 @@ export async function printToPdf(title: string, path: string | null): Promise<"s
   } finally {
     document.documentElement.classList.remove("printing");
   }
+}
+
+/** PDF：有旁白的動畫（SPEC §11.6），四格圖下面附旁白稿（一行一句，對話加角色名） */
+export function withNarrationScripts(html: string, figures: Record<string, string>): string {
+  if (!Object.values(figures).some((svg) => figureNarration(svg))) return html;
+  const box = document.createElement("div");
+  box.innerHTML = html;
+  for (const img of Array.from(box.querySelectorAll<HTMLImageElement>("img[data-path]"))) {
+    const n = figureNarration(figures[img.getAttribute("data-path") ?? ""]);
+    if (!n) continue;
+    const script = document.createElement("div");
+    script.className = "pr-narration";
+    script.innerHTML = `<b>🔊 旁白</b><ul>${n.lines.map((l) => `<li>${escapeHtml(captionText(l))}</li>`).join("")}</ul>`;
+    img.after(script);
+  }
+  return box.innerHTML;
 }

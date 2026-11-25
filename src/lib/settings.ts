@@ -61,6 +61,23 @@ export interface Settings {
   ttsKey: string;
   /** 同意把要朗讀的文字送到的外部服務網址（本機不用同意） */
   ttsConsentUrl?: string;
+  /** 主要聲音（旁白）的描述（選填；做動畫對話時給 AI 分配角色用，SPEC §11.6） */
+  ttsVoiceNote: string;
+  /** 動畫對話用的第 2、3 個聲音與描述（朗讀 API；空白＝不用） */
+  ttsVoice2: string;
+  ttsVoice2Note: string;
+  ttsVoice3: string;
+  ttsVoice3Note: string;
+  /** 動畫對話用的第 2、3 個系統語音（空白＝不用；只有一個聲音時各角色用不同的音高） */
+  ttsSystemVoice2: string;
+  ttsSystemVoice3: string;
+  /** 朗讀 API 的測試結果（JSON，lib/ttsTest.ts 的 TtsTestResult）；網址、模型、金鑰、聲音改了就不算數（SPEC §11.6） */
+  ttsTest: string;
+  /** 對齊服務（強制對齊：聲音＋原稿 → 逐字時間，SPEC §11.6）；空白＝用語音辨識服務的逐字時間 */
+  alignUrl: string;
+  alignModel: string;
+  /** 同意把旁白的聲音與原稿送到的外部對齊服務網址（本機不用同意） */
+  alignConsentUrl?: string;
   /** LLM 校稿（預設關閉）：AI 語音辨識的結果再請 LLM 參考前後文修正聽錯的字；OpenAI 相容的 /chat/completions */
   proofEnabled: boolean;
   proofUrl: string;
@@ -151,6 +168,16 @@ export const DEFAULT_SETTINGS: Settings = {
   ttsVoice: "Kore",
   ttsInstructions: "",
   ttsKey: "",
+  ttsVoiceNote: "",
+  ttsVoice2: "",
+  ttsVoice2Note: "",
+  ttsVoice3: "",
+  ttsVoice3Note: "",
+  ttsSystemVoice2: "",
+  ttsSystemVoice3: "",
+  ttsTest: "",
+  alignUrl: "",
+  alignModel: "",
   proofEnabled: false,
   proofUrl: SEMANTIC_DEFAULTS.baseUrl,
   proofModel: "",
@@ -289,6 +316,46 @@ export function asrCustomConfig(s: Settings): VoiceServiceConfig | null {
 export function ttsUsesAiService(s: Pick<Settings, "ttsUrl" | "baseUrl">): boolean {
   const url = (s.ttsUrl ?? "").trim();
   return !url || sameUrl(url, s.baseUrl ?? "");
+}
+
+/** 動畫旁白可用的一個聲音（SPEC §11.6） */
+export interface CastVoice {
+  /** 聲音名稱（系統語音是名字；空白＝服務預設或自動挑） */
+  voice: string;
+  /** 使用者寫的描述（例如「成熟男聲」） */
+  note: string;
+}
+
+/**
+ * 動畫旁白與對話可用的聲音：第 1 個是主要聲音（旁白），再來是對話用的第 2、3 個（空白、重複的不算）。
+ * 朗讀 API 用 ttsVoice／ttsVoice2／ttsVoice3，系統語音用 ttsSystemVoice／ttsSystemVoice2／ttsSystemVoice3
+ */
+export function ttsCastVoices(s: Settings): CastVoice[] {
+  const api = s.ttsService === "api";
+  const rows: CastVoice[] = api
+    ? [
+        { voice: (s.ttsVoice ?? "").trim(), note: (s.ttsVoiceNote ?? "").trim() },
+        { voice: (s.ttsVoice2 ?? "").trim(), note: (s.ttsVoice2Note ?? "").trim() },
+        { voice: (s.ttsVoice3 ?? "").trim(), note: (s.ttsVoice3Note ?? "").trim() },
+      ]
+    : [
+        { voice: (s.ttsSystemVoice ?? "").trim(), note: "" },
+        { voice: (s.ttsSystemVoice2 ?? "").trim(), note: "" },
+        { voice: (s.ttsSystemVoice3 ?? "").trim(), note: "" },
+      ];
+  const out: CastVoice[] = [rows[0]];
+  for (const r of rows.slice(1)) if (r.voice && !out.some((o) => o.voice === r.voice)) out.push(r);
+  return out;
+}
+
+/** 預設的對齊模型（自己架的 Qwen3 強制對齊） */
+export const DEFAULT_ALIGN_MODEL = "qwen3-forced-aligner-0.6b";
+
+/** 對齊服務（SPEC §11.6）：網址有填時回傳（沒有金鑰欄：對齊服務通常是自己架的）；有沒有同意另外看 voiceServiceConsented */
+export function alignConfig(s: Settings): VoiceServiceConfig | null {
+  const url = (s.alignUrl ?? "").trim();
+  if (!url) return null;
+  return { baseUrl: url, model: (s.alignModel ?? "").trim() || DEFAULT_ALIGN_MODEL };
 }
 
 /** 系統語音的語速：0.5～2 */

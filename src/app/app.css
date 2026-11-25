@@ -1490,6 +1490,16 @@ button.project-fold:hover {
 .pr-empty {
   color: #888;
 }
+/* 動畫的旁白稿（SPEC §11.6）：四格圖下面 */
+.pr-narration {
+  font-size: calc(12px * var(--font-scale));
+  color: #444;
+  margin: 2px 0 8px;
+}
+.pr-narration ul {
+  margin: 2px 0 0;
+  padding-left: 1.4em;
+}
 .pr-rp {
   color: #d22;
 }
@@ -1990,6 +2000,21 @@ body.resizing-v canvas {
 .speech-group legend {
   font-size: calc(13px * var(--font-scale));
   padding: 0 4px;
+}
+/* 朗讀設定裡的小組：動畫對話用的聲音、對齊服務（SPEC §11.6） */
+.speech-subgroup {
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  padding: 4px 8px 6px;
+  margin: 6px 0;
+}
+.speech-subgroup legend {
+  font-size: calc(12px * var(--font-scale));
+  padding: 0 4px;
+}
+.speech-subgroup .row input {
+  flex: 1;
+  min-width: 0;
 }
 
 /* ---- 🎨 外觀（SPEC §7.5）---- */

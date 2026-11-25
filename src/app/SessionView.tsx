@@ -99,6 +99,7 @@ import { loadQuickRecords } from "../session/analytics";
 import { quickLectureImages, quickResourceImage } from "../quick/images";
 import QuickNotesHeader from "../quick/QuickNotesHeader";
 import { boardVideo } from "../session/boardVideo";
+import { llmLink, narrationAccess, whiteboardNarration } from "../narration/host";
 import { attachmentUi, renderPdfPageForAi, savePending, videoAsr, voiceAccess } from "../attach/browser";
 import { videoViewer } from "../session/videoView";
 import { attachmentAccess, attachmentFileNames, turnAttachments, withAttachmentNames } from "../attach/agent";
@@ -539,6 +540,8 @@ export default function SessionView(props: SessionViewProps) {
         generateImage: async () => {
           throw new Error("開發入口不產圖");
         },
+        // 動畫的旁白（另外的朗讀服務才能用；上面的 AI 服務要這一輪連上，開發入口沒有）
+        narration: narrationAccess({ store, dir, settings: () => propsRef.current.ai.settings, figures: () => attRef.current?.figures ?? {} }),
       };
       return executeTool(name, args, host, { mode: "teach", boardEdits: 0 });
     };
@@ -568,6 +571,21 @@ export default function SessionView(props: SessionViewProps) {
   const boardVideoAccess = useMemo(
     () => boardVideo({ store, dir, chat: () => attRef.current?.chat ?? [], pack: pack ? { projectId, json: pack, node: session.node } : undefined }),
     [store, dir, projectId, pack, session.node],
+  );
+  /** 動畫的旁白（SPEC §11.6）：讀這一刷 voice/ 的聲音、「🔄 配音」補上還沒配音的句子 */
+  const boardNarration = useMemo(
+    () =>
+      whiteboardNarration({
+        store,
+        dir,
+        settings: () => propsRef.current.ai.settings,
+        figures: () => attRef.current?.figures ?? {},
+        saveFigure: (path, svg) => addFigure(path, svg),
+        locked: () => busyRef.current,
+        connect: async (signal) => (await propsRef.current.ai.connect(signal, "朗讀")).llm,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [store, dir],
   );
 
   /** 白板上的 PDF（SPEC §11.5）：插入的存在這一刷的 documents/，對話附件裡的直接引用 */
@@ -637,6 +655,8 @@ export default function SessionView(props: SessionViewProps) {
         return r;
       },
       boardVideoPath: (rel) => boardVideoAccess.boardVideoPath(rel),
+      // 動畫的旁白（SPEC §11.6）：合成、對齊、存進這一刷的 voice/；用上面的 AI 服務朗讀時用這一輪連上的
+      narration: narrationAccess({ store, dir, settings: () => ai.settings, figures: () => attRef.current?.figures ?? {}, signal: llm.signal, ai: llmLink(llm) }),
       // 從講義插入圖片：路徑相對於這一講（或學習包內的完整路徑）；快速學習是共用資源的圖（/chapter/resources/<檔名>）。點陣圖縮到長邊 1600
       lectureImage: async (ref) => {
         let hit: { path: string; caption: string; src: string } | null = null;
@@ -1535,6 +1555,7 @@ export default function SessionView(props: SessionViewProps) {
           video={boardVideoAccess}
           pdf={boardPdfAccess}
           voice={voice}
+          narration={boardNarration}
           onChange={onBoardChange}
           onReady={onBoardReady}
         />

@@ -11,7 +11,9 @@ import { hydrate, renderMarkdown } from "../lib/markdown";
 import { parseChemTex } from "../lib/chemEquation";
 import { figureMarkdown, newFigurePath, readFigureMeta } from "../figure/svgFile";
 import { figureAnimationSeconds, isAnimatedFigure } from "../figure/animate";
-import { inlineAnimation } from "../figure/animPlayer";
+import { animationControls, inlineAnimation } from "../figure/animPlayer";
+import { narrationControl, type WhiteboardNarration } from "../narration/control";
+import { DEFAULT_SETTINGS } from "../lib/settings";
 import type { CompoundHit } from "../chem/pubchem";
 import FigureEditor, { type FigureAi } from "../figure/FigureEditor";
 import MathDialog, { type MathResult } from "./MathDialog";
@@ -92,6 +94,8 @@ export interface WhiteboardProps {
   voice?: VoiceAccess;
   /** 白板上的 PDF（SPEC §11.5）：插入、打開原頁；沒給時不顯示「📄 插入 PDF」 */
   pdf?: WhiteboardPdf;
+  /** 動畫的旁白（SPEC §11.6）：讀這一刷 voice/ 的聲音、補配音；沒給時旁白用系統語音現唸 */
+  narration?: WhiteboardNarration;
 }
 
 
@@ -132,6 +136,8 @@ export default function Whiteboard(p: WhiteboardProps) {
           const svg = propsRef.current.getFigure(path);
           return svg && isAnimatedFigure(svg) ? inlineAnimation(svg) : null;
         },
+        // 有旁白的動畫（SPEC §11.6）：「🔊 有旁白播放」、字幕、「🔄 配音」
+        narration: (path) => narrationControl(path, (x) => propsRef.current.getFigure(x), propsRef.current.narration, DEFAULT_SETTINGS),
         // 📷 截圖到白板（SPEC §11.5）：截下這個時間點的畫面，開裁切視窗，放在影片下面
         videoSnapshot: (src, time, after) => {
           const video = propsRef.current.video;
@@ -245,6 +251,8 @@ export default function Whiteboard(p: WhiteboardProps) {
   useEffect(() => {
     if (!readMode || !readRef.current) return;
     void hydrate(readRef.current);
+    // 有旁白的動畫（SPEC §11.6）：換成內嵌的 SVG 與控制列（「🔊 有旁白播放」、字幕）；圖被拿掉時旁白自己停
+    hydrateNarratedAnimations(readRef.current, (x) => propsRef.current.getFigure(x), propsRef.current.narration);
     // 影片：換成播放器；離開閱讀模式或內容改變時釋放
     return hydrateVideos(readRef.current, { media: (path) => propsRef.current.video?.media(path) ?? Promise.resolve(null) });
   }, [readHtml, readMode]);
@@ -736,4 +744,19 @@ function RedPenPanel(props: { redPen: WhiteboardRedPen; text: string; visible: b
       )}
     </div>
   );
+}
+
+/** 閱讀模式：有旁白的動畫換成內嵌的 SVG 與控制列（沒有旁白的動畫照舊用 <img> 自動播放） */
+function hydrateNarratedAnimations(root: HTMLElement, getFigure: (path: string) => string | undefined, access: WhiteboardNarration | undefined): void {
+  for (const img of Array.from(root.querySelectorAll<HTMLImageElement>("img[data-path]"))) {
+    const path = img.getAttribute("data-path") ?? "";
+    const control = narrationControl(path, getFigure, access, DEFAULT_SETTINGS);
+    const svg = control ? inlineAnimation(getFigure(path) ?? "") : null;
+    if (!control || !svg) continue;
+    svg.setAttribute("aria-label", img.alt || "動畫");
+    const box = document.createElement("div");
+    box.className = "read-anim";
+    box.append(svg, animationControls(svg, control));
+    img.replaceWith(box);
+  }
 }
