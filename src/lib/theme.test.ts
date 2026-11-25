@@ -85,7 +85,17 @@ describe("色調", () => {
     const highlight = board.slice(at, board.indexOf("]);", at));
     expect(highlight).not.toMatch(/color: "var\(--accent/);
     expect(highlight).toContain("{ tag: t.link, color: BOARD_LINK }");
-    expect(css).toMatch(/\.board-host > \.cm-editor \.cm-line\.cm-activeLine \{\n {2}background: var\(--accent-wash\);/);
+    // 半透明（2026-11-26：不透明時蓋住選取，選同一行裡的字時看不到）；最後一個 background 是跟著主色的
+    expect(css).toMatch(/\.board-host > \.cm-editor \.cm-line\.cm-activeLine \{[^}]*background: color-mix\(in srgb, var\(--accent\) 4%, transparent\);\n\}/);
+  });
+
+  it("白板：選取的底色跟著主色（有焦點時比較深），選擇器比 CodeMirror 內建的更具體", () => {
+    expect(css).toMatch(
+      /\.board-host > \.cm-editor \.cm-scroller > \.cm-selectionLayer \.cm-selectionBackground \{[^}]*background: color-mix\(in srgb, var\(--accent\) 16%, transparent\);\n\}/,
+    );
+    expect(css).toMatch(
+      /\.board-host > \.cm-editor\.cm-focused > \.cm-scroller > \.cm-selectionLayer \.cm-selectionBackground \{[^}]*background: color-mix\(in srgb, var\(--accent\) 28%, transparent\);\n\}/,
+    );
   });
 });
 

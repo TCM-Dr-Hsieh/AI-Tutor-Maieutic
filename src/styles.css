@@ -806,8 +806,12 @@ code,
   font-size: 1.15em;
   vertical-align: baseline;
 }
+/* 紅筆旁註上下的間距放在外層的內距：不能用上下 margin（CodeMirror 量高度時不算，下面的字會越來越偏；redPen.ts 的 NotesWidget） */
+.cm-rp-notes-outer {
+  padding: 2px 0 8px;
+}
 .cm-rp-notes {
-  margin: 2px 0 8px 4px;
+  margin-left: 4px;
   padding: 2px 0 2px 12px;
   border-left: 2px solid var(--redpen);
   font-family: var(--kai);
@@ -1008,7 +1012,20 @@ code,
 /* 游標所在行的淡底色跟著主色（編輯時的提示，不是白板內容）。
    CodeMirror 內建的樣式（.ͼ2 .cm-activeLine，淺藍）比這裡晚加進頁面，優先權一樣時會蓋掉這裡，所以選擇器要更具體 */
 .board-host > .cm-editor .cm-line.cm-activeLine {
-  background: var(--accent-wash);
+  /* 半透明（和 --accent-wash 看起來一樣）：CodeMirror 把選取的底色畫在文字後面，這一行的底色不透明時會整個蓋住選取，
+     選同一行裡的字時完全看不到（2026-11-26 使用者回報）。前一行是不支援 color-mix 時的備援 */
+  background: rgba(43, 103, 204, 0.04);
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+/* 選取的底色：跟著色調的主色，比 CodeMirror 預設的淡紫灰（#d7d4f0）明顯；沒有焦點時淡一點。
+   選擇器比 CodeMirror 內建的（.ͼ1.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground）更具體 */
+.board-host > .cm-editor .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background: rgba(43, 103, 204, 0.16);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.board-host > .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background: rgba(43, 103, 204, 0.28);
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 .cm-source-gutter .cm-gutterElement {
   padding: 0 2px;
@@ -1044,9 +1061,12 @@ code,
 .cm-inline-math:hover {
   background: var(--accent-soft);
 }
+/* 區塊之間的間距放在外層的內距：不能用 margin（CodeMirror 量高度時不算，下面的字會越來越偏；livePreview.ts 的 outerBlock） */
+.cm-preview-outer {
+  padding: 4px 0;
+}
 .cm-preview-block {
   position: relative;
-  margin: 4px 0;
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px dashed transparent;

@@ -121,6 +121,24 @@ function keepRendered(view: EditorView, key: string, wrap: HTMLElement, el: HTML
 
 type WithDestroy = HTMLElement & { _destroy?: () => void };
 
+/**
+ * 區塊的外層：上下用內距留出和區塊之間的間距，不用 margin（CodeMirror 量區塊的高度時不算 margin，每多一個區塊，下面的字就比
+ * 它記的位置多往下 8px，點擊點到下一行、左邊的來源標記也跟著歪；2026-11-26 使用者回報）。
+ * 區塊畫好之後才變高（大圖慢慢載入、字型晚一點載入）時請 CodeMirror 重新量（它只看得到 DOM 的變動，看不到圖片載入）
+ */
+function outerBlock(view: EditorView, inner: WithDestroy): HTMLElement {
+  const outer: WithDestroy = document.createElement("div");
+  outer.className = "cm-preview-outer";
+  outer.appendChild(inner);
+  const resize = typeof ResizeObserver === "function" ? new ResizeObserver(() => view.requestMeasure()) : null;
+  resize?.observe(inner);
+  outer._destroy = () => {
+    resize?.disconnect();
+    inner._destroy?.();
+  };
+  return outer;
+}
+
 class BlockWidget extends WidgetType {
   /** key：區塊的編號（blocksField：跟著這個區塊的文字走，內容改了才換；見 rendered） */
   constructor(
@@ -136,7 +154,7 @@ class BlockWidget extends WidgetType {
   toDOM(view: EditorView): HTMLElement {
     const b = this.block;
     const handlers = view.state.facet(previewHandlers);
-    if (b.kind === "video") return videoDOM(view, b, handlers, this.key);
+    if (b.kind === "video") return outerBlock(view, videoDOM(view, b, handlers, this.key));
     const wrap: WithDestroy = document.createElement("div");
     wrap.className = `cm-preview-block cm-preview-${b.kind}`;
     const body = takeRendered(view, this.key) ?? renderBody(view, b, handlers);
@@ -199,7 +217,7 @@ class BlockWidget extends WidgetType {
         });
       }
     }
-    return wrap;
+    return outerBlock(view, wrap);
   }
   ignoreEvent(): boolean {
     return true;

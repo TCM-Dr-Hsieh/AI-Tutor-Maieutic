@@ -18,6 +18,7 @@ import { lineChanges, plannedChanges, type LineEditPlan } from "../lib/lineOps";
 import { livePreview, previewEnabled, scanBlocks, type PreviewHandlers } from "./livePreview";
 import { parseVideoLine } from "../figure/video";
 import { findMark, flashRedPen, redPen, setRedPenMarks, setRedPenVisible, type RedPenHandlers } from "./redPen";
+import { remeasureOnResize } from "./remeasure";
 import { findReplace, openFindReplace, refreshSearchPanel } from "./findReplace";
 import type { RedPenMark } from "../session/annotations";
 import type { UndoSnapshot } from "../session/types";
@@ -258,6 +259,8 @@ export class BoardController {
           this.lock.of([]),
           livePreview(opts.handlers),
           redPen(opts.redPen ?? { dismiss: () => {} }),
+          // 改字級等讓內容區變大變小時請 CodeMirror 重新量（不然點擊、來源標記對不準）
+          remeasureOnResize,
           EditorView.updateListener.of((u) => {
             if (u.docChanged) this.mapTracked(u.changes);
             if (u.transactions.length) this.handleTransactions(u.transactions);

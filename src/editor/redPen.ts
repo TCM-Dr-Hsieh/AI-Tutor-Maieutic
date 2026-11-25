@@ -106,8 +106,13 @@ class NotesWidget extends WidgetType {
       row.appendChild(btn);
       wrap.appendChild(row);
     }
-    wrap.addEventListener("mousedown", (e) => e.preventDefault());
-    return wrap;
+    // 上下的間距放在外層的內距，不用 margin：CodeMirror 量區塊的高度時不算 margin，每多一組旁註，下面的字就比它記的位置
+    // 多往下 10px，點擊、左邊的來源標記都對不準（2026-11-26，和預覽區塊的 outerBlock 同一個問題）
+    const outer = document.createElement("div");
+    outer.className = "cm-rp-notes-outer";
+    outer.appendChild(wrap);
+    outer.addEventListener("mousedown", (e) => e.preventDefault());
+    return outer;
   }
   ignoreEvent(): boolean {
     return true;
