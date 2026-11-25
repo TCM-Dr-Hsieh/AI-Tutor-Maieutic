@@ -328,7 +328,7 @@ export const zhTW = {
   "break.start": "開始休息",
   "break.resting": "休息中，倒數 {time}",
   "break.over": "休息時間到了，可以回來繼續了。",
-  "break.paused": "影片與旁白已暫停，回來後再按播放。",
+  "break.paused": "影片、旁白與朗讀已暫停，回來後再按播放或 🔊。",
   "break.done": "我休息好了",
   "break.snooze": "再 5 分鐘",
   "break.skip": "這次先跳過",

@@ -242,6 +242,47 @@ describe("朗讀 API", () => {
     expect(calls[0].body).toMatchObject({ model: "google/gemini-3.8-flash-lite-tts", voice: "Kore" });
   });
 
+  it("免費模式、朗讀 API 用上面的 AI 服務：停用，改用系統語音（不送、不連 AI 服務；SPEC §16.3）", async () => {
+    const calls = stubSpeech();
+    const spoken: string[] = [];
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class {
+        text: string;
+        voice: unknown = null;
+        lang = "";
+        rate = 1;
+        onend: null | (() => void) = null;
+        onerror: null | (() => void) = null;
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+    vi.stubGlobal("speechSynthesis", { getVoices: () => [{ name: "中文", lang: "zh-TW" }], cancel: () => undefined, speak: (u: { text: string }) => void spoken.push(u.text), addEventListener: () => undefined });
+    const before = Object.getOwnPropertyDescriptor(window, "speechSynthesis");
+    Object.defineProperty(window, "speechSynthesis", { value: (globalThis as unknown as { speechSynthesis: unknown }).speechSynthesis, configurable: true });
+    try {
+      const ai = makeAi({ ttsService: "api", agentModel: "openrouter/free", imageModel: "" });
+      const s = mount(ai);
+      act(() => s.get().toggle("m1", "你好。"));
+      await vi.waitFor(() => expect(spoken).toEqual(["你好。"]));
+      expect(calls).toHaveLength(0);
+      expect(ai.connect).not.toHaveBeenCalled();
+    } finally {
+      if (before) Object.defineProperty(window, "speechSynthesis", before);
+      else delete (window as unknown as { speechSynthesis?: unknown }).speechSynthesis;
+    }
+  });
+
+  it("免費模式、自己架的朗讀服務：照常用朗讀 API", async () => {
+    const calls = stubSpeech();
+    const s = mount(makeAi({ ...LOCAL, agentModel: "openrouter/free", imageModel: "" }));
+    act(() => s.get().toggle("m1", "你好。"));
+    await playUntil(() => expect(s.get().current).toBeNull());
+    expect(calls[0].url).toBe("http://127.0.0.1:7300/v1/audio/speech");
+  });
+
   it("朗讀 API 還沒測試（或改了設定沒重測）：不送、不建立播放器，說明要先到設定按「測試」（SPEC §11.6）；系統語音不用測試", async () => {
     const calls = stubSpeech();
     vi.mocked(ttsReady).mockReturnValueOnce(false);

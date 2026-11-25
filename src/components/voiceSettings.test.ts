@@ -170,4 +170,167 @@ describe("設定頁：語音辨識服務、前後文、LLM 校稿", () => {
     await act(async () => ([...panel().querySelectorAll("button")].find((b) => b.textContent === "測試校稿") as HTMLButtonElement).click());
     await vi.waitFor(() => expect(text()).toContain("還沒改對：地倉、頰車"));
   });
+
+  it("系統語音試聽：正在唸的訊息、旁白照正常的方式停（2026-11-25 SPEC 審查：原本直接 cancel，訊息的按鈕卡在 ⏹）", async () => {
+    const spoken: string[] = [];
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class {
+        text: string;
+        voice: unknown = null;
+        lang = "";
+        rate = 1;
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+    vi.stubGlobal("speechSynthesis", { getVoices: () => [{ name: "Microsoft Hanhan", lang: "zh-TW" }], cancel: () => undefined, speak: (u: { text: string }) => void spoken.push(u.text), addEventListener: () => undefined });
+    const { takeSound, stopSound } = await import("../lib/soundGate");
+    const stop = vi.fn();
+    takeSound({ stop });
+    open();
+    const speechBox = () => [...panel().querySelectorAll("fieldset")].find((f) => f.querySelector("legend")?.textContent?.startsWith("🔊 朗讀"))!;
+    await vi.waitFor(() => expect(speechBox().textContent).toContain("Microsoft Hanhan"));
+    await act(async () => ([...speechBox().querySelectorAll("button")].find((b) => b.textContent === "試聽") as HTMLButtonElement).click());
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(stopSound()).toBe(false);
+    expect(spoken).toHaveLength(1); // 試聽照樣唸
+  });
+
+  it("免費模式、朗讀 API 用上面的 AI 服務：顯示停用的說明，試聽、測試不能按（會花錢）；填了自己架的網址就能按（SPEC §16.3）", async () => {
+    vi.stubGlobal("speechSynthesis", { getVoices: () => [], cancel: () => undefined, speak: () => undefined, addEventListener: () => undefined });
+    open({ apiKey: "主金鑰", ttsService: "api", agentModel: "openrouter/free", imageModel: "" });
+    const speechBox = () => [...panel().querySelectorAll("fieldset")].find((f) => f.querySelector("legend")?.textContent?.startsWith("🔊 朗讀"))!;
+    const button = (label: string) => [...speechBox().querySelectorAll("button")].find((b) => b.textContent === label) as HTMLButtonElement;
+    expect(speechBox().textContent).toContain("免費模式沒有免費的朗讀模型");
+    expect(button("試聽").disabled).toBe(true);
+    expect(button("測試").disabled).toBe(true);
+    type("網址（空白＝用上面的 AI 服務）", "http://127.0.0.1:7500/v1");
+    expect(speechBox().textContent).not.toContain("免費模式沒有免費的朗讀模型");
+    expect(button("試聽").disabled).toBe(false);
+    expect(button("測試").disabled).toBe(false);
+  });
+
+  /** 朗讀服務的替身：每個請求等到 release() 才回（或被中止）；已經中止的不算送出 */
+  function hangingSpeech() {
+    const sent: string[] = [];
+    const waiting: Array<() => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((resolve, reject) => {
+            if (init.signal?.aborted) return reject(new DOMException("已停止", "AbortError"));
+            sent.push(String(JSON.parse(String(init.body)).voice));
+            init.signal?.addEventListener("abort", () => reject(new DOMException("已停止", "AbortError")));
+            waiting.push(() => resolve(new Response(new Uint8Array(4800), { headers: { "content-type": "audio/pcm;rate=24000" } })));
+          }),
+      ),
+    );
+    return { sent, release: () => waiting.splice(0).forEach((r) => r()) };
+  }
+  const speechButton = (label: string) =>
+    [...[...panel().querySelectorAll("fieldset")].find((f) => f.querySelector("legend")?.textContent?.startsWith("🔊 朗讀"))!.querySelectorAll("button")].find((b) => b.textContent === label) as HTMLButtonElement;
+
+  it("測試進行中關掉設定視窗（取消或儲存）：送到一半的中止，下一個聲音不送（2026-11-25 複查：原本儲存成免費模式之後照樣送下一個付費請求）", async () => {
+    vi.stubGlobal("speechSynthesis", { getVoices: () => [], cancel: () => undefined, speak: () => undefined, addEventListener: () => undefined });
+    const svc = hangingSpeech();
+    open({ apiKey: "主金鑰", ttsService: "api", ttsVoice2: "Puck" });
+    await act(async () => speechButton("測試").click());
+    await vi.waitFor(() => expect(svc.sent).toEqual(["Kore"]));
+    act(() => root!.unmount());
+    root = null;
+    svc.release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(svc.sent).toEqual(["Kore"]);
+  });
+
+  it("測試進行中把草稿換成免費模式（用上面的 AI 服務）：中止，下一個聲音不送，也不記成測試通過", async () => {
+    vi.stubGlobal("speechSynthesis", { getVoices: () => [], cancel: () => undefined, speak: () => undefined, addEventListener: () => undefined });
+    const svc = hangingSpeech();
+    const { onSave } = open({ apiKey: "主金鑰", ttsService: "api", ttsVoice2: "Puck" });
+    await act(async () => speechButton("測試").click());
+    await vi.waitFor(() => expect(svc.sent).toEqual(["Kore"]));
+    const service = document.getElementById("settings-panel-service")!;
+    const setModel = (label: string, v: string) => {
+      const input = [...service.querySelectorAll("label")].find((l) => l.textContent?.trim().startsWith(label))!.querySelector("input") as HTMLInputElement;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      act(() => {
+        setter.call(input, v);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    setModel("家教 agent 模型", "openrouter/free");
+    setModel("產圖模型", "");
+    svc.release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(svc.sent).toEqual(["Kore"]);
+    await act(async () => ([...document.querySelectorAll("button")].find((b) => b.textContent === "儲存") as HTMLButtonElement).click());
+    expect(onSave.mock.calls[0]?.[0]?.ttsTest ?? "").toBe(DEFAULT_SETTINGS.ttsTest);
+  });
+
+  it("試聽在關掉設定視窗之後才回來：不播放，不停掉之後開始的朗讀（2026-11-25 複查）", async () => {
+    vi.stubGlobal("speechSynthesis", { getVoices: () => [], cancel: () => undefined, speak: () => undefined, addEventListener: () => undefined });
+    const play = vi.fn(async () => undefined);
+    vi.stubGlobal(
+      "Audio",
+      class {
+        src: string;
+        onended: null | (() => void) = null;
+        constructor(src: string) {
+          this.src = src;
+        }
+        play = play;
+      },
+    );
+    vi.stubGlobal("URL", Object.assign(Object.create(URL), { createObjectURL: () => "blob:x", revokeObjectURL: () => undefined }));
+    const svc = hangingSpeech();
+    open({ apiKey: "主金鑰", ttsService: "api" });
+    await act(async () => speechButton("試聽").click());
+    await vi.waitFor(() => expect(svc.sent).toEqual(["Kore"]));
+    act(() => root!.unmount());
+    root = null;
+    const { takeSound, stopSound } = await import("../lib/soundGate");
+    const stop = vi.fn();
+    takeSound({ stop }); // 關掉設定之後開始唸一則訊息
+    svc.release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(play).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    stopSound();
+  });
+
+  it("系統語音試聽還在等聲音清單時關掉設定視窗：清單回來之後不唸、不停掉之後開始的朗讀（2026-11-25 第二次複查）", async () => {
+    const listeners: Array<() => void> = [];
+    let voices: Array<{ name: string; lang: string }> = [];
+    const speak = vi.fn();
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class {
+        text: string;
+        voice: unknown = null;
+        lang = "";
+        rate = 1;
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+    vi.stubGlobal("speechSynthesis", { getVoices: () => voices, cancel: () => undefined, speak, addEventListener: (_k: string, f: () => void) => void listeners.push(f) });
+    open();
+    await act(async () => speechButton("試聽").click());
+    expect(listeners.length).toBeGreaterThan(0); // 在等聲音清單
+    act(() => root!.unmount());
+    root = null;
+    const { takeSound, stopSound } = await import("../lib/soundGate");
+    const stop = vi.fn();
+    takeSound({ stop }); // 關掉設定之後開始唸一則訊息
+    voices = [{ name: "Microsoft Hanhan", lang: "zh-TW" }];
+    listeners.splice(0).forEach((f) => f());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(speak).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    stopSound();
+  });
 });

@@ -15,7 +15,7 @@ import type { AiAccess } from "./ai";
 import type { MessageSpeech } from "./ChatPanel";
 import { ensureActive } from "../agent/openrouter";
 import { currentVoiceSettings, ttsTarget, voiceGuard } from "../attach/voiceGuard";
-import { ttsRate, ttsUsesAiService, type Settings } from "../lib/settings";
+import { ttsFreeBlocked, ttsRate, ttsUsesAiService, type Settings } from "../lib/settings";
 import { SpeechPlayer } from "../lib/speechPlayer";
 import { TTS_NOT_TESTED, ttsReady } from "../lib/ttsTest";
 import { takeSound } from "../lib/soundGate";
@@ -119,7 +119,8 @@ export function useMessageSpeech(ai: AiAccess): MessageSpeechState {
       };
 
       // ---- 系統語音 ----
-      if (s.ttsService !== "api") {
+      // 免費模式、朗讀 API 用上面的 AI 服務：停用，改用系統語音（SPEC §16.3）
+      if (s.ttsService !== "api" || ttsFreeBlocked(s)) {
         void (async () => {
           if (typeof window === "undefined" || !("speechSynthesis" in window)) return finish("這個環境沒有系統語音，可以到「設定」→「🎤 語音與影片」改用朗讀 API。");
           const voice = pickSystemVoice(await systemVoices(), s.ttsSystemVoice);

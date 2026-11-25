@@ -18,7 +18,7 @@ import type { Pcm } from "./audio";
 
 export interface PlayerUi {
   caption(text: string): void;
-  /** 播完（自然結束：held＝停在最後一格）或停止 */
+  /** 播完或停止。held：動畫停著（自然播完停在最後一格，或暫停中被停掉停在原處），按鈕是「▶ 播放」 */
   ended(message?: string, held?: boolean): void;
 }
 
@@ -113,13 +113,18 @@ export function playNarration(svg: SVGSVGElement, deps: PlayerDeps, ui: PlayerUi
     stopped = true;
     cancelAnimationFrame(frame);
     for (const c of cleanups) c();
-    if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      // 暫停中停掉：Chromium 暫停之後只 cancel 會一直停在暫停狀態，之後的系統語音（訊息朗讀）唸不出來（2026-11-25 SPEC 審查）
+      if (userPaused) window.speechSynthesis.resume();
+    }
     void ctx?.close().catch(() => undefined);
     ui.caption("");
-    // 自然播完：停在最後一格；停止：回到平常的播放
+    // 自然播完：停在最後一格；停止：回到平常的播放。暫停中被停掉（開始休息、別的聲音開始播）：動畫照樣停著，
+    // 按鈕是「▶ 播放」（2026-11-25 SPEC 審查：原本動畫無聲地動起來，按鈕卻是「⏸ 暫停」）
     if (natural) clock.hold(deps.duration);
-    else clock.release();
-    ui.ended(message, natural);
+    else if (!userPaused) clock.release();
+    ui.ended(message, natural || userPaused);
   };
   const run: NarrationRun = {
     stop: () => finish(),
@@ -257,8 +262,10 @@ export function playNarration(svg: SVGSVGElement, deps: PlayerDeps, ui: PlayerUi
       if (v) u.voice = v;
       u.lang = v?.lang ?? "zh-TW";
       u.rate = base * speed;
-      // 兩個角色用到同一個聲音：用不同的音高區分
-      const sameVoice = deps.meta?.lines.some((o, j) => j !== i && deps.lines[j].speaker !== l.speaker && o.voice === m?.voice);
+      // 兩個角色用到同一個聲音：用不同的音高區分。比的是實際唸的聲音：朗讀 API 讀不到聲音的句子（還沒配音、聲音檔不見了）
+      // 都用設定的系統語音（2026-11-25 審查：原本比記下的 API 聲音名稱，各角色名稱不同、音高都是 1，聽起來是同一個人）
+      const spokenBy = (j: number) => (deps.meta?.engine === "system" ? `system:${deps.meta.lines[j]?.voice ?? ""}` : cleaned[j] ? `api:${deps.meta?.lines[j]?.voice ?? ""}` : "system:");
+      const sameVoice = deps.lines.some((o, j) => j !== i && o.speaker !== l.speaker && spokenBy(j) === spokenBy(i));
       const slotNo = m?.slot ?? 0;
       u.pitch = sameVoice ? [1, 1.3, 0.75][slotNo % 3] : 1;
       let boundary = -1;

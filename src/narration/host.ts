@@ -4,8 +4,8 @@
  */
 import { alignTarget, asrTarget, currentVoiceSettings, ttsTarget, voiceGuard } from "../attach/voiceGuard";
 import { readFigureMeta, wrapFigure } from "../figure/svgFile";
-import { alignConfig, asrCustomConfig, hasAiConsent, ttsCastVoices, ttsRate, ttsUsesAiService, voiceServiceConsented, type Settings } from "../lib/settings";
-import { parseTtsTest, TTS_NOT_TESTED, ttsEndpoint, ttsReady } from "../lib/ttsTest";
+import { alignConfig, asrCustomConfig, hasAiConsent, ttsCastVoices, ttsFreeBlocked, ttsRate, ttsUsesAiService, voiceServiceConsented, type Settings } from "../lib/settings";
+import { parseTtsTest, TTS_FREE_MODE, TTS_NOT_TESTED, ttsEndpoint, ttsReady } from "../lib/ttsTest";
 import { isLocalUrl } from "../agent/semantic";
 import type { FileStore } from "../storage/fs";
 import { figureNarration, type WhiteboardNarration } from "./control";
@@ -63,6 +63,8 @@ export function narrationServices(s: Settings, ai?: AiServiceLink): Pick<Prepare
     ...(asrT ? { asrGuard: voiceGuard("asr", asrT) } : {}),
   };
   if (s.ttsService !== "api") return { speech: null, ...services };
+  // 免費模式、用上面的 AI 服務：停用（記成還沒配音、用系統語音唸；SPEC §16.3）
+  if (ttsFreeBlocked(s)) return { speech: null, speechBlocked: TTS_FREE_MODE, ...services };
   if (!ttsReady(s)) return { speech: null, speechBlocked: TTS_NOT_TESTED, ...services };
   const e = ttsEndpoint(s);
   const target = ttsTarget(s);
@@ -209,6 +211,8 @@ export function whiteboardNarration(o: {
       const meta = svg ? readFigureMeta(svg) : null;
       if (!n || !meta) return "這張圖沒有旁白。";
       const s = currentVoiceSettings() ?? o.settings();
+      // 免費模式不能配音：先說明，不跳 AI 服務的同意視窗
+      if (ttsFreeBlocked(s)) return TTS_FREE_MODE;
       let ai: AiServiceLink | undefined;
       if (s.ttsService === "api" && ttsUsesAiService(s)) {
         if (!o.connect) return "朗讀 API 用上面的 AI 服務，這裡連不上。";
@@ -244,7 +248,12 @@ export function narrationStatus(s: Settings): string {
   const test = parseTtsTest(s);
   const ready = ttsReady(s);
   const where = e.aiService ? "上面的 AI 服務（雲端，每次產生都要花錢）" : isLocalUrl(e.baseUrl) ? "這台電腦的朗讀服務（地端，不花錢；放不下、念錯時會自動多產一次）" : "另外的雲端朗讀服務（每次產生都要花錢）";
-  out.push(`- 朗讀：朗讀 API，${where}，模型 ${s.ttsModel.trim()}。${ready ? "已測試。" : "還沒測試（或改了設定沒重測）：旁白會先用系統語音，之後學生測試好可以按「🔄 配音」補上。"}`);
+  const state = ttsFreeBlocked(s)
+    ? "現在是免費模式，用上面的 AI 服務的朗讀 API 停用：旁白會先用系統語音（記成還沒配音），之後學生改用自己架的朗讀服務或付費模型，可以按「🔄 配音」補上。"
+    : ready
+      ? "已測試。"
+      : "還沒測試（或改了設定沒重測）：旁白會先用系統語音，之後學生測試好可以按「🔄 配音」補上。";
+  out.push(`- 朗讀：朗讀 API，${where}，模型 ${s.ttsModel.trim()}。${state}`);
   const rate = (v: string) => test?.voices.find((x) => x.voice === v)?.cps;
   out.push(
     `- 可用的聲音（cast 只能用這些）：${cast

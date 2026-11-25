@@ -117,7 +117,7 @@ export interface NarrationControl {
   pending: number;
   /** 實際查一次：還沒配音的，加上聲音檔不見了的（被清掉、復原回舊圖；第二次複查） */
   checkPending?(): Promise<number>;
-  /** 從頭播一次（要在按下去的當下呼叫）；ended 的 held：自然播完、停在最後一格 */
+  /** 從頭播一次（要在按下去的當下呼叫）；ended 的 held：動畫停著（自然播完停在最後一格，或暫停中被停掉停在原處） */
   play(svg: SVGSVGElement, ui: { caption(text: string): void; ended(message?: string, held?: boolean): void }): { stop(): void; pause(): void; resume(): void };
   /** 補上還沒配音的句子；回傳說明（null＝都補上了） */
   redub?(): Promise<string | null>;
@@ -197,7 +197,7 @@ export function animationControls(svg: SVGSVGElement, narration?: NarrationContr
       ended: (message, held) => {
         voice = null;
         caption.textContent = "";
-        // 自然播完：停在最後一格，按鈕是「▶ 播放」（按一次就繼續；第二次複查 P3：原本顯示暫停，要按兩次）
+        // 自然播完（停在最後一格）、暫停中被停掉（停在原處）：按鈕是「▶ 播放」（按一次就繼續；第二次複查 P3：原本顯示暫停，要按兩次）
         paused = !!held;
         speak.textContent = "🔊 有旁白播放";
         show();

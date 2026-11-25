@@ -318,6 +318,14 @@ export function ttsUsesAiService(s: Pick<Settings, "ttsUrl" | "baseUrl">): boole
   return !url || sameUrl(url, s.baseUrl ?? "");
 }
 
+/**
+ * 免費模式（家教與各角色都是免費模型，SPEC §16.3）時，用上面的 AI 服務的朗讀 API 停用（沒有免費的朗讀模型；和語音辨識一樣，
+ * 2026-11-25 使用者定案）：訊息朗讀改用系統語音，動畫旁白記成還沒配音、用系統語音唸。自己架的（另外填網址的）朗讀服務照常
+ */
+export function ttsFreeBlocked(s: Settings): boolean {
+  return s.ttsService === "api" && ttsUsesAiService(s) && isFreeSetup(s);
+}
+
 /** 動畫旁白可用的一個聲音（SPEC §11.6） */
 export interface CastVoice {
   /** 聲音名稱（系統語音是名字；空白＝服務預設或自動挑） */

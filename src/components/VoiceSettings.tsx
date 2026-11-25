@@ -3,15 +3,16 @@
  * 語音辨識服務（網址、模型、金鑰；網址空白＝上面的 AI 服務）、LLM 校稿（服務、模型、金鑰、同意、測試）、
  * 朗讀 AI 的回覆（系統語音／朗讀 API、試聽）。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isLocalUrl } from "../agent/semantic";
 import { listRerankModels } from "../agent/rerank";
 import { httpProofread, PROOF_SAMPLE, PROOF_TIMEOUT_MS, VOICE_CONTEXT } from "../agent/voiceServices";
 import { isFreeModel } from "../lib/freeModels";
-import { asrUsesAiService, DEFAULT_ALIGN_MODEL, DEFAULT_SETTINGS, ttsRate, ttsUsesAiService, type Settings } from "../lib/settings";
+import { asrUsesAiService, DEFAULT_ALIGN_MODEL, DEFAULT_SETTINGS, ttsFreeBlocked, ttsRate, ttsUsesAiService, type Settings } from "../lib/settings";
 import { httpSpeech, listSpeechVoices, pickSystemVoice, systemVoices } from "../lib/tts";
-import { describeTtsTest, parseTtsTest, runTtsTest, TTS_NOT_TESTED, ttsReady } from "../lib/ttsTest";
+import { describeTtsTest, parseTtsTest, runTtsTest, TTS_FREE_MODE, TTS_NOT_TESTED, ttsReady } from "../lib/ttsTest";
 import { useModelList, type Msg, type Up } from "./SemanticSettings";
+import { stopSound } from "../lib/soundGate";
 
 export default function VoiceSettings(props: { s: Settings; up: Up }) {
   const { s, up } = props;
@@ -54,6 +55,8 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
   const api = s.ttsService === "api";
   const url = (s.ttsUrl ?? "").trim();
   const aiService = ttsUsesAiService(s);
+  /** 免費模式、用上面的 AI 服務：停用（SPEC §16.3），試聽、測試也不送（會花錢） */
+  const freeBlocked = ttsFreeBlocked(s);
   const external = !aiService && !isLocalUrl(url);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[] | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
@@ -67,12 +70,41 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
     };
   }, []);
 
+  /**
+   * 試聽、測試的請求只在設定視窗開著的期間有效：關掉（取消或儲存）時送到一半的中止、之後的不送、晚到的結果不用；
+   * 草稿換成免費模式（用上面的 AI 服務）時也一樣（2026-11-25 複查：原本儲存成免費模式之後，進行中的測試照樣送下一個付費請求；
+   * 取消設定後晚到的試聽打斷後來開始的訊息朗讀）
+   */
+  const life = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const c = new AbortController();
+    life.current = c;
+    return () => c.abort();
+  }, []);
+  const running = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (freeBlocked) running.current?.abort();
+  }, [freeBlocked]);
+  /** 開始一次試聽或測試：回傳這次的 signal（逾時、關掉視窗、換成免費模式都會中止）與「被取消了嗎」 */
+  const startRun = (ms: number) => {
+    const c = new AbortController();
+    running.current = c;
+    const cancelled = () => c.signal.aborted || !!life.current?.signal.aborted;
+    return { signal: AbortSignal.any([AbortSignal.timeout(ms), c.signal, ...(life.current ? [life.current.signal] : [])]), cancelled };
+  };
+
   /** 試聽：系統語音直接唸；API 送一句範例（不用學習資料）。網址空白時用上面的 AI 服務的金鑰 */
   const preview = async () => {
     setMsg(null);
     if (!api) {
       if (!("speechSynthesis" in window)) return setMsg({ ok: false, text: "這個環境沒有系統語音。" });
-      const v = pickSystemVoice(voices ?? (await systemVoices()), s.ttsSystemVoice);
+      const dialog = life.current;
+      const list = voices ?? (await systemVoices());
+      // 等聲音清單的時候關掉了設定視窗：不唸、不停掉之後開始的朗讀（2026-11-25 第二次複查）
+      if (dialog?.signal.aborted) return;
+      const v = pickSystemVoice(list, s.ttsSystemVoice);
+      // 正在唸的訊息、旁白照正常的方式停（2026-11-25 SPEC 審查：原本直接 cancel，訊息的按鈕卡在 ⏹）
+      stopSound();
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(SPEECH_SAMPLE);
       if (v) u.voice = v;
@@ -84,17 +116,21 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
     }
     setBusy(true);
     const t0 = performance.now();
+    const run = startRun(60_000);
     try {
       const blob = await httpSpeech(
         { baseUrl: aiService ? s.baseUrl : url, apiKey: aiService ? s.apiKey || undefined : s.ttsKey || undefined, model: s.ttsModel.trim(), voice: s.ttsVoice.trim(), instructions: s.ttsInstructions },
         SPEECH_SAMPLE,
-        { signal: AbortSignal.timeout(60_000) },
+        { signal: run.signal },
       );
+      if (run.cancelled()) return;
       const audio = new Audio(URL.createObjectURL(blob));
       audio.onended = () => URL.revokeObjectURL(audio.src);
+      stopSound(); // 同一時間只播一個：正在唸的訊息、旁白先停
       await audio.play();
       setMsg({ ok: true, text: `產生了 ${Math.round(blob.size / 1024)} KB 的聲音，花了 ${((performance.now() - t0) / 1000).toFixed(1)} 秒。` });
     } catch (e) {
+      if (run.cancelled()) return;
       setMsg({ ok: false, text: `試聽失敗：${(e as Error).name === "TimeoutError" ? "60 秒沒有回應" : (e as Error).message}` });
     } finally {
       setBusy(false);
@@ -105,11 +141,14 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
   const test = async () => {
     setBusy(true);
     setMsg(null);
+    const run = startRun(120_000);
     try {
-      const r = await runTtsTest(s, { signal: AbortSignal.timeout(120_000) });
+      const r = await runTtsTest(s, { signal: run.signal });
+      if (run.cancelled()) return;
       up("ttsTest", JSON.stringify(r));
       setMsg(null);
     } catch (e) {
+      if (run.cancelled()) return;
       setMsg({ ok: false, text: `測試失敗：${(e as Error).name === "TimeoutError" ? "2 分鐘沒有完成" : (e as Error).message}` });
     } finally {
       setBusy(false);
@@ -215,7 +254,7 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
             <input value={s.ttsInstructions} placeholder="例如：溫和清楚，適合教學" onChange={(e) => up("ttsInstructions", e.target.value)} />
           </label>
           {aiService ? (
-            <p className="muted small">用上面的 AI 服務的金鑰與同意。OpenRouter 的 Gemini 朗讀每分鐘約 0.01 美元。</p>
+            <p className={freeBlocked ? "warn small" : "muted small"}>{freeBlocked ? `⚠ ${TTS_FREE_MODE}` : "用上面的 AI 服務的金鑰與同意。OpenRouter 的 Gemini 朗讀每分鐘約 0.01 美元。"}</p>
           ) : (
             <>
               <label>
@@ -235,17 +274,17 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
       )}
       {api && <AlignSettings s={s} up={up} />}
       <p className="row">
-        <button type="button" className="btn small" onClick={() => void preview()} disabled={busy || (api && (!s.ttsModel.trim() || (!aiService && !url)))}>
+        <button type="button" className="btn small" onClick={() => void preview()} disabled={busy || (api && (freeBlocked || !s.ttsModel.trim() || (!aiService && !url)))}>
           {busy ? "產生中…" : "試聽"}
         </button>
         {api && (
-          <button type="button" className="btn small" onClick={() => void test()} disabled={busy || !s.ttsModel.trim() || (!aiService && !url)}>
+          <button type="button" className="btn small" onClick={() => void test()} disabled={busy || freeBlocked || !s.ttsModel.trim() || (!aiService && !url)}>
             {busy ? "測試中…" : "測試"}
           </button>
         )}
         <span className="muted small">{api ? "用一句範例（不用學習資料）；用上面的 AI 服務時會用它的金鑰。" : "唸一句範例。"}</span>
       </p>
-      {api && <p className={ready ? "muted small" : "warn small"}>{ready && tested ? `✅ ${describeTtsTest(tested)}` : `⚠ ${TTS_NOT_TESTED}`}</p>}
+      {api && !freeBlocked && <p className={ready ? "muted small" : "warn small"}>{ready && tested ? `✅ ${describeTtsTest(tested)}` : `⚠ ${TTS_NOT_TESTED}`}</p>}
       {msg && <p className={msg.ok ? "muted small" : "warn small"}>{msg.text}</p>}
     </fieldset>
   );

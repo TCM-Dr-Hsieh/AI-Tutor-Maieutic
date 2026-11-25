@@ -72,6 +72,9 @@ export function ttsReady(s: Settings): boolean {
   return parseTtsTest(s)?.key === ttsTestKey(s);
 }
 
+/** 免費模式、朗讀 API 用上面的 AI 服務時的說明（SPEC §16.3） */
+export const TTS_FREE_MODE = "免費模式沒有免費的朗讀模型：用上面的 AI 服務的朗讀 API 停用，先用系統語音；要配音請到「設定」改用自己架的朗讀服務，或換成付費模型。";
+
 /** 還沒測試時的說明 */
 export const TTS_NOT_TESTED = "朗讀 API 要先到「設定」→「🎤 語音與影片」按「測試」，通過之後才能用（網址、模型、金鑰、聲音改了要重新測試）。";
 

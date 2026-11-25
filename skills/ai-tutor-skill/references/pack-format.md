@@ -80,11 +80,11 @@
 | `sources` | 陣列 | ✓ | 每份素材：`title`、`kind`（`pdf`、`docx`、`txt`、`md`、`url`、`video`、`instruction`、`other`）、`license`（§6.3 的授權代碼）、`note`（選填） |
 | `overview` | 物件 | ✓ | `title`：總課綱 lecture 的標題；資料夾固定為 `overview/` |
 | `chapters` | 陣列 | ✓ | 至少一章 |
-| `chapters[].id` | 字串 | ✓ | `[a-z0-9][a-z0-9-]{0,40}`，不重複，不可用 `overview`、`images` |
+| `chapters[].id` | 字串 | ✓ | `[a-z0-9][a-z0-9-]{0,40}`，不重複，不可用 `overview`、`images`、`work`（`work/` 是 skill 放中間產物的地方，打包時略過） |
 | `chapters[].title` | 字串 | ✓ | 含編號，例如「第 1 章 整數的運算」 |
 | `chapters[].intro` | 物件 |  | 有這個欄位才有章總論；`title` 必填 |
 | `chapters[].sections` | 陣列 | ✓ | 至少一節 |
-| `sections[].id` | 字串 | ✓ | 同一章內不重複，不可用 `intro` |
+| `sections[].id` | 字串 | ✓ | 同一章內不重複，不可用 `intro`、`images` |
 | `sections[].number` | 字串 |  | 顯示用的編號，例如 `1-1` |
 | `sections[].title` | 字串 | ✓ | 節名（不含編號） |
 | `sections[].problems` | 字串陣列 |  | 題目 id 的順序；沒有題目時省略或給空陣列 |

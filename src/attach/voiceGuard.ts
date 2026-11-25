@@ -12,7 +12,7 @@
  *   （第二輪複查：撤回同意又重新同意、切到系統語音又切回，舊的朗讀原本會又繼續送）。
  * - 對齊（動畫旁白的逐字時間）：網址、模型，而且要有同意（動畫旁白第一次複查：撤回同意後，合成到一半的旁白還會送）。
  */
-import { alignConfig, asrCustomConfig, asrModel, hasAiConsent, proofConfig, ttsUsesAiService, voiceServiceConsented, type Settings } from "../lib/settings";
+import { alignConfig, asrCustomConfig, asrModel, hasAiConsent, proofConfig, ttsFreeBlocked, ttsUsesAiService, voiceServiceConsented, type Settings } from "../lib/settings";
 import type { VoiceServiceConfig } from "../agent/voiceServices";
 
 type Kind = "asr" | "proof" | "tts" | "align";
@@ -36,9 +36,12 @@ export function proofTarget(s: Settings): string | null {
   return cfg && voiceServiceConsented(cfg.baseUrl, s.proofConsentUrl) ? serviceOf(cfg) : null;
 }
 
-/** 朗讀（API）送資料的對象；系統語音、另外的服務沒有同意時 null */
+/**
+ * 朗讀（API）送資料的對象；系統語音、另外的服務沒有同意、免費模式用上面的 AI 服務（SPEC §16.3）時 null：
+ * 唸到一半換成免費模式並儲存，送到一半的請求立刻中止、之後的段落不送（2026-11-25 審查）
+ */
 export function ttsTarget(s: Settings): string | null {
-  if (s.ttsService !== "api") return null;
+  if (s.ttsService !== "api" || ttsFreeBlocked(s)) return null;
   const voice = [s.ttsModel.trim(), s.ttsVoice.trim(), s.ttsInstructions.trim()];
   if (ttsUsesAiService(s)) return JSON.stringify(["ai", s.baseUrl ?? "", s.apiKey ?? "", hasAiConsent(s), ...voice]);
   const url = s.ttsUrl.trim();

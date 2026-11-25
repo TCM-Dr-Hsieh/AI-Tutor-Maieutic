@@ -198,6 +198,28 @@ describe("現唸的（系統語音）", () => {
     Object.defineProperty(window, "speechSynthesis", { value: (globalThis as unknown as { speechSynthesis: unknown }).speechSynthesis, configurable: true });
   });
 
+  it("朗讀 API 還沒配音的對話（免費模式、還沒測試）：都用同一個系統語音唸，各角色的音高不同（2026-11-25 審查）", async () => {
+    const svg = fakeSvg();
+    const meta = { engine: "api" as const, lines: [{ key: null, voice: "vivian", slot: 0 }, { key: null, voice: "uncle_fu", slot: 1 }] };
+    playNarration(svg, deps([{ at: 0, text: "第一句" }, { at: 1, text: "第二句", speaker: "學生" }], 3, null, { meta }), { caption: () => {}, ended: () => {} });
+    await advance(svg, 0.2);
+    spoken[0].fire("end");
+    await advance(svg, 1);
+    expect(spoken.map((u) => u.text)).toEqual(["第一句", "第二句"]);
+    expect([spoken[0].pitch, spoken[1].pitch]).toEqual([1, 1.3]);
+  });
+
+  it("配過音、但聲音檔不見了的對話：照實際唸的系統語音判斷，各角色的音高不同", async () => {
+    const svg = fakeSvg();
+    const meta = { engine: "api" as const, lines: [{ key: "k0", voice: "vivian", slot: 0 }, { key: "k1", voice: "uncle_fu", slot: 1 }] };
+    playNarration(svg, deps([{ at: 0, text: "第一句" }, { at: 1, text: "第二句", speaker: "學生" }], 3, null, { meta }), { caption: () => {}, ended: () => {} });
+    await advance(svg, 0.2);
+    spoken[0].fire("end");
+    await advance(svg, 1);
+    expect(spoken.map((u) => u.text)).toEqual(["第一句", "第二句"]);
+    expect([spoken[0].pitch, spoken[1].pitch]).toEqual([1, 1.3]);
+  });
+
   it("每句到時間才唸；前一句還沒唸完時動畫在下一句的 at 等；兩個角色同一個聲音時音高不同", async () => {
     const svg = fakeSvg();
     let ended = false;
@@ -233,5 +255,58 @@ describe("現唸的（系統語音）", () => {
     spoken[0].fire("boundary", 2);
     await advance(svg, 0.1);
     expect(svg.p).toBe(false);
+  });
+});
+
+describe("暫停中被停掉（2026-11-25 SPEC 審查：開始休息、別的聲音開始播）", () => {
+  it("排好的：動畫照樣停著，結束時告訴控制列停著（按鈕是「▶ 播放」）", async () => {
+    const svg = fakeSvg();
+    let held: boolean | undefined;
+    const run = playNarration(svg, deps([{ at: 0, text: "一二三四" }], 3, { k0: voice("一二三四", 1) }), { caption: () => {}, ended: (_m, h) => void (held = h) });
+    await advance(svg, 0.5);
+    run.pause();
+    expect(svg.p).toBe(true);
+    run.stop();
+    expect(svg.p).toBe(true);
+    expect(held).toBe(true);
+  });
+
+  it("沒有暫停時停掉：照舊回到平常的播放", async () => {
+    const svg = fakeSvg();
+    let held: boolean | undefined;
+    const run = playNarration(svg, deps([{ at: 0, text: "一二三四" }], 3, { k0: voice("一二三四", 1) }), { caption: () => {}, ended: (_m, h) => void (held = h) });
+    await advance(svg, 0.5);
+    run.stop();
+    expect(svg.p).toBe(false);
+    expect(held).toBe(false);
+  });
+
+  it("系統語音：暫停中停掉時先 cancel 再 resume（Chromium 只 cancel 會一直停在暫停，之後的系統語音唸不出來）", async () => {
+    const calls: string[] = [];
+    class Utterance {
+      text: string;
+      onend: null | (() => void) = null;
+      onerror: null | (() => void) = null;
+      onboundary: null | (() => void) = null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+    vi.stubGlobal("SpeechSynthesisUtterance", Utterance);
+    vi.stubGlobal("speechSynthesis", { speak: () => {}, cancel: () => calls.push("cancel"), pause: () => calls.push("pause"), resume: () => calls.push("resume"), getVoices: () => [{ name: "中文", lang: "zh-TW" }], addEventListener: () => {} });
+    const before = Object.getOwnPropertyDescriptor(window, "speechSynthesis");
+    Object.defineProperty(window, "speechSynthesis", { value: (globalThis as unknown as { speechSynthesis: unknown }).speechSynthesis, configurable: true });
+    try {
+      const svg = fakeSvg();
+      const run = playNarration(svg, deps([{ at: 0, text: "一二三四" }], 3, null), { caption: () => {}, ended: () => {} });
+      await advance(svg, 0.2);
+      run.pause();
+      calls.length = 0;
+      run.stop();
+      expect(calls).toEqual(["cancel", "resume"]);
+    } finally {
+      if (before) Object.defineProperty(window, "speechSynthesis", before);
+      else delete (window as unknown as { speechSynthesis?: unknown }).speechSynthesis;
+    }
   });
 });
