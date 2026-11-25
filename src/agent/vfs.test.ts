@@ -104,18 +104,55 @@ describe("虛擬檔案系統", () => {
 
   const files = [text("/course/ch01/s01/lecture.md", "# 細胞\n粒線體是能量工廠", "講義 1-1"), text("/course/ch01/s02/lecture.md", "# 膜", "講義 1-2"), { path: "/course/ch01/images/cell.png", title: "圖：細胞", view: async () => ({ label: "細胞圖", dataUrl: "data:image/png;base64,AA" }) }];
 
-  it("list：一層、整棵、檔名篩選；附標題與行數", async () => {
+  it("list：縮排的樹，預設 2 層、depth 1～3；檔名篩選搜整棵；附標題與行數（SPEC §12.8，2026-11-25 改）", async () => {
     const vfs = vfsOf(files);
-    const top = (await vfs.list({ path: "/course/ch01" })).content;
-    expect(top).toContain("  s01/（1 個檔案）");
-    expect(top).toContain("  images/（1 個檔案）");
-    const all = (await vfs.list({ path: "/course", recursive: true })).content;
-    expect(all).toContain("/course/ch01/s01/lecture.md　講義 1-1（2 行）");
-    expect(all).toContain("/course/ch01/images/cell.png　圖：細胞（用 view 看）");
-    const md = (await vfs.list({ pattern: "*.md" })).content;
+    const one = (await vfs.list({ path: "/course/ch01", depth: 1 })).content;
+    expect(one).toContain("  s01/（1 個檔案）");
+    expect(one).toContain("  images/（1 個檔案）");
+    // 預設 2 層：第 2 層的資料夾只寫有幾個檔案，提示對它再 list
+    const two = (await vfs.list({ path: "/course" })).content;
+    expect(two.split("\n")[0]).toBe("/course/　共 3 個檔案（列出 2 層）");
+    expect(two).toContain("\n  ch01/（3 個檔案）\n    images/（1 個檔案）\n    s01/（1 個檔案）\n    s02/（1 個檔案）");
+    expect(two).not.toContain("lecture.md");
+    expect(two).toContain("對那個資料夾再 list");
+    const three = (await vfs.list({ path: "/course", depth: 3 })).content;
+    expect(three).toContain("\n    s01/（1 個檔案）\n      lecture.md　講義 1-1（2 行）");
+    expect(three).toContain("      cell.png　圖：細胞（用 view 看）");
+    expect(three).not.toContain("對那個資料夾再 list");
+    // 超過 3 層照 3 層；舊的 recursive 照最多層；不合理的照預設
+    expect((await vfs.list({ path: "/course", depth: 9 })).content).toBe(three);
+    expect((await vfs.list({ path: "/course", recursive: true })).content).toBe(three);
+    expect((await vfs.list({ path: "/course", depth: 0 })).content).toBe(two);
+    // 檔名篩選：搜整棵、完整路徑，不受層數影響
+    const md = (await vfs.list({ pattern: "*.md", depth: 1 })).content;
     expect(md).toContain("共 2 個檔案");
+    expect(md).toContain("/course/ch01/s01/lecture.md　講義 1-1（2 行）");
     expect(md).not.toContain("cell.png");
     expect((await vfs.list({ path: "/nope" })).content).toContain("找不到");
+  });
+
+  it("list：照要求的層數超過 300 筆時自動少展開一層，並說明", async () => {
+    const many = Array.from({ length: 10 }, (_, i) => Array.from({ length: 40 }, (_, j) => text(`/big/d${i}/f${j}.md`, "x"))).flat();
+    const r = (await vfsOf(many, 100000).list({ path: "/big" })).content;
+    expect(r).toContain("（第 2 層以內共 410 筆，超過 300 筆，只展開到第 1 層；要看更深的，對個別資料夾再 list）");
+    expect(r).toContain("  d0/（40 個檔案）");
+    expect(r).not.toContain("f0.md");
+  });
+
+  it("list：只有一層也超過 300 筆時列前 300 筆並說明", async () => {
+    const flat = Array.from({ length: 350 }, (_, j) => text(`/flat/f${String(j).padStart(3, "0")}.md`, "x"));
+    const r = (await vfsOf(flat, 100000).list({ path: "/flat" })).content;
+    expect(r).toContain("  f299.md");
+    expect(r).not.toContain("  f300.md");
+    expect(r).toContain("…還有 50 筆");
+  });
+
+  it("list：結果受讀取字數上限管，截在整行", async () => {
+    const r = (await vfsOf(files, 60).list({ path: "/course", depth: 3 })).content;
+    expect(r).toContain("…（結果超過 60 字，後面省略了。請用更深的 path、較小的 depth 或 pattern 縮小範圍。）");
+    const kept = r.slice(0, r.indexOf("\n…（結果超過"));
+    expect(kept.length).toBeLessThanOrEqual(60);
+    expect(kept.split("\n").every((line) => line.startsWith("/course") || line.startsWith("  "))).toBe(true);
   });
 
   it("read：分段、摘要寫出讀了哪幾行；資料夾、圖、找不到時說明", async () => {
@@ -182,7 +219,7 @@ describe("掛載：學習包（/course）", () => {
     const { store, pack } = await packStore();
     const loadImage = vi.fn(async (rel: string) => `data:image/png;base64,${rel}`);
     const vfs = new Vfs([courseMount(store, "p", pack, "/course", loadImage)], 8000);
-    const tree = (await vfs.list({ path: "/course", recursive: true })).content;
+    const tree = (await vfs.list({ path: "/course", pattern: "*" })).content;
     expect(tree).toContain("/course/ch01/s01/lecture.md　學習目標與講義：1-1 細胞");
     expect(tree).toContain("/course/ch01/s01/problems/p01/question.md　題目：粒線體的功能");
     expect(tree).toContain("/course/ch01/images/cell.png　圖：細胞圖");
@@ -260,7 +297,7 @@ describe("掛載：總導師的各專案與各刷（/projects）", () => {
 
   it("每一刷：attempt.md（沒有對話）、chat.md；沒寫的刷不列；搜不到參考答案", async () => {
     const vfs = await mentorVfs();
-    const tree = (await vfs.list({ path: "/projects/p/attempts", recursive: true })).content;
+    const tree = (await vfs.list({ path: "/projects/p/attempts", pattern: "*" })).content;
     expect(tree).toContain("/projects/p/attempts/ch01/s01/notes/第 1 刷/attempt.md");
     expect(tree).toContain("/projects/p/attempts/ch01/s01/problems/p01/第 1 刷/chat.md");
     expect(tree).not.toContain("第 2 刷");

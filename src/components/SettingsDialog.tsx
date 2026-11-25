@@ -347,7 +347,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
                   onBlur={() => up("maxSteps", maxSteps(s))}
                 />
               </label>
-              <label title="AI 每次讀取資料（總導師讀的進度、評分、某一刷的內容，以及對話裡附上的文件）最多幾個字；超過就截斷並註明。模型的上下文更大時可以拉高。">
+              <label title="AI 每次讀取資料（總導師讀的進度、評分、某一刷的內容，以及對話裡附上的文件）最多幾個字；超過就截斷並註明。實際每一輪不超過上下文壓縮門檻（和模型上下文長度的 80% 取小的）的 1/5，小模型會自動收小；要讀更多，連門檻一起調高。">
                 AI 每次讀取的字數上限
                 <input
                   type="number"

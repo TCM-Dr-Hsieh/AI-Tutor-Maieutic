@@ -362,7 +362,7 @@ describe("AI 插入影片（insert_video）", () => {
     expect(toolsForMode("chat", { video: false }).map((t) => t.function.name)).not.toContain("insert_video");
     expect(toolsForMode("feynman", { video: true }).map((t) => t.function.name)).not.toContain("insert_video");
     expect(toolsForMode("chat", { video: true }).map((t) => t.function.name)).toContain("insert_video");
-    const list = (await vfs.list({ path: "/", recursive: true })).content;
+    const list = (await vfs.list({ path: "/", pattern: "*" })).content;
     expect(list).toContain("/this/attachments/實驗.mp4　實驗.mp4（影片，1:40，0.0 MB）（影片，可以用 view_video 看、insert_video 插入白板）");
     expect(list).toMatch(/videos\/1\.txt　lecture\.mp4 的字幕[^\n]*影片，可以用 view_video 看、insert_video 插入白板/);
     expect(list).toMatch(/videos\/2\.txt[^\n]*線上影片，可以用 insert_video 插入白板/);

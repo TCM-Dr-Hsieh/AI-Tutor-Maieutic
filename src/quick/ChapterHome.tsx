@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { attachmentUi, savePending } from "../attach/browser";
 import { checkFile } from "../attach/store";
-import { attachmentLabel, classifyFile, type Attachment } from "../attach/types";
+import { attachmentLabel, classifyFile, pageRanges, type Attachment } from "../attach/types";
 import { Vfs } from "../agent/vfs";
 import { t, tOr } from "../i18n";
 import { readLimit, semanticConfig } from "../lib/settings";
@@ -438,7 +438,7 @@ export default function ChapterHome(props: {
                 <button type="button" className="tree-label" title={t("quick.resourceView")} onClick={() => setViewing(a)}>
                   {KIND_ICON[a.kind]} {attachmentLabel(a)}
                   <span className="muted small">　{fileSize(a.size)}</span>
-                  {!!a.blankPages?.length && <span className="warn small">　第 {a.blankPages.join("、")} 頁沒有文字</span>}
+                  {!!a.blankPages?.length && <span className="warn small">　第 {pageRanges(a.blankPages)} 頁沒有文字</span>}
                 </button>
                 <button type="button" className="icon-btn small" title={t("common.delete")} aria-label={`${t("common.delete")}：${a.name}`} onClick={() => setRemoving(a)}>
                   🗑

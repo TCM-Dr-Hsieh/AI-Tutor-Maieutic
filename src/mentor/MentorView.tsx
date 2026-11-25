@@ -12,16 +12,16 @@ import Modal from "../components/Modal";
 import type { BoardChange, BoardController } from "../editor/board";
 import { formatTimelineForAI } from "../lib/history";
 import { compactableTurns, compactHistory, historyUsage, runAgentTurn, type HistoryTurn, type MemoryOptions } from "../agent/loop";
-import { effectiveLimit, estimateTokens } from "../agent/context";
+import { effectiveLimit, estimateTokens, readLimitFor } from "../agent/context";
 import { makeSummarizer } from "../agent/summarize";
 import { readSummary, writeSummary, type ConversationSummary } from "../session/summary";
-import { cachedModelCapabilities, ensureActive, type LlmConfig } from "../agent/openrouter";
+import { cachedModelCapabilities, ensureActive, modelCapabilities, type LlmConfig } from "../agent/openrouter";
 import type { WhiteboardHost } from "../agent/tools";
 import { prepareRaster, svgToPngDataUrl } from "../figure/browser";
 // 動畫圖轉成四格並排的靜態圖（SPEC §11.3），其他圖只拿掉 metadata
 import { stillFigureSvg } from "../figure/animate";
 import { t } from "../i18n";
-import { maxSteps, pythonMaxRuns, pythonTimeout, readLimit, roleModel, semanticConfig, type Settings } from "../lib/settings";
+import { maxSteps, pythonMaxRuns, pythonTimeout, roleModel, semanticConfig, type Settings } from "../lib/settings";
 import { createPythonAccess, outputsMount } from "../python/access";
 import { documentsMount } from "../pdf/documents";
 import { boardPdf } from "../pdf/boardPdf";
@@ -495,10 +495,12 @@ export default function MentorView(props: MentorViewProps) {
       const ctx = mentorContext({ guideToc: guideToc(GUIDE) });
       const turnContext = mentorTurnContext({ now, profile, overview: `${projectsOverview(projects, now)}\n\n${quickOverview(quickChapters)}` });
       const host = makeHost(conn.llm);
+      // 每次讀取的字數上限照總導師模型的上下文收小（小模型不超過有效門檻的 1/5，SPEC §12.8）
+      const limit = readLimitFor(conn.settings, (await modelCapabilities(conn.llm, roleModel(conn.settings, "mentor")).catch(() => undefined))?.contextLength);
       host.extraTools = mentorTools({
         store,
         guide: GUIDE,
-        limit: readLimit(conn.settings),
+        limit,
         now,
         onProfile: (u) => updates.push(u),
         // 寫畫像前再檢查：已經按了 ⏹、撤回同意或這個對話已關閉就不寫
@@ -508,7 +510,7 @@ export default function MentorView(props: MentorViewProps) {
         },
       });
       const all = allAttachments(attRef.current!.chat);
-      const att = all.length ? await turnAttachments(store, dir, all, saved, readLimit(conn.settings)) : null;
+      const att = all.length ? await turnAttachments(store, dir, all, saved, limit) : null;
       if (all.length) host.attachments = attachmentAccess(store, dir, all, { renderPdfPage: renderPdfPageForAi });
       // 唯讀的虛擬檔案系統（SPEC §12.8）：各專案的學習包與各刷（/projects）、這個對話與附件（/this）
       const packImage = (projectId: string) => async (rel: string) => {
@@ -525,7 +527,7 @@ export default function MentorView(props: MentorViewProps) {
           outputsMount(store, dir),
           documentsMount(store, dir, { renderPdfPage: renderPdfPageForAi }),
         ],
-        readLimit(conn.settings),
+        limit,
       );
       host.vfs = vfs;
       // 從檔案裁出一塊放上白板（SPEC §11.5）
@@ -537,7 +539,7 @@ export default function MentorView(props: MentorViewProps) {
           dir,
           engine: (pythonRef.current ??= new PythonEngine()),
           vfs: () => vfs,
-          settings: () => ({ timeout: pythonTimeout(conn.settings), maxRuns: pythonMaxRuns(conn.settings), readLimit: readLimit(conn.settings) }),
+          settings: () => ({ timeout: pythonTimeout(conn.settings), maxRuns: pythonMaxRuns(conn.settings), readLimit: limit }),
           onStatus: (s) => setBusyLabel(s ?? undefined),
           signal: () => conn.llm.signal,
           svgToPng: (svg) => svgToPngDataUrl(svg),

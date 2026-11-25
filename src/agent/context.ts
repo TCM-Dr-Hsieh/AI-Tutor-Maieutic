@@ -8,6 +8,7 @@
  * - 要另外標記才快取的模型（Claude 等），在固定內容與對話歷史的結尾加快取標記。
  */
 import type { ChatMsg, ContentPart } from "./openrouter";
+import { READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
 
 /** 對話歷史至少保留幾輪、一次移掉幾輪 */
 export const HISTORY_MIN = 8;
@@ -27,6 +28,19 @@ export const CONTEXT_LIMIT_RANGE = { min: 16000, max: 2000000 } as const;
 export function effectiveLimit(setting: number | undefined, modelContext?: number): number {
   const s = Number.isFinite(setting) && setting! > 0 ? setting! : CONTEXT_LIMIT_DEFAULT;
   return modelContext ? Math.min(s, Math.floor(modelContext * 0.8)) : s;
+}
+
+/** 每次讀取最多佔有效門檻的幾成（字數照 token 算：中文一字約一 token） */
+export const READ_SHARE = 0.2;
+
+/**
+ * 這一輪每次讀取的字數上限（SPEC §12.8）：設定值，但不超過有效門檻的 1/5，最少照設定的下限。
+ * 同一輪的修剪一定留最近兩筆結果，兩筆最多佔有效門檻的 2/5（2026-11-25 複查 P2：讀取上限調到 12,000 之後，
+ * 24k 的小模型連讀兩份中文教材就超過視窗）。一般的模型（128k）照設定
+ */
+export function readLimitFor(s: Settings, modelContext?: number): number {
+  const cap = Math.floor(effectiveLimit(s.contextLimit, modelContext) * READ_SHARE);
+  return Math.max(READ_LIMIT_RANGE.min, Math.min(readLimit(s), cap));
 }
 
 const CJK = /[⺀-鿿　-〿가-힯豈-﫿＀-￯]/g;

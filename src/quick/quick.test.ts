@@ -212,7 +212,7 @@ describe("快速學習的存取（SPEC §8.4.8）", () => {
 describe("快速學習的教材與預算（SPEC §8.4.4）", () => {
   const doc = (name: string, chars: number, kind: Attachment["kind"] = "text"): ResourceDoc => {
     const a = { id: name, name, kind, mime: "", size: 1, path: `attachments/${name}` } as Attachment;
-    return { a, path: `/chapter/resources/${name}`, label: name, text: kind === "image" ? null : "字".repeat(chars), outline: kind === "image" ? null : `${name} 的目錄` };
+    return { a, path: `/chapter/resources/${name}`, label: name, text: kind === "image" ? null : "字".repeat(chars), outline: kind === "image" ? null : () => `${name} 的目錄` };
   };
 
   it("課程簡介和整份放進來的資源合計 30,000 字：放不下的只附目錄，後面短的照樣整份放；圖片只列出來", () => {

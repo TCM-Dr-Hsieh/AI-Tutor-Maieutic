@@ -520,12 +520,12 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
     function: {
       name: "list",
       description:
-        "列出虛擬檔案系統的目錄（每個檔案附標題與行數）。recursive: true 列出整棵子樹；pattern 用檔名篩選（例如 \"*.pdf\"、\"**/problems/*/question.md\"），給了 pattern 就會往下找。",
+        "列出虛擬檔案系統的目錄（縮排的樹，每個檔案附標題與行數）。預設列 path 底下 2 層（depth 1～3）；最深一層的資料夾只寫有幾個檔案，要看裡面就對那個資料夾再 list；太多時會自動少展開一層。pattern 用檔名篩選（例如 \"*.pdf\"、\"**/problems/*/question.md\"），給了 pattern 就搜整棵子樹、只列符合的檔案。",
       parameters: {
         type: "object",
         properties: {
           path: { type: "string", description: "資料夾，例如 /course/ch01/s01（預設 /）" },
-          recursive: { type: "boolean" },
+          depth: { type: "integer", description: "列幾層（1～3，預設 2）" },
           pattern: { type: "string", description: "選填：檔名篩選；* 不跨資料夾、** 跨資料夾" },
         },
       },

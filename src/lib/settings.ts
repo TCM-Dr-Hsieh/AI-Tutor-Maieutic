@@ -151,7 +151,7 @@ export const DEFAULT_SETTINGS: Settings = {
   quizModel: "",
   reviewModel: "",
   mentorModel: "",
-  readLimit: 8000,
+  readLimit: 12000,
   contextLimit: 128000,
   pythonTimeout: 60,
   pythonMaxRuns: 8,

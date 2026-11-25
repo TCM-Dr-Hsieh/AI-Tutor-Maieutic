@@ -9,7 +9,7 @@ import { joinPath, type FileStore } from "../storage/fs";
 import { textLines } from "../agent/paging";
 import type { VFile } from "../agent/vfs";
 import { bytesToDataUrl, readAttachmentBytes, readDocText } from "./store";
-import { attachmentLabel, SHORT_DOC_CHARS, type Attachment, type DocText } from "./types";
+import { attachmentLabel, pageRanges, SHORT_DOC_CHARS, type Attachment, type DocText } from "./types";
 
 /** 每一輪的附件清單最多列幾個（最近的；SPEC §12.8） */
 export const MAX_LISTED_ATTACHMENTS = 30;
@@ -17,6 +17,14 @@ export const MAX_LISTED_ATTACHMENTS = 30;
 export const THIS_ATTACHMENTS = "/this/attachments";
 
 const BLANK_NOTE = "（這一頁沒有文字，可能是掃描頁；用 view 看這一頁的圖片）";
+
+/**
+ * 標題寫成一行：全文每一段的「### 標題」要剛好一行，目錄的 start_line 才對得上（2026-11-25 第四次複查：
+ * 工作表名稱含換行時，後面每一段的 start_line 都早一行）
+ */
+function titleLine(t: string): string {
+  return t.replace(/\s*[\r\n]+\s*/g, " ");
+}
 
 /** 第 i 段（1 起算）的內文；PDF 沒有文字的頁換成說明 */
 function partBody(doc: DocText, i: number): string {
@@ -26,22 +34,66 @@ function partBody(doc: DocText, i: number): string {
 
 /** 文件的全文：每一段以「### 標題」開頭（read、搜尋、語意搜尋用同一份，行號一致） */
 export function docText(doc: DocText): string {
-  return doc.parts.map((p, i) => `### ${p.title}\n${partBody(doc, i + 1)}`).join("\n\n");
+  return doc.parts.map((p, i) => `### ${titleLine(p.title)}\n${partBody(doc, i + 1)}`).join("\n\n");
 }
 
-/** 文件的目錄：每一段的標題、字數、從第幾行開始（docText 的行號）與開頭 */
-export function outline(a: Attachment, doc: DocText, path?: string): string {
+/**
+ * 目錄的字數上限：每一輪都固定帶的目錄（快速學習的共用資源）每份最多 OUTLINE_CHARS；對話附件的目錄照這一輪的預算（SPEC §12.6）。
+ * 預算用完之後，每份目錄至少還留 OUTLINE_MIN_CHARS（看得到有這份文件、怎麼讀）
+ */
+export const OUTLINE_CHARS = 4000;
+export const OUTLINE_MIN_CHARS = 600;
+/** 目錄開頭的檔名最多幾個字（路徑照樣完整；2026-11-25 第四次複查：196 字的檔名在開頭、路徑、續讀說明各寫一次，600 字的額度回了 756 字） */
+const OUTLINE_NAME_CHARS = 60;
+
+/**
+ * 長文件的目錄：每一段的標題、字數、從第幾行開始（start_line，docText 的行號）與開頭。連續沒有文字的頁（掃描頁）併成一行；
+ * 超過 maxChars 時列到放得下為止，註明還有幾段、從哪裡接著讀（2026-11-25 複查 P2：原本沒有上限，290 頁的掃描 PDF 每一頁一行，
+ * 目錄比整份文字還長）
+ */
+export function outline(a: Attachment, doc: DocText, path?: string, maxChars = OUTLINE_CHARS): string {
   const unit = doc.format === "pdf" ? "頁" : doc.format === "sheet" ? "個工作表" : "段";
-  const blank = new Set(doc.blankPages ?? []);
+  const blank = new Set(doc.format === "pdf" ? (doc.blankPages ?? []) : []);
+  const starts: number[] = [];
   let line = 1;
-  const rows = doc.parts.map((p, i) => {
-    const start = line;
+  for (let i = 0; i < doc.parts.length; i++) {
+    starts.push(line);
     line += 1 + textLines(partBody(doc, i + 1)).length + 1;
-    if (doc.format === "pdf" && blank.has(i + 1)) return `${i + 1}. ${p.title}（start_line=${start}）：沒有文字，可能是掃描頁；用 view 看這一頁的圖片`;
+  }
+  const rows: Array<{ first: number; text: string }> = [];
+  for (let i = 0; i < doc.parts.length; ) {
+    const p = doc.parts[i];
+    if (blank.has(i + 1)) {
+      let j = i;
+      while (j + 1 < doc.parts.length && blank.has(j + 2)) j++;
+      rows.push({
+        first: i,
+        text: j > i ? `${i + 1}–${j + 1}. 沒有文字，可能是掃描頁（第 ${i + 1} 頁 start_line=${starts[i]}）；用 view 看這幾頁的圖片` : `${i + 1}. ${titleLine(p.title)}（start_line=${starts[i]}）：沒有文字，可能是掃描頁；用 view 看這一頁的圖片`,
+      });
+      i = j + 1;
+      continue;
+    }
     const head = p.text.replace(/\s+/g, " ").slice(0, 80);
-    return `${i + 1}. ${p.title}（${p.text.length} 字，start_line=${start}）：${head}${p.text.length > 80 ? "…" : ""}`;
-  });
-  return `${a.name} 的目錄（共 ${doc.parts.length} ${unit}${path ? `；用 read path="${path}" 加上 start_line 讀` : ""}）：\n${rows.join("\n")}`;
+    rows.push({ first: i, text: `${i + 1}. ${titleLine(p.title)}（${p.text.length} 字，start_line=${starts[i]}）：${head}${p.text.length > 80 ? "…" : ""}` });
+    i++;
+  }
+  const name = a.name.length > OUTLINE_NAME_CHARS ? `${a.name.slice(0, OUTLINE_NAME_CHARS)}…` : a.name;
+  const header = `${name} 的目錄（共 ${doc.parts.length} ${unit}${path ? `；用 read path="${path}" 加上 start_line 讀` : ""}）：`;
+  const all = [header, ...rows.map((r) => r.text)].join("\n");
+  if (all.length <= maxChars) return all;
+  // 放不下：留位置給最後的說明（說明不再寫一次路徑，開頭已經寫了）
+  const reserve = 160;
+  const out = [header];
+  let size = header.length;
+  for (const r of rows) {
+    if (size + 1 + r.text.length > maxChars - reserve) {
+      out.push(`…還有 ${doc.parts.length - r.first} ${unit}的目錄沒有列出（從第 ${r.first + 1} ${unit}開始，start_line=${starts[r.first]}）；用 read${path ? "（同一個 path）" : " "}加上 start_line 接著讀，或用 search 找`);
+      break;
+    }
+    out.push(r.text);
+    size += 1 + r.text.length;
+  }
+  return out.join("\n");
 }
 
 /** 「3-5」「1,3,7」「2」→ 段號（1 起算）；不給 = 全部 */
@@ -110,13 +162,13 @@ function withFileName(a: Attachment, names: Map<string, string>): Attachment {
 }
 
 /**
- * 附件清單（每一輪都附上，讓 AI 知道有哪些附件可以讀）；太多時只列最近的。
+ * 附件清單（每一輪都附上，讓 AI 知道有哪些附件可以讀）；太多時只列最近的。沒有文字的頁寫成範圍（pageRanges）。
  * 只列一部分附件時（例如「之前的附件」），names 要用全部附件算的（和工具認得的名稱一致；Q64）。
  */
 export function attachmentList(all: Attachment[], max = MAX_LISTED_ATTACHMENTS, root = THIS_ATTACHMENTS, names = attachmentFileNames(all)): string {
   if (!all.length) return "";
   const shown = all.slice(-max);
-  const rows = shown.map((a) => `- ${root}/${attachmentLabel({ ...a, name: names.get(a.id) ?? a.name })}${a.blankPages?.length ? `；第 ${a.blankPages.join("、")} 頁沒有文字` : ""}`);
+  const rows = shown.map((a) => `- ${root}/${attachmentLabel({ ...a, name: names.get(a.id) ?? a.name })}${a.blankPages?.length ? `；第 ${pageRanges(a.blankPages)} 頁沒有文字` : ""}`);
   const more = all.length - shown.length;
   return [...(more > 0 ? [`（還有 ${more} 個較早的附件沒有列出；用 list 列出 ${root}，或用 search 找）`] : []), ...rows].join("\n");
 }
@@ -152,13 +204,17 @@ export async function turnAttachments(store: FileStore, dir: string, all: Attach
       parts.push(`【${path}】（讀不到轉好的文字）`);
       continue;
     }
-    const full = doc.parts.map((p) => (doc.parts.length > 1 ? `### ${p.title}\n${p.text}` : p.text)).join("\n\n");
+    const full = doc.parts.map((p) => (doc.parts.length > 1 ? `### ${titleLine(p.title)}\n${p.text}` : p.text)).join("\n\n");
     if (full.length <= SHORT_DOC_CHARS && full.length <= budget) {
       budget -= full.length;
-      const blank = doc.blankPages?.length ? `\n（第 ${doc.blankPages.join("、")} 頁沒有文字，可能是掃描頁；需要時用 view 看圖片）` : "";
+      const blank = doc.blankPages?.length ? `\n（第 ${pageRanges(doc.blankPages)} 頁沒有文字，可能是掃描頁；需要時用 view 看圖片）` : "";
       parts.push(`【${path}（${attachmentLabel(a)}），全文】\n${full}${blank}`);
     } else {
-      parts.push(`【${path}（${attachmentLabel(a)}），太長只附目錄】\n${outline(a, doc, path)}`);
+      // 目錄照這一輪的預算（讀取上限，照模型收小，SPEC §12.8），也從預算扣；預算用完之後每份至少留 OUTLINE_MIN_CHARS。
+      // 大模型的預算大，100 頁的講義目錄照樣看得到全部（2026-11-25 複查：原本也限 4,000 字，只看得到約前 34 頁）
+      const o = outline(a, doc, path, Math.max(OUTLINE_MIN_CHARS, budget));
+      budget = Math.max(0, budget - o.length);
+      parts.push(`【${path}（${attachmentLabel(a)}），太長只附目錄】\n${o}`);
     }
   }
   const sections: string[] = [];
@@ -204,7 +260,7 @@ export function attachmentFiles(store: FileStore, dir: string, all: Attachment[]
       },
       view: a.kind === "pdf" || (a.images ?? 0) > 0 ? view : undefined,
       bytes,
-      unsearchable: a.kind === "pdf" && a.blankPages?.length ? `${path} 第 ${a.blankPages.join("、")} 頁` : undefined,
+      unsearchable: a.kind === "pdf" && a.blankPages?.length ? `${path} 第 ${pageRanges(a.blankPages)} 頁` : undefined,
     };
   });
 }

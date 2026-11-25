@@ -5,7 +5,7 @@
  * 放得下的整份放，放不下的只附目錄（AI 用 read、search 讀需要的部分）；圖片只列出來。
  * 紅筆批改員、涵蓋度檢查員、口試官、評分員、嚴格模式的審查員拿到的教材（body）是「課程簡介＋整份放進來的資源」。
  */
-import { attachmentFileNames, docText, outline } from "../attach/agent";
+import { attachmentFileNames, docText, outline, OUTLINE_CHARS, OUTLINE_MIN_CHARS } from "../attach/agent";
 import { readDocText } from "../attach/store";
 import { attachmentLabel, type Attachment } from "../attach/types";
 import type { PromptQuick } from "../agent/sessionPrompt";
@@ -17,6 +17,9 @@ import { chapterDir, listNotes, listResources, noteUpdatedAt, readChapterSetting
 
 /** 課程簡介＋整份放進來的資源的上限 */
 export const QUICK_MATERIAL_CHARS = LONG_LECTURE_CHARS;
+/** 放不下的共用資源只附目錄：所有目錄合計最多幾個字（每份另外最多 OUTLINE_CHARS、至少 OUTLINE_MIN_CHARS；SPEC §8.4.4） */
+export const QUICK_OUTLINES_CHARS = 12000;
+
 export const CHAPTER_ROOT = "/chapter";
 export const RESOURCES_ROOT = `${CHAPTER_ROOT}/resources`;
 export const NOTES_ROOT = `${CHAPTER_ROOT}/notes`;
@@ -42,8 +45,11 @@ export interface ResourceDoc {
   label: string;
   /** docText（和 read 讀到的一樣，行號一致）；圖片、讀不到時 null */
   text: string | null;
-  /** 目錄（太長放不下時用） */
-  outline: string | null;
+  /**
+   * 目錄（太長放不下時用）：照分配到的字數產生，放不下時註明還有幾頁、從哪一頁（start_line）接著讀。
+   * 2026-11-25 第三次複查 P3：原本先產生 4,000 字的目錄再截短，截短的那份註明要用 start_line，卻沒有給下一頁的行號
+   */
+  outline: ((maxChars: number) => string) | null;
 }
 
 /** 讀共用資源轉好的文字（AI 看到的名稱一律是虛擬檔案系統的檔名：同名的「（2）」） */
@@ -60,7 +66,7 @@ export async function resourceDocs(store: FileStore, chapterId: string, resource
       continue;
     }
     const doc = await readDocText(store, dir, a);
-    out.push({ a, path, label: attachmentLabel(a), text: doc ? docText(doc) : null, outline: doc ? outline(a, doc, path) : null });
+    out.push({ a, path, label: attachmentLabel(a), text: doc ? docText(doc) : null, outline: doc ? (max) => outline(a, doc, path, max) : null });
   }
   return out;
 }
@@ -71,6 +77,7 @@ export async function resourceDocs(store: FileStore, chapterId: string, resource
  */
 export function planResources(intro: string, docs: ResourceDoc[], limit = QUICK_MATERIAL_CHARS): { prompt: Omit<PromptQuick, "intro" | "notes">; body: string } {
   let left = limit - intro.length;
+  let outlineLeft = QUICK_OUTLINES_CHARS;
   const included: PromptQuick["included"] = [];
   const outlines: PromptQuick["outlines"] = [];
   const images: PromptQuick["images"] = [];
@@ -83,7 +90,13 @@ export function planResources(intro: string, docs: ResourceDoc[], limit = QUICK_
     if (d.text.length <= left) {
       left -= d.text.length;
       included.push({ path: d.path, label: d.label, text: d.text });
-    } else outlines.push({ path: d.path, label: d.label, outline: d.outline ?? "（讀不到目錄）" });
+    } else {
+      // 目錄每一輪都固定帶：所有資源的目錄合計最多 QUICK_OUTLINES_CHARS，每份至少 OUTLINE_MIN_CHARS（2026-11-25 複查：
+      // 原本份數沒有上限，一章匯入好幾本很長的教材，固定的內容就多出好幾萬字）
+      const o = d.outline?.(Math.max(OUTLINE_MIN_CHARS, Math.min(OUTLINE_CHARS, outlineLeft))) ?? "（讀不到目錄）";
+      outlineLeft = Math.max(0, outlineLeft - o.length);
+      outlines.push({ path: d.path, label: d.label, outline: o });
+    }
   }
   const body = [intro.trim() ? `【課程簡介】\n${intro.trim()}` : "", ...included.map((r) => `【共用學習資源：${r.path}】\n${r.text}`)].filter(Boolean).join("\n\n");
   return { prompt: { included, outlines, images }, body };

@@ -119,3 +119,29 @@ export function attachmentLabel(a: Attachment): string {
   const bits = [KIND_LABEL[a.kind], a.parts ? `${a.parts} ${unit}` : "", a.chars !== undefined ? `約 ${a.chars} 字` : "", a.images ? `${a.images} 張內嵌圖片` : ""].filter(Boolean);
   return `${a.name}（${bits.join("，")}）`;
 }
+
+/** 頁碼最多寫幾個字（每一輪都列的附件清單、搜尋結果、畫面上的提示；SPEC §12.8） */
+export const PAGE_RANGES_CHARS = 60;
+
+/**
+ * 頁碼寫成範圍：1、2、3、5、7、8 →「1–3、5、7–8」；太長時只寫前面幾段，加上共幾頁（「1、3、5 頁等共 750」，呼叫端後面接「頁」）。
+ * 2026-11-25 第三次複查 P2：沒有文字的頁原本逐頁列出，6 份各 1,500 頁的掃描 PDF 列成「之前的附件」，每一輪多出約 16,000 token
+ */
+export function pageRanges(pages: number[], max = PAGE_RANGES_CHARS): string {
+  const sorted = [...new Set(pages)].sort((x, y) => x - y);
+  const ranges: string[] = [];
+  for (let i = 0; i < sorted.length; ) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+    ranges.push(j > i ? `${sorted[i]}–${sorted[j]}` : `${sorted[i]}`);
+    i = j + 1;
+  }
+  const all = ranges.join("、");
+  if (all.length <= max) return all;
+  let shown = ranges[0] ?? "";
+  for (const r of ranges.slice(1)) {
+    if (shown.length + 1 + r.length > max) break;
+    shown += `、${r}`;
+  }
+  return `${shown} 頁等共 ${sorted.length}`;
+}

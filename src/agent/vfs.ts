@@ -74,6 +74,11 @@ export interface VfsOutcome {
 
 /** 最多列幾筆 */
 export const MAX_LIST = 300;
+/** list 預設列幾層、最多幾層（SPEC §12.8） */
+export const LIST_DEPTH = { default: 2, max: 3 } as const;
+/** list 顯示的標題最多幾個字：路徑、檔名優先保住（2026-11-25 複查 P3：很長的標題讓整份列表只剩省略的說明） */
+export const LIST_TITLE_CHARS = 60;
+const shownTitle = (t: string | undefined) => (t && t.length > LIST_TITLE_CHARS ? `${t.slice(0, LIST_TITLE_CHARS)}…` : t);
 /** 列出的檔案不超過這個數目時，附上行數（要讀內容） */
 const COUNT_LINES_UP_TO = 80;
 
@@ -164,33 +169,88 @@ export class Vfs {
     return `錯誤：找不到「${path}」。${dir} 底下有：${near.length ? near.map((p) => baseOf(p) + (dirs.has(p) ? "/" : "")).join("、") : "（空的）"}。用 list 看完整的目錄。`;
   }
 
+  /**
+   * 列目錄（SPEC §12.8，2026-11-25 改）：縮排的樹，預設列 path 底下 2 層（depth 1～3）；更深的資料夾只寫有幾個檔案、幾個子資料夾，
+   * 要看就對它再 list。照要求的層數超過 300 筆時自動少展開一層。給了 pattern 就搜整棵、只列符合的檔案（完整路徑）。
+   * 結果受讀取字數上限管。原本 recursive 列整棵：300 筆完整路徑約 1～2 萬字，樹深時只看到照字母排前面的一部分
+   */
   async list(args: Record<string, unknown>): Promise<VfsOutcome> {
     const path = normalizeVPath(String(args.path ?? "/"));
     const pattern = typeof args.pattern === "string" && args.pattern.trim() ? args.pattern.trim() : "";
-    const recursive = args.recursive === true || !!pattern;
     const { files, dirs } = await this.load();
+    const clip = (text: string) => {
+      if (text.length <= this.limit) return text;
+      const cut = text.slice(0, this.limit);
+      return `${cut.slice(0, Math.max(0, cut.lastIndexOf("\n")))}\n…（結果超過 ${this.limit} 字，後面省略了。請用更深的 path、較小的 depth 或 pattern 縮小範圍。）`;
+    };
     if (files.has(path)) {
       const f = files.get(path)!;
-      return { ok: true, content: await this.describe(f, true), summary: `列出 ${path}` };
+      return { ok: true, content: clip(await this.describe(f, true)), summary: `列出 ${path}` };
     }
     if (path !== "/" && !dirs.has(path)) return { ok: false, content: await this.notFound(path), summary: "列目錄失敗" };
-    const match = pattern ? globMatcher(pattern, path) : () => true;
-    const childDirs = [...dirs.keys()].filter((d) => d !== path && under(d, path) && (recursive ? !pattern : parentOf(d) === path)).sort();
-    const childFiles = [...files.values()].filter((f) => under(f.path, path) && (recursive || parentOf(f.path) === path) && match(f.path)).sort((a, b) => a.path.localeCompare(b.path));
-    const total = childDirs.length + childFiles.length;
-    if (!total) return { ok: true, content: pattern ? `${path} 底下沒有符合「${pattern}」的檔案。` : `${path} 是空的。`, summary: `列出 ${path}` };
-    const count = childFiles.length <= COUNT_LINES_UP_TO;
-    const rows: string[] = [];
-    const head = dirs.get(path)?.title;
-    rows.push(`${path === "/" ? "/" : `${path}/`}${head ? `（${head}）` : ""}${recursive ? `　共 ${childFiles.length} 個檔案` : ""}`);
-    for (const d of childDirs.slice(0, MAX_LIST)) {
-      const n = [...files.keys()].filter((p) => under(p, d)).length;
-      const title = dirs.get(d)?.title;
-      rows.push(`${recursive ? d : `  ${baseOf(d)}`}/${title ? `　${title}` : ""}（${n} 個檔案）`);
+    const head = shownTitle(dirs.get(path)?.title);
+    const top = `${path === "/" ? "/" : `${path}/`}${head ? `（${head}）` : ""}`;
+
+    // 檔名篩選：搜整棵子樹，只列符合的檔案（完整路徑）
+    if (pattern) {
+      const match = globMatcher(pattern, path);
+      const hits = [...files.values()].filter((f) => under(f.path, path) && match(f.path)).sort((a, b) => a.path.localeCompare(b.path));
+      if (!hits.length) return { ok: true, content: `${path} 底下沒有符合「${pattern}」的檔案。`, summary: `列出 ${path}（${pattern}）` };
+      const count = hits.length <= COUNT_LINES_UP_TO;
+      const rows = [`${top}　共 ${hits.length} 個檔案`];
+      for (const f of hits.slice(0, MAX_LIST)) rows.push(await this.describe(f, count, true));
+      if (hits.length > MAX_LIST) rows.push(`…還有 ${hits.length - MAX_LIST} 筆；用更深的 path 或更精確的 pattern 縮小範圍`);
+      return { ok: true, content: clip(rows.join("\n")), summary: `列出 ${path}（${pattern}）` };
     }
-    for (const f of childFiles.slice(0, Math.max(0, MAX_LIST - childDirs.length))) rows.push(`${recursive ? "" : "  "}${await this.describe(f, count, recursive)}`);
-    if (total > MAX_LIST) rows.push(`…還有 ${total - MAX_LIST} 筆；用更深的 path 或 pattern 縮小範圍`);
-    return { ok: true, content: rows.join("\n"), summary: `列出 ${path}${pattern ? `（${pattern}）` : recursive ? "（整棵）" : ""}` };
+
+    // 樹：每個資料夾直接底下的資料夾與檔案、整個子樹的檔案數
+    const levelOf = (p: string) => (path === "/" ? p : p.slice(path.length)).split("/").length - 1;
+    const subdirs = new Map<string, string[]>();
+    const direct = new Map<string, VFile[]>();
+    const fileCount = new Map<string, number>();
+    for (const d of dirs.keys()) {
+      if (d === path || !under(d, path)) continue;
+      const p = parentOf(d);
+      subdirs.set(p, [...(subdirs.get(p) ?? []), d]);
+    }
+    let totalFiles = 0;
+    for (const f of files.values()) {
+      if (!under(f.path, path)) continue;
+      totalFiles++;
+      const p = parentOf(f.path);
+      direct.set(p, [...(direct.get(p) ?? []), f]);
+      for (let d = p; d !== path && d !== "/"; d = parentOf(d)) fileCount.set(d, (fileCount.get(d) ?? 0) + 1);
+    }
+    const within = (depth: number) => [...dirs.keys()].filter((d) => d !== path && under(d, path) && levelOf(d) <= depth).length + [...files.values()].filter((f) => under(f.path, path) && levelOf(f.path) <= depth).length;
+    if (!within(1)) return { ok: true, content: `${path} 是空的。`, summary: `列出 ${path}` };
+    const n = Number(args.depth);
+    // 舊的 recursive: true 照最多的層數
+    const want = Number.isFinite(n) && n >= 1 ? Math.min(LIST_DEPTH.max, Math.floor(n)) : args.recursive === true ? LIST_DEPTH.max : LIST_DEPTH.default;
+    let depth = want;
+    while (depth > 1 && within(depth) > MAX_LIST) depth--;
+    const count = [...files.values()].filter((f) => under(f.path, path) && levelOf(f.path) <= depth).length <= COUNT_LINES_UP_TO;
+
+    const entries: string[] = [];
+    let folded = false;
+    const walk = async (dir: string, level: number): Promise<void> => {
+      const indent = "  ".repeat(level);
+      for (const d of (subdirs.get(dir) ?? []).sort()) {
+        const title = shownTitle(dirs.get(d)?.title);
+        const subs = subdirs.get(d)?.length ?? 0;
+        const open = level < depth;
+        if (!open && (subs || direct.get(d)?.length)) folded = true;
+        entries.push(`${indent}${baseOf(d)}/${title ? `　${title}` : ""}（${fileCount.get(d) ?? 0} 個檔案${!open && subs ? `、${subs} 個子資料夾` : ""}）`);
+        if (open) await walk(d, level + 1);
+      }
+      for (const f of (direct.get(dir) ?? []).sort((a, b) => a.path.localeCompare(b.path))) entries.push(`${indent}${await this.describe(f, count, false)}`);
+    };
+    await walk(path, 1);
+    const rows = [`${top}　共 ${totalFiles} 個檔案${depth > 1 ? `（列出 ${depth} 層）` : ""}`];
+    if (depth < want) rows.push(`（第 ${want} 層以內共 ${within(want)} 筆，超過 ${MAX_LIST} 筆，只展開到第 ${depth} 層；要看更深的，對個別資料夾再 list）`);
+    rows.push(...entries.slice(0, MAX_LIST));
+    if (entries.length > MAX_LIST) rows.push(`…還有 ${entries.length - MAX_LIST} 筆；用更深的 path 或 pattern 縮小範圍`);
+    else if (folded) rows.push("（最深一層的資料夾只寫有幾個檔案；要看裡面，對那個資料夾再 list）");
+    return { ok: true, content: clip(rows.join("\n")), summary: `列出 ${path}${depth > 1 ? `（${depth} 層）` : ""}` };
   }
 
   private async describe(f: VFile, withLines: boolean, full = true): Promise<string> {
@@ -198,7 +258,8 @@ export class Vfs {
     const kind = f.text ? (withLines ? `${textLines(await this.text(f)).length} 行` : "") : f.video ? "" : "用 view 看";
     const video = !f.video ? "" : f.video.kind === "slides" ? "旁白投影片" : f.video.kind === "online" ? "線上影片，可以用 insert_video 插入白板" : "影片，可以用 view_video 看、insert_video 插入白板";
     const bits = [kind, f.text && f.view ? "也可以用 view 看" : "", video].filter(Boolean).join("，");
-    return `${name}${f.title ? `　${f.title}` : ""}${bits ? `（${bits}）` : ""}`;
+    const title = shownTitle(f.title);
+    return `${name}${title ? `　${title}` : ""}${bits ? `（${bits}）` : ""}`;
   }
 
   async read(args: Record<string, unknown>, startLine?: number): Promise<VfsOutcome> {

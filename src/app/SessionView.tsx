@@ -16,7 +16,7 @@ import type { BoardChange, BoardController } from "../editor/board";
 import { formatTimelineForAI, type LineBlame } from "../lib/history";
 import { hydrate } from "../lib/markdown";
 import { compactableTurns, compactHistory, historyUsage, runAgentTurn, type HistoryTurn, type MemoryOptions } from "../agent/loop";
-import { effectiveLimit, estimateTokens } from "../agent/context";
+import { effectiveLimit, estimateTokens, readLimitFor } from "../agent/context";
 import { makeSummarizer } from "../agent/summarize";
 import { readSummary, writeSummary, type ConversationSummary } from "../session/summary";
 import { ensureActive, type LlmConfig } from "../agent/openrouter";
@@ -76,7 +76,7 @@ import { cachedModelCapabilities, modelCapabilities } from "../agent/openrouter"
 import { describeFigure, figureKind } from "../figure/figureSummary";
 import { agentImageGenerator, makeFigureAi, type ImageSetting } from "./figureAi";
 import type { LectureImageSource } from "../components/ImageFlows";
-import { maxSteps, pythonMaxRuns, pythonTimeout, readLimit, roleModel, semanticConfig } from "../lib/settings";
+import { maxSteps, pythonMaxRuns, pythonTimeout, roleModel, semanticConfig } from "../lib/settings";
 import { createPythonAccess, outputsMount } from "../python/access";
 import { documentsMount } from "../pdf/documents";
 import { boardPdf } from "../pdf/boardPdf";
@@ -1151,7 +1151,8 @@ export default function SessionView(props: SessionViewProps) {
         };
       // 對話附件：這一則附上的圖片與文件（短的整份、長的目錄），以及之前的附件清單；AI 需要時用工具再讀
       const all = allAttachments(attRef.current!.chat);
-      const limit = readLimit(conn.settings);
+      // 每次讀取的字數上限照家教模型的上下文收小（小模型不超過有效門檻的 1/5，SPEC §12.8）
+      const limit = readLimitFor(conn.settings, (await modelCapabilities(conn.llm, conn.settings.agentModel).catch(() => undefined))?.contextLength);
       const att = all.length ? await turnAttachments(store, dir, all, saved, limit) : null;
       if (all.length) host.attachments = attachmentAccess(store, dir, all, { renderPdfPage: renderPdfPageForAi });
       // 唯讀的虛擬檔案系統（SPEC §12.8）：這個學習包（/course）與這一刷的對話、附件（/this）

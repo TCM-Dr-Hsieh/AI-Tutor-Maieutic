@@ -3,7 +3,7 @@
  */
 import { useEffect, useState } from "react";
 import Modal from "../components/Modal";
-import { attachmentLabel, classifyFile, KIND_LABEL, type Attachment } from "../attach/types";
+import { attachmentLabel, classifyFile, KIND_LABEL, pageRanges, type Attachment } from "../attach/types";
 
 /** 還沒送出的附件 */
 export interface PendingFile {
@@ -59,7 +59,7 @@ export function MessageAttachments(p: { items: Attachment[]; access?: Attachment
         ) : (
           <button key={a.id} type="button" className="msg-doc" onClick={() => setOpen(a)} title={a.kind === "video" ? "點一下播放" : "點一下看 AI 讀到的內容"}>
             {KIND_ICON[a.kind]} {attachmentLabel(a)}
-            {!!a.blankPages?.length && <span className="warn small">　第 {a.blankPages.join("、")} 頁沒有文字</span>}
+            {!!a.blankPages?.length && <span className="warn small">　第 {pageRanges(a.blankPages)} 頁沒有文字</span>}
           </button>
         ),
       )}
