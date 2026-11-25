@@ -13,6 +13,8 @@ const RERANK_NAME = "rerank-key";
 /** 自訂語音辨識服務、LLM 校稿服務的金鑰（選填） */
 const ASR_NAME = "asr-key";
 const PROOF_NAME = "proof-key";
+/** 朗讀服務的金鑰（選填） */
+const TTS_NAME = "tts-key";
 
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -45,6 +47,11 @@ export function storeAsrKey(key: string): Promise<void> {
   return storeApiKey(key, ASR_NAME);
 }
 
+/** 存朗讀服務的金鑰（空字串＝刪除）。 */
+export function storeTtsKey(key: string): Promise<void> {
+  return storeApiKey(key, TTS_NAME);
+}
+
 /** 存校稿服務的金鑰（空字串＝刪除）。 */
 export function storeProofKey(key: string): Promise<void> {
   return storeApiKey(key, PROOF_NAME);
@@ -57,12 +64,13 @@ export function storeProofKey(key: string): Promise<void> {
 export async function loadSettingsWithKey(): Promise<Settings> {
   const s = loadSettings();
   if (!isTauri()) return s;
-  if (s.apiKey || s.semanticKey || s.rerankKey || s.asrKey || s.proofKey) {
+  if (s.apiKey || s.semanticKey || s.rerankKey || s.asrKey || s.proofKey || s.ttsKey) {
     if (s.apiKey) await storeApiKey(s.apiKey);
     if (s.semanticKey) await storeEmbeddingKey(s.semanticKey);
     if (s.rerankKey) await storeRerankKey(s.rerankKey);
     if (s.asrKey) await storeAsrKey(s.asrKey);
     if (s.proofKey) await storeProofKey(s.proofKey);
+    if (s.ttsKey) await storeTtsKey(s.ttsKey);
     saveSettings(s); // 桌面版的 saveSettings 不會寫入金鑰
   }
   const key = (await invoke<string | null>("secret_get", { name: NAME })) ?? "";
@@ -71,7 +79,8 @@ export async function loadSettingsWithKey(): Promise<Settings> {
   const rerankKey = await optional(RERANK_NAME);
   const asrKey = await optional(ASR_NAME);
   const proofKey = await optional(PROOF_NAME);
-  return { ...s, apiKey: key, semanticKey: embeddingKey, rerankKey, asrKey, proofKey };
+  const ttsKey = await optional(TTS_NAME);
+  return { ...s, apiKey: key, semanticKey: embeddingKey, rerankKey, asrKey, proofKey, ttsKey };
 }
 
 /** 設定裡有沒有殘留的金鑰（測試用）。 */

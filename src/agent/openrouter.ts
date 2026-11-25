@@ -179,6 +179,11 @@ export interface ModelCaps {
 
 const capsCache = new Map<string, ModelCaps>();
 
+/** 已經查過的模型能力（不送請求；還沒查過時 undefined）：對話框顯示上下文上限用 */
+export function cachedModelCapabilities(baseUrl: string, model: string): ModelCaps | undefined {
+  return capsCache.get(`${baseUrl}|${model}`);
+}
+
 /** 查詢模型能力（是否支援 tools、是否能讀圖、上下文長度）。查不到時回傳 undefined。 */
 export async function modelCapabilities(cfg: LlmConfig, model: string): Promise<ModelCaps | undefined> {
   const key = `${cfg.baseUrl}|${model}`;

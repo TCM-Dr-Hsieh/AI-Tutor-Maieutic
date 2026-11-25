@@ -45,6 +45,22 @@ export interface Settings {
   asrConsentUrl?: string;
   /** 語音輸入時附上前後文（白板插入位置前後的字、最近兩輪對話），幫助辨識專有名詞；模型不支援時沒有影響 */
   asrContext: boolean;
+  /** 朗讀 AI 的回覆（SPEC §12.6，2026-11-25）：system = 系統語音（免費）；api = OpenAI／OpenRouter 相容的 /audio/speech */
+  ttsService: "system" | "api";
+  /** 系統語音的名字（空白＝自動挑中文（台灣）的，微軟的線上自然語音優先） */
+  ttsSystemVoice: string;
+  /** 系統語音的語速（0.5～2） */
+  ttsRate: number;
+  /** 朗讀 API：網址空白（或和上面的 AI 服務一樣）＝用上面的 AI 服務，沿用它的金鑰與同意 */
+  ttsUrl: string;
+  ttsModel: string;
+  ttsVoice: string;
+  /** 語氣指示（選填，例如「溫和清楚，適合教學」） */
+  ttsInstructions: string;
+  /** 另外的朗讀服務的金鑰（網址有填時才用；上面的金鑰不會送到別的網址）：桌面版存在系統的安全儲存 */
+  ttsKey: string;
+  /** 同意把要朗讀的文字送到的外部服務網址（本機不用同意） */
+  ttsConsentUrl?: string;
   /** LLM 校稿（預設關閉）：AI 語音辨識的結果再請 LLM 參考前後文修正聽錯的字；OpenAI 相容的 /chat/completions */
   proofEnabled: boolean;
   proofUrl: string;
@@ -127,6 +143,14 @@ export const DEFAULT_SETTINGS: Settings = {
   asrModel: "qwen/qwen3-asr-1.7b",
   asrKey: "",
   asrContext: true,
+  ttsService: "system",
+  ttsSystemVoice: "",
+  ttsRate: 1,
+  ttsUrl: "",
+  ttsModel: "google/gemini-3.8-flash-lite-tts",
+  ttsVoice: "Kore",
+  ttsInstructions: "",
+  ttsKey: "",
   proofEnabled: false,
   proofUrl: SEMANTIC_DEFAULTS.baseUrl,
   proofModel: "",
@@ -259,6 +283,18 @@ export function asrUsesAiService(s: Pick<Settings, "asrUrl" | "baseUrl">): boole
 export function asrCustomConfig(s: Settings): VoiceServiceConfig | null {
   if (asrUsesAiService(s)) return null;
   return { baseUrl: s.asrUrl.trim(), model: asrModel(s), apiKey: s.asrKey || undefined };
+}
+
+/** 朗讀 API 用上面的 AI 服務嗎：網址空白，或和上面的 AI 服務一樣（沿用它的金鑰與同意） */
+export function ttsUsesAiService(s: Pick<Settings, "ttsUrl" | "baseUrl">): boolean {
+  const url = (s.ttsUrl ?? "").trim();
+  return !url || sameUrl(url, s.baseUrl ?? "");
+}
+
+/** 系統語音的語速：0.5～2 */
+export function ttsRate(s: Pick<Settings, "ttsRate">): number {
+  const n = Number(s.ttsRate);
+  return Number.isFinite(n) && n > 0 ? Math.min(2, Math.max(0.5, n)) : 1;
 }
 
 /** LLM 校稿（SPEC §12.6）：開啟、網址和模型都有填時回傳；有沒有同意另外看 voiceServiceConsented */
@@ -411,7 +447,7 @@ export function saveSettings(s: Settings): void {
   try {
     // 桌面版的金鑰存在 Windows 認證管理員（lib/secrets.ts），不寫進設定
     const tauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-    localStorage.setItem(KEY, JSON.stringify(tauri ? { ...s, apiKey: "", semanticKey: "", rerankKey: "", asrKey: "", proofKey: "" } : s));
+    localStorage.setItem(KEY, JSON.stringify(tauri ? { ...s, apiKey: "", semanticKey: "", rerankKey: "", asrKey: "", proofKey: "", ttsKey: "" } : s));
   } catch {
     /* 私密模式等情況存不了，就只在這次使用 */
   }

@@ -17,6 +17,7 @@ import SelectionBar, { type SelectionInfo } from "./SelectionBar";
 import { clearActiveNode, deleteActiveNode, editPointAt, makePolyActions, polyInfo } from "./polyEdit";
 import { applyFill, applyFillAlpha, applyOutline, DEFAULT_FILL_ALPHA, fillState, shapeStyle } from "./fill";
 import FillControls from "./FillControls";
+import { bakeTextScaleOnResize, BOX_FILLS, clampTextSize, isText, setTextSize, sharedTextBox, sharedTextSize, TEXT_FONT, TEXT_SIZE_RANGE, TEXT_SIZES, upgradeTextObjects, WbText } from "./textBox";
 import SciencePanel from "./SciencePanel";
 import DslPanel from "./DslPanel";
 import { renderFigure, type FigureSpec } from "./dsl";
@@ -247,6 +248,53 @@ function selectionInfo(canvas: Canvas): SelectionInfo | null {
   return { count: objs.length, fill };
 }
 
+/** 文字的字級與方框（新放的文字用；SPEC §11） */
+interface TextStyle {
+  size: number;
+  box: boolean;
+  fill: string | null;
+}
+const TEXT_STYLE_KEY = "wb.figureText.v1";
+function loadTextStyle(): TextStyle {
+  try {
+    const v = JSON.parse(localStorage.getItem(TEXT_STYLE_KEY) ?? "{}") as Partial<TextStyle>;
+    return { size: clampTextSize(Number(v.size ?? 24)), box: v.box === true, fill: typeof v.fill === "string" && (BOX_FILLS as readonly string[]).includes(v.fill) ? v.fill : null };
+  } catch {
+    return { size: 24, box: false, fill: null };
+  }
+}
+function saveTextStyle(t: TextStyle): void {
+  try {
+    localStorage.setItem(TEXT_STYLE_KEY, JSON.stringify(t));
+  } catch {
+    /* 存不了（私密視窗等）：這次開著的期間照樣有效 */
+  }
+}
+
+/** 字級的數字框：打字時先不套用，按 Enter 或離開時才套用（不然打「3」就先變成 3） */
+function TextSizeInput(props: { value: number | null; onCommit(n: number): void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft !== null && draft.trim() !== "" && Number.isFinite(Number(draft))) props.onCommit(Number(draft));
+    setDraft(null);
+  };
+  return (
+    <input
+      type="number"
+      className="fe-size-input"
+      min={TEXT_SIZE_RANGE.min}
+      max={TEXT_SIZE_RANGE.max}
+      value={draft ?? (props.value ?? "")}
+      placeholder="—"
+      aria-label="字級"
+      title={`字級（${TEXT_SIZE_RANGE.min}～${TEXT_SIZE_RANGE.max}）`}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === "Enter" && commit()}
+    />
+  );
+}
+
 function svgDataUrl(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
@@ -295,6 +343,16 @@ export default function FigureEditor(props: FigureEditorProps) {
   const [tool, setTool] = useState<Tool>("pen");
   const [color, setColor] = useState("#1f2937");
   const [width, setWidth] = useState(3);
+  /** 文字的字級與方框：新放的文字沿用上一次的設定（記在這台裝置；SPEC §11） */
+  const [textStyle, setTextStyle] = useState<TextStyle>(loadTextStyle);
+  const textStyleRef = useRef(textStyle);
+  textStyleRef.current = textStyle;
+  const updateTextStyle = (patch: Partial<TextStyle>) => {
+    const next = { ...textStyleRef.current, ...patch };
+    textStyleRef.current = next;
+    setTextStyle(next);
+    saveTextStyle(next);
+  };
   /** 之後畫的封閉圖形的填色（null：不填色）、濃淡、框線 */
   const [fillColor, setFillColor] = useState<string | null>(null);
   const [fillAlpha, setFillAlpha] = useState(DEFAULT_FILL_ALPHA);
@@ -673,6 +731,8 @@ export default function FigureEditor(props: FigureEditorProps) {
       setHistoryInfo({ canUndo: undoStack.current.length > 1, canRedo: false });
     };
     canvas.on("object:added", snapshot);
+    // 拖拉縮放文字放開時、多選一起縮放後取消選取時：縮放換算回字級（在記下復原步驟之前；SPEC §11）
+    bakeTextScaleOnResize(canvas, () => canvas.requestRenderAll());
     canvas.on("object:modified", snapshot);
     canvas.on("object:removed", snapshot);
 
@@ -683,11 +743,12 @@ export default function FigureEditor(props: FigureEditorProps) {
         const meta = props.initialSvg ? readFigureMeta(props.initialSvg) : null;
         if (page) {
           if (meta?.fabric) {
-            await canvas.loadFromJSON(meta.fabric as Record<string, unknown>);
+            await canvas.loadFromJSON(upgradeTextObjects(meta.fabric as Record<string, unknown>));
             canvas.forEachObject(prepareObject);
           }
         } else if (meta?.origin === "editor" && meta.fabric) {
-          await canvas.loadFromJSON(meta.fabric as Record<string, unknown>);
+          // 舊圖的文字換成 WbText（才能加方框；SPEC §11）
+          await canvas.loadFromJSON(upgradeTextObjects(meta.fabric as Record<string, unknown>));
           canvas.forEachObject(prepareObject);
         } else if (props.initialSvg) {
           // agent 畫的圖或 AI 產圖：整張當成一個可移動、縮放的底圖
@@ -840,7 +901,9 @@ export default function FigureEditor(props: FigureEditorProps) {
       if (t === "ellipse") obj = new Ellipse({ ...origin, left: p.x, top: p.y, rx: 1, ry: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
       if (t === "triangle") obj = new Triangle({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
       if (t === "text") {
-        const text = new IText("文字", { ...origin, left: p.x, top: p.y, fontSize: 24, fill: c, fontFamily: "'Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" });
+        // 字級與方框沿用上一次的設定（SPEC §11：同一張圖的文字大小一致）
+        const ts = textStyleRef.current;
+        const text = new WbText("文字", { ...origin, left: p.x, top: p.y, fontSize: ts.size, fill: c, fontFamily: TEXT_FONT, box: ts.box, boxFill: ts.fill });
         canvas.add(text);
         canvas.setActiveObject(text);
         text.enterEditing();
@@ -1091,6 +1154,39 @@ export default function FigureEditor(props: FigureEditorProps) {
     setOutline(on);
     const canvas = canvasRef.current;
     if (canvas && applyOutline(canvas.getActiveObjects(), on, color)) changedStyle(canvas);
+  };
+
+  // ---- 文字的字級與方框（SPEC §11）：有選到文字就改它們（多選一次改全部），也記成之後放的文字的設定 ----
+  const activeTexts = sel ? (canvasRef.current?.getActiveObjects().filter(isText) ?? []) : [];
+  const shownTextSize = activeTexts.length ? sharedTextSize(activeTexts) : textStyle.size;
+  const shownTextBox = activeTexts.length ? (sharedTextBox(activeTexts) ?? { box: false, fill: null }) : { box: textStyle.box, fill: textStyle.fill };
+  /** 改了選到的文字：多選的外框跟著更新，記成一個復原步驟 */
+  const changedTexts = (canvas: Canvas) => {
+    const active = canvas.getActiveObject();
+    if (active instanceof ActiveSelection) active.triggerLayout();
+    active?.setCoords();
+    changedStyle(canvas);
+  };
+  const pickTextSize = (n: number) => {
+    const size = clampTextSize(n);
+    updateTextStyle({ size });
+    const canvas = canvasRef.current;
+    const texts = canvas?.getActiveObjects().filter(isText) ?? [];
+    if (!canvas || !texts.length) return;
+    for (const t of texts) setTextSize(t, size);
+    changedTexts(canvas);
+  };
+  const pickTextBox = (patch: { box?: boolean; fill?: string | null }) => {
+    updateTextStyle({ ...(patch.box !== undefined ? { box: patch.box } : {}), ...(patch.fill !== undefined ? { fill: patch.fill } : {}) });
+    const canvas = canvasRef.current;
+    const texts = (canvas?.getActiveObjects() ?? []).filter((o): o is WbText => o instanceof WbText);
+    if (!canvas || !texts.length) return;
+    for (const t of texts) {
+      t.set({ ...(patch.box !== undefined ? { box: patch.box } : {}), ...(patch.fill !== undefined ? { boxFill: patch.fill } : {}) });
+      t.dirty = true;
+      t.setCoords();
+    }
+    changedTexts(canvas);
   };
 
   const undo = async () => {
@@ -1639,6 +1735,25 @@ export default function FigureEditor(props: FigureEditorProps) {
           </select>
         </div>
         <FillControls className="fe-group" colors={COLORS} fill={shownFill} alpha={shownAlpha} outline={shownOutline} onFill={pickFill} onAlpha={pickAlpha} onOutline={pickOutline} />
+        {(tool === "text" || activeTexts.length > 0) && (
+          <div className="fe-group fe-text-group" aria-label="文字的字級與方框">
+            <span className="fe-fill-label">字級</span>
+            {TEXT_SIZES.map((t) => (
+              <button key={t.size} type="button" className={`fe-tool ${shownTextSize === t.size ? "on" : ""}`} onClick={() => pickTextSize(t.size)} title={`${t.label}（${t.size}）`}>
+                {t.label}
+              </button>
+            ))}
+            <TextSizeInput value={shownTextSize} onCommit={pickTextSize} />
+            <button type="button" className={`fe-tool ${shownTextBox.box ? "on" : ""}`} onClick={() => pickTextBox({ box: !shownTextBox.box })} title="方框：字的外面圍一個矩形框（框線用文字的顏色）">
+              ▭ 方框
+            </button>
+            <span className="fe-fill-label">底色</span>
+            <button type="button" className={`fe-swatch none ${shownTextBox.fill === null ? "on" : ""}`} onClick={() => pickTextBox({ fill: null })} aria-label="不要底色" title="不要底色" />
+            {BOX_FILLS.map((c) => (
+              <button key={c} type="button" className={`fe-swatch ${shownTextBox.fill === c ? "on" : ""}`} style={{ background: c }} onClick={() => pickTextBox({ fill: c })} aria-label={`底色 ${c}`} title="方框的底色" />
+            ))}
+          </div>
+        )}
         <div className="fe-group">
           <button type="button" className="fe-tool" onClick={() => void undo()} disabled={!historyInfo.canUndo}>↶ 復原</button>
           <button type="button" className="fe-tool" onClick={() => void redo()} disabled={!historyInfo.canRedo}>↷ 重做</button>

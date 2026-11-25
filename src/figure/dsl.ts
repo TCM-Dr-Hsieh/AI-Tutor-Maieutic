@@ -92,7 +92,7 @@ export type FigureElement = (
   | { type: "arc"; center: Pt; radius: number; start: number; end: number; style?: Style }
   | { type: "angle"; vertex: Pt; from: Pt; to: Pt; label?: string; right?: boolean; radius?: number; style?: Style }
   | { type: "function"; expr: string; domain?: [number, number]; label?: string; samples?: number; style?: Style }
-  | { type: "text"; at: Pt; text: string; size?: number; anchor?: "start" | "middle" | "end"; style?: Style }
+  | { type: "text"; at: Pt; text: string; size?: number; anchor?: "start" | "middle" | "end"; style?: Style; box?: boolean; boxFill?: string }
   | { type: "rect"; from: Pt; to: Pt; style?: Style }
   | { type: "point3d"; at: Pt3; name?: string; label?: string; labelPos?: Dir; hidden?: boolean; style?: Style }
   | { type: "segment3d"; from: Pt3; to: Pt3; arrow?: "none" | "end" | "start" | "both"; label?: string; style?: Style }
@@ -628,7 +628,11 @@ export function renderFigure(specIn: FigureSpec, opts: RenderOptions = {}): Rend
           if (!at) return;
           const [px, py] = P(at);
           const anchor = el.anchor ?? "middle";
-          labels.push(richText(el.text, px, py, el.size ?? 15, anchor, el.style?.color ?? INK));
+          const size = el.size ?? 15;
+          const color = el.style?.color ?? INK;
+          // 方框（SPEC §11：和人在圖案視窗用的一樣）：框線用文字的顏色、可以加底色，畫在文字底下
+          if (el.box || el.boxFill) labels.push(textBox(el.text, px, py, size, anchor, el.box ? color : null, el.boxFill ?? null));
+          labels.push(richText(el.text, px, py, size, anchor, color));
           return;
         }
         case "rect": {
@@ -1113,6 +1117,41 @@ function placeLabel(text: string, px: number, py: number, pos: Dir, size: number
   return richText(text, px + dx, py + dy, size, anchor, color ?? INK);
 }
 
+/** 文字、公式逐段的寬度（richText 與方框共用同一套量法） */
+function richPieces(segments: ReturnType<typeof splitTex>, size: number) {
+  const ex = size / 2;
+  return mixedSegments(segments).map((s) => {
+    if (!s.tex) return { kind: "text" as const, text: s.text, width: textAdvance(s.text, size, FONT) };
+    const t = texToSvg(s.text);
+    return { kind: "tex" as const, t, width: t.widthEx * ex };
+  });
+}
+
+/**
+ * 文字的方框（SPEC §11，2026-11-25）：照文字（含公式）量出的寬度與高度，四周留字級 0.3 倍的內距；
+ * 框線粗細跟著字級。stroke 是框線顏色（null：沒有框線），fill 是底色（null：沒有）
+ */
+function textBox(text: string, x: number, y: number, size: number, anchor: "start" | "middle" | "end", stroke: string | null, fill: string | null): string {
+  const segments = splitTex(String(text));
+  const pieces = richPieces(segments, size);
+  const ex = size / 2;
+  const width = pieces.length === 1 && pieces[0].kind === "text" ? textAdvance(segments.map((s) => s.text).join(""), size, FONT) : pieces.reduce((s, p) => s + p.width, 0);
+  let above = size * 0.88;
+  let below = size * 0.24;
+  for (const p of pieces) {
+    if (p.kind !== "tex") continue;
+    above = Math.max(above, (p.t.heightEx - p.t.depthEx) * ex);
+    below = Math.max(below, p.t.depthEx * ex);
+  }
+  const pad = Math.round(size * 0.3);
+  const line = Math.max(1, Math.round(size / 12));
+  const left = (anchor === "start" ? x : anchor === "middle" ? x - width / 2 : x - width) - pad;
+  const top = y - above - pad;
+  const fillAttr = fill ? esc(fill.trim().toLowerCase() === "none" ? "transparent" : fill) : "none";
+  const strokeAttr = stroke ? esc(stroke.trim().toLowerCase() === "none" ? "transparent" : stroke) : "none";
+  return `<rect x="${fmt(left)}" y="${fmt(top)}" width="${fmt(width + pad * 2)}" height="${fmt(above + below + pad * 2)}" fill="${fillAttr}" stroke="${strokeAttr}" stroke-width="${line}" />`;
+}
+
 /** 文字中 $...$ 以 LaTeX 渲染，其他是一般文字。(x, y) 是基線位置。 */
 function richText(text: string, x: number, y: number, size: number, anchor: "start" | "middle" | "end", colorIn: string): string {
   // none 不是 CSS 顏色：公式裡用的 currentColor 會忽略 color="none"、退回黑色。改用 transparent，一般文字、公式都看不到（第 7 輪審查）
@@ -1127,13 +1166,8 @@ function richText(text: string, x: number, y: number, size: number, anchor: "sta
   // 文字和空白的寬度照圖上的字型實際量（第 15 輪審查：原本一律 0.55 個字級，微軟正黑體的「MW $x$」公式排進了 W 裡）。
   // 沒有瀏覽器可以量時照字元估、寧可寬（textAdvance）
   const ex = size / 2;
-  const advance = (t: string) => textAdvance(t, size, FONT);
-  const space = advance(" ");
-  const pieces = mixedSegments(segments).map((s) => {
-    if (!s.tex) return { kind: "text" as const, text: s.text, width: advance(s.text) };
-    const t = texToSvg(s.text);
-    return { kind: "tex" as const, t, width: t.widthEx * ex };
-  });
+  const space = textAdvance(" ", size, FONT);
+  const pieces = richPieces(segments, size);
   const total = pieces.reduce((s, p) => s + p.width, 0);
   let cx = anchor === "start" ? x : anchor === "middle" ? x - total / 2 : x - total;
   const out: string[] = [`<g fill="${esc(color)}" color="${esc(color)}">`];
@@ -1285,7 +1319,7 @@ export const FIGURE_DSL_GUIDE = `繪圖 spec（JSON）規則：
   - {type:"circle", center:"O", radius:3}、{type:"arc", center:"O", radius:2, start:0, end:90}（角度制、逆時針）
   - {type:"angle", vertex:"B", from:"A", to:"C", label:"$60^\\circ$", right?:true（直角記號）}
   - {type:"function", expr:"-(x+5)^2-20", domain:[-10,0], label:"$y=f(x)$"}（mathjs 語法：^ 次方、sqrt()、sin()）
-  - {type:"text", at:[x,y], text:"文字或 $LaTeX$", size?:15, anchor?:"start|middle|end"}
+  - {type:"text", at:[x,y], text:"文字或 $LaTeX$", size?:15, anchor?:"start|middle|end", box?:true（字的外面圍一個方框，框線用文字的顏色）, boxFill?:"#fef3c7"（方框的底色）}
   - {type:"rect", from:[x1,y1], to:[x2,y2]}
   - 3D：{type:"point3d", at:[x,y,z], name}、{type:"segment3d", from, to}、{type:"polygon3d", points:[...]}
   - x = g(y)：{type:"xfunction", expr:"y^2-4", domain?:[yMin,yMax]}

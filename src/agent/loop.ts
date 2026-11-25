@@ -100,6 +100,10 @@ export interface RunResult {
   actions: string[];
   steps: number;
   protocol: "native" | "json";
+  /** 這一輪最後一次請求，服務回報的上下文 token 數（沒有回報時 undefined；對話框顯示上下文用量用） */
+  lastPromptTokens?: number;
+  /** 這一輪用的有效上下文門檻（token） */
+  contextLimit: number;
 }
 
 
@@ -237,19 +241,45 @@ async function planHistory(opts: RunOptions, limit: number, fixed: number, push:
     const keep = historyKeep(all.length);
     return { summary: null, kept: all.slice(all.length - keep), omitted: all.length - keep };
   }
-  let summary = opts.memory.summary;
-  let start = 0;
-  if (summary) {
-    const at = all.findIndex((t) => t.id === summary!.upToId);
-    if (at >= 0) start = at + 1;
-    else summary = null; // 摘要到的那一輪已經不在了（例如對話被清掉）：不用這份摘要
-  }
+  const { start, summary: current } = summaryStart(all, opts.memory.summary);
+  let summary = current;
   const kept = all.slice(start);
   const budget = Math.max(MIN_HISTORY_BUDGET, Math.floor(limit / 2) - fixed - OUTPUT_RESERVE);
   if (sizeOf(kept) <= budget) return { summary, kept, omitted: 0 };
   let fold = 0;
   while (kept.length - fold > MIN_KEPT_TURNS && sizeOf(kept.slice(fold)) > budget * 0.6) fold++;
-  // 分批：每批最多 SUMMARY_BATCH_TOKENS（至少一輪），依序滾動；每批成功就存檔
+  const r = await foldTurns(kept, fold, start, summary, opts.memory, opts.llm);
+  summary = r.summary;
+  const done = r.done;
+  if (r.error) push({ kind: "error", title: `較早的對話摘要失敗${done ? `（已併進 ${done} 輪）` : ""}，這一輪只帶放得下的最近幾輪`, detail: r.error.message });
+  if (done) push({ kind: "observation", title: `較早的 ${done} 輪對話已併進摘要（${r.batches > 1 ? `分 ${r.batches} 批，` : ""}共摘要了 ${summary!.turns} 輪）` });
+  const rest = kept.slice(done);
+  if (done === fold) return { summary, kept: rest, omitted: 0 };
+  // 摘要不了（或只做了一部分）：只帶放得下的最近幾輪
+  let drop = 0;
+  while (rest.length - drop > MIN_KEPT_TURNS && sizeOf(rest.slice(drop)) > budget) drop++;
+  return { summary, kept: rest.slice(drop), omitted: drop };
+}
+
+/** 摘要到哪裡：摘要之後的第一輪（0 起算）；摘要到的那一輪已經不在了（例如對話被清掉）就不用這份摘要 */
+function summaryStart(all: HistoryTurn[], summary: HistorySummary | null): { start: number; summary: HistorySummary | null } {
+  if (!summary) return { start: 0, summary: null };
+  const at = all.findIndex((t) => t.id === summary.upToId);
+  return at >= 0 ? { start: at + 1, summary } : { start: 0, summary: null };
+}
+
+/**
+ * 把 kept 的前 fold 輪併進摘要（自動與手動壓縮共用；SPEC §12.8）：分批（每批最多 SUMMARY_BATCH_TOKENS、至少一輪）依序滾動，
+ * 每批成功就存檔。中途失敗時回傳 error，已經成功的批次保留；按了停止照樣丟出 AbortError
+ */
+async function foldTurns(
+  kept: HistoryTurn[],
+  fold: number,
+  start: number,
+  summary: HistorySummary | null,
+  memory: MemoryOptions,
+  llm: LlmConfig,
+): Promise<{ done: number; summary: HistorySummary | null; batches: number; error?: Error }> {
   const batches: HistoryTurn[][] = [];
   for (const whole of kept.slice(0, fold)) {
     const t = fitTurnForSummary(whole);
@@ -262,24 +292,56 @@ async function planHistory(opts: RunOptions, limit: number, fixed: number, push:
     for (const batch of batches) {
       const last = batch[batch.length - 1];
       if (!last.id) break;
-      const text = await opts.memory.summarize(summary?.text ?? "", batch, start + done + 1);
-      ensureActive(opts.llm);
+      const text = await memory.summarize(summary?.text ?? "", batch, start + done + 1);
+      ensureActive(llm);
       const next: HistorySummary = { upToId: last.id, turns: start + done + batch.length, text };
-      await opts.memory.save(next);
+      await memory.save(next);
       summary = next;
       done += batch.length;
     }
   } catch (e) {
     if ((e as Error).name === "AbortError") throw e;
-    push({ kind: "error", title: `較早的對話摘要失敗${done ? `（已併進 ${done} 輪）` : ""}，這一輪只帶放得下的最近幾輪`, detail: (e as Error).message });
+    return { done, summary, batches: batches.length, error: e as Error };
   }
-  if (done) push({ kind: "observation", title: `較早的 ${done} 輪對話已併進摘要（${batches.length > 1 ? `分 ${batches.length} 批，` : ""}共摘要了 ${summary!.turns} 輪）` });
-  const rest = kept.slice(done);
-  if (done === fold) return { summary, kept: rest, omitted: 0 };
-  // 摘要不了（或只做了一部分）：只帶放得下的最近幾輪
-  let drop = 0;
-  while (rest.length - drop > MIN_KEPT_TURNS && sizeOf(rest.slice(drop)) > budget) drop++;
-  return { summary, kept: rest.slice(drop), omitted: drop };
+  return { done, summary, batches: batches.length };
+}
+
+/** 手動壓縮的結果：併進了幾輪、最新的摘要、還留著原文的輪數 */
+export interface CompactResult {
+  folded: number;
+  summary: HistorySummary | null;
+  remaining: number;
+}
+
+/**
+ * 手動壓縮上下文（SPEC §12.8，2026-11-25 定案）：最近 4 輪（MIN_KEPT_TURNS）以外的對話全部併進摘要（約 1500 字），
+ * 原文仍在 /this/chat.md。沒東西可壓時 folded = 0。摘要失敗時丟出錯誤（已經併進的批次保留）
+ */
+export async function compactHistory(history: HistoryTurn[], memory: MemoryOptions, llm: LlmConfig): Promise<CompactResult> {
+  const { start, summary } = summaryStart(history, memory.summary);
+  const kept = history.slice(start);
+  const fold = compactableTurns(history, memory.summary);
+  if (!fold) return { folded: 0, summary, remaining: kept.length };
+  const r = await foldTurns(kept, fold, start, summary, memory, llm);
+  if (r.error) throw new Error(`壓縮失敗${r.done ? `（已併進 ${r.done} 輪）` : ""}：${r.error.message}`);
+  return { folded: r.done, summary: r.summary, remaining: kept.length - r.done };
+}
+
+/** 手動壓縮會併進幾輪：摘要之後、最近 4 輪以外的輪數（還沒有 id 的舊輪次不能摘要） */
+export function compactableTurns(history: HistoryTurn[], summary: HistorySummary | null): number {
+  const { start } = summaryStart(history, summary);
+  const kept = history.slice(start);
+  const n = Math.max(0, kept.length - MIN_KEPT_TURNS);
+  // 摘要記的是那一輪的 id：沒有 id 的輪次摘要不了，從那裡停
+  const firstMissing = kept.slice(0, n).findIndex((t) => !t.id);
+  return firstMissing < 0 ? n : firstMissing;
+}
+
+/** 下一輪一開始就會送出的對話部分（摘要＋還留著原文的輪次），給對話框顯示上下文用量 */
+export function historyUsage(history: HistoryTurn[], summary: HistorySummary | null): { summary: number; history: number; keptTurns: number } {
+  const { start, summary: s } = summaryStart(history, summary);
+  const kept = history.slice(start);
+  return { summary: s ? estimateTokens(s.text) + 40 : 0, history: sizeOf(kept), keptTurns: kept.length };
 }
 
 function parseArgs(raw: string): Record<string, unknown> {
@@ -361,10 +423,13 @@ class TurnWindow {
     return { messages: [...body, ...tail], trimmed };
   }
 
-  /** 收到回應後：記下實際的 token 數，回傳給步驟紀錄看的說明 */
+  /**
+   * 收到回應後：記下實際的 token 數，回傳給步驟紀錄看的說明。
+   * 這一步沒有回報：清掉，下一步照全部的訊息估算（不然只用更早那一步的數字加上這一步之後的訊息，會少算；第二輪複查）
+   */
   received(usage: CompletionResult["usage"]): string {
+    this.lastPrompt = usage?.prompt_tokens || undefined;
     if (!usage?.prompt_tokens) return "";
-    this.lastPrompt = usage.prompt_tokens;
     const cached = usage.prompt_tokens_details?.cached_tokens;
     return `（上下文 ${usage.prompt_tokens.toLocaleString()} tokens${cached ? `，快取命中 ${cached.toLocaleString()}` : ""}）`;
   }
@@ -391,11 +456,11 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
   const ctx: Ctx = { supportsImages, push, actions, limit, cache: needsCacheMarkers(opts.model), startBoard, plan };
   if (protocol === "json") {
     const reply = await runJson(opts, turn, ctx);
-    return { reply: reply.text, trace, actions, steps: reply.steps, protocol };
+    return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit };
   }
   try {
     const reply = await runNative(opts, turn, ctx);
-    return { reply: reply.text, trace, actions, steps: reply.steps, protocol };
+    return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit };
   } catch (e) {
     // 「自動」模式：服務拒絕原生工具呼叫（多半是 400 類錯誤），而且還沒有執行任何工具時，改用 JSON 協定重來一次。
     const status = e instanceof LlmError ? e.status ?? 0 : 0;
@@ -404,7 +469,7 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
     if (opts.protocol !== "auto" || !rejected || !nothingDone) throw e;
     push({ kind: "error", title: "這個服務不接受原生工具呼叫，改用 JSON 協定", detail: (e as Error).message });
     const reply = await runJson(opts, turn, ctx);
-    return { reply: reply.text, trace, actions, steps: reply.steps, protocol: "json" };
+    return { reply: reply.text, trace, actions, steps: reply.steps, protocol: "json", lastPromptTokens: ctx.lastPrompt, contextLimit: limit };
   }
 }
 
@@ -422,6 +487,8 @@ interface Ctx {
   startBoard: string;
   /** 這一輪的對話歷史 */
   plan: HistoryPlan;
+  /** 最後一次請求，服務回報的上下文 token 數 */
+  lastPrompt?: number;
 }
 
 /** 固定部分的大小（估算）：系統提示、講義或題目、這一輪的訊息、最後面的白板與塗鴉牆、附圖 */
@@ -460,6 +527,8 @@ async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<{
     // 撤回同意、換了網址或金鑰、按了 ⏹：這次的回應不採用（SPEC §16.4）
     ensureActive(opts.llm);
     const usage = win.received(res.usage);
+    // 這一步沒有回報就不顯示（不留前一步的數字；第二輪複查）
+    ctx.lastPrompt = res.usage?.prompt_tokens || undefined;
     const msg = res.message;
     if (msg.reasoning) push({ kind: "thinking", title: `第 ${step} 步・思考`, detail: brief(msg.reasoning, 1500) });
     const calls: ToolCall[] = msg.tool_calls ?? [];
@@ -552,6 +621,8 @@ async function runJson(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<{ t
     });
     ensureActive(opts.llm);
     const usage = win.received(res.usage);
+    // 這一步沒有回報就不顯示（不留前一步的數字；第二輪複查）
+    ctx.lastPrompt = res.usage?.prompt_tokens || undefined;
     const raw = (res.message.content ?? "").trim();
     messages.push({ role: "assistant", content: raw });
     const obj = parseArgs(raw);

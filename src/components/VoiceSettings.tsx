@@ -1,13 +1,15 @@
 /**
  * 設定頁「🎤 語音與影片」標籤的語音部分（SPEC §12.6、§16.1）：語音輸入（瀏覽器內建／AI 語音辨識、附上前後文）、
- * 語音辨識服務（網址、模型、金鑰；網址空白＝上面的 AI 服務）、LLM 校稿（服務、模型、金鑰、同意、測試）。
+ * 語音辨識服務（網址、模型、金鑰；網址空白＝上面的 AI 服務）、LLM 校稿（服務、模型、金鑰、同意、測試）、
+ * 朗讀 AI 的回覆（系統語音／朗讀 API、試聽）。
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { isLocalUrl } from "../agent/semantic";
 import { listRerankModels } from "../agent/rerank";
 import { httpProofread, PROOF_SAMPLE, PROOF_TIMEOUT_MS, VOICE_CONTEXT } from "../agent/voiceServices";
 import { isFreeModel } from "../lib/freeModels";
-import { asrUsesAiService, DEFAULT_SETTINGS, type Settings } from "../lib/settings";
+import { asrUsesAiService, DEFAULT_SETTINGS, ttsRate, ttsUsesAiService, type Settings } from "../lib/settings";
+import { httpSpeech, listSpeechVoices, pickSystemVoice, systemVoices } from "../lib/tts";
 import { useModelList, type Msg, type Up } from "./SemanticSettings";
 
 export default function VoiceSettings(props: { s: Settings; up: Up }) {
@@ -34,7 +36,162 @@ export default function VoiceSettings(props: { s: Settings; up: Up }) {
       </fieldset>
       {(asr || s.videoAsr !== false) && <AsrServiceSettings s={s} up={up} />}
       {asr && <ProofSettings s={s} up={up} />}
+      <SpeechSettings s={s} up={up} />
     </>
+  );
+}
+
+/** 試聽用的句子 */
+const SPEECH_SAMPLE = "你好，我是你的 AI 家教。光合作用分成光反應和碳反應。";
+
+/**
+ * 朗讀 AI 的回覆（SPEC §12.6）：系統語音（免費）或 API（OpenAI／OpenRouter 相容的 /audio/speech；
+ * 網址空白＝上面的 AI 服務，填別的網址例如自己架的 Qwen3-TTS）
+ */
+function SpeechSettings(props: { s: Settings; up: Up }) {
+  const { s, up } = props;
+  const api = s.ttsService === "api";
+  const url = (s.ttsUrl ?? "").trim();
+  const aiService = ttsUsesAiService(s);
+  const external = !aiService && !isLocalUrl(url);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[] | null>(null);
+  const [msg, setMsg] = useState<Msg>(null);
+  const [busy, setBusy] = useState(false);
+  const apiVoices = useModelList(() => listSpeechVoices(aiService ? s.baseUrl : url, s.ttsModel.trim(), aiService ? s.apiKey || undefined : s.ttsKey || undefined));
+  useEffect(() => {
+    let alive = true;
+    void systemVoices().then((v) => alive && setVoices(v));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 試聽：系統語音直接唸；API 送一句範例（不用學習資料）。網址空白時用上面的 AI 服務的金鑰 */
+  const preview = async () => {
+    setMsg(null);
+    if (!api) {
+      if (!("speechSynthesis" in window)) return setMsg({ ok: false, text: "這個環境沒有系統語音。" });
+      const v = pickSystemVoice(voices ?? (await systemVoices()), s.ttsSystemVoice);
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(SPEECH_SAMPLE);
+      if (v) u.voice = v;
+      u.lang = v?.lang ?? "zh-TW";
+      u.rate = ttsRate(s);
+      window.speechSynthesis.speak(u);
+      setMsg({ ok: true, text: `用「${v?.name ?? "預設的聲音"}」試聽。` });
+      return;
+    }
+    setBusy(true);
+    const t0 = performance.now();
+    try {
+      const blob = await httpSpeech(
+        { baseUrl: aiService ? s.baseUrl : url, apiKey: aiService ? s.apiKey || undefined : s.ttsKey || undefined, model: s.ttsModel.trim(), voice: s.ttsVoice.trim(), instructions: s.ttsInstructions },
+        SPEECH_SAMPLE,
+        { signal: AbortSignal.timeout(60_000) },
+      );
+      const audio = new Audio(URL.createObjectURL(blob));
+      audio.onended = () => URL.revokeObjectURL(audio.src);
+      await audio.play();
+      setMsg({ ok: true, text: `產生了 ${Math.round(blob.size / 1024)} KB 的聲音，花了 ${((performance.now() - t0) / 1000).toFixed(1)} 秒。` });
+    } catch (e) {
+      setMsg({ ok: false, text: `試聽失敗：${(e as Error).name === "TimeoutError" ? "60 秒沒有回應" : (e as Error).message}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <fieldset className="speech-group">
+      <legend>🔊 朗讀 AI 的回覆（對話裡每一則回覆下方的「🔊 朗讀」）</legend>
+      <label className="inline-check">
+        <input type="radio" checked={!api} onChange={() => up("ttsService", "system")} /> 系統語音：免費，用這台電腦內建的聲音（預設）
+      </label>
+      {!api && (
+        <div className="row">
+          <label>
+            聲音
+            <select value={s.ttsSystemVoice} onChange={(e) => up("ttsSystemVoice", e.target.value)}>
+              <option value="">自動（中文（台灣），自然語音優先）</option>
+              {(voices ?? []).map((v) => (
+                <option key={v.name} value={v.name}>
+                  {v.name}（{v.lang}）
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            語速
+            <select value={String(ttsRate(s))} onChange={(e) => up("ttsRate", Number(e.target.value))}>
+              {[0.75, 1, 1.25, 1.5, 1.75, 2].map((r) => (
+                <option key={r} value={r}>
+                  {r}×
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
+      <label className="inline-check">
+        <input type="radio" checked={api} onChange={() => up("ttsService", "api")} /> 朗讀 API：OpenAI／OpenRouter 相容的 /audio/speech（例如 OpenRouter 的 Gemini 朗讀，或自己架的 Qwen3-TTS）
+      </label>
+      {api && (
+        <>
+          <label>
+            網址（空白＝用上面的 AI 服務）
+            <input value={s.ttsUrl} placeholder="空白＝上面的 AI 服務；自己架的例如 http://127.0.0.1:7300/v1" onChange={(e) => up("ttsUrl", e.target.value.trim())} />
+          </label>
+          <label>
+            模型
+            <input value={s.ttsModel} placeholder={DEFAULT_SETTINGS.ttsModel} onChange={(e) => up("ttsModel", e.target.value.trim())} />
+          </label>
+          <label>
+            聲音
+            <span className="row">
+              <input list="tts-voices" value={s.ttsVoice} placeholder={DEFAULT_SETTINGS.ttsVoice} onChange={(e) => up("ttsVoice", e.target.value.trim())} />
+              <button type="button" className="btn small" onClick={() => void apiVoices.read()} disabled={!aiService && !url}>
+                讀取聲音清單
+              </button>
+            </span>
+            {apiVoices.models && (
+              <datalist id="tts-voices">
+                {apiVoices.models.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            )}
+            {apiVoices.msg && <span className="warn small">{apiVoices.msg.text}</span>}
+          </label>
+          <label>
+            語氣指示（選填）
+            <input value={s.ttsInstructions} placeholder="例如：溫和清楚，適合教學" onChange={(e) => up("ttsInstructions", e.target.value)} />
+          </label>
+          {aiService ? (
+            <p className="muted small">用上面的 AI 服務的金鑰與同意。OpenRouter 的 Gemini 朗讀每分鐘約 0.01 美元。</p>
+          ) : (
+            <>
+              <label>
+                金鑰（選填；本機的服務通常不用。上面的 AI 服務金鑰不會送到這裡）
+                <input type="password" value={s.ttsKey} autoComplete="off" onChange={(e) => up("ttsKey", e.target.value.trim())} />
+              </label>
+              {external && (
+                <label className="inline-check">
+                  <input type="checkbox" checked={s.ttsConsentUrl === url} onChange={(e) => up("ttsConsentUrl", e.target.checked ? url : undefined)} />
+                  <span>我同意把要朗讀的 AI 回覆送到這個朗讀服務（不是本機的服務）</span>
+                </label>
+              )}
+              <p className="muted small">服務要允許跨來源請求（CORS），App 才連得上。</p>
+            </>
+          )}
+        </>
+      )}
+      <p className="row">
+        <button type="button" className="btn small" onClick={() => void preview()} disabled={busy || (api && (!s.ttsModel.trim() || (!aiService && !url)))}>
+          {busy ? "產生中…" : "試聽"}
+        </button>
+        <span className="muted small">{api ? "用一句範例（不用學習資料）；用上面的 AI 服務時會用它的金鑰。" : "唸一句範例。"}</span>
+      </p>
+      {msg && <p className={msg.ok ? "muted small" : "warn small"}>{msg.text}</p>}
+    </fieldset>
   );
 }
 

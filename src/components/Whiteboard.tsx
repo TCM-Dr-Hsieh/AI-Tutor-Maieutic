@@ -25,6 +25,8 @@ import { clock, isVideoPath, parseVideoLine, videoLine, type VideoRef } from "..
 import { hydrateVideos } from "../editor/videoBlock";
 import { useVoice, type VoiceAccess } from "./useVoice";
 import { editorVoiceContext } from "../agent/voiceServices";
+import { boardMarkdownForCopy, boardPlainText } from "../lib/boardCopy";
+import { copyText } from "../lib/clipboard";
 import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, locateActive, type RedPenMark } from "../session/annotations";
 import PdfFlows, { type PdfFlowsHandle } from "../pdf/PdfFlows";
 import type { WhiteboardPdf } from "../pdf/boardPdf";
@@ -398,6 +400,8 @@ export default function Whiteboard(p: WhiteboardProps) {
           <button type="button" className={`tb ${readMode ? "on" : ""}`} onClick={() => setReadMode((v) => !v)} title="閱讀模式：整份渲染後的筆記">
             {readMode ? "✏️ 回到編輯" : "👁 閱讀模式"}
           </button>
+          {/* 一鍵複製整份白板（AI 工作中也可以按：只讀不改） */}
+          <CopyMenu getText={() => boardRef.current?.view.state.doc.toString() ?? ""} />
         </div>
         {p.redPen && (
           <div className="tb-group">
@@ -584,6 +588,73 @@ export default function Whiteboard(p: WhiteboardProps) {
         </Modal>
       )}
     </section>
+  );
+}
+
+/**
+ * 「📋 複製 ▾」：整份白板複製成 Markdown（含 **、## 這類符號）或純文字（SPEC §11）。
+ * 圖片、影片、PDF 換成「〔圖：說明〕」這類說明；紅筆標記不複製。
+ */
+function CopyMenu(props: { getText(): string }) {
+  /** 選單的位置：工具列會左右捲動（overflow），選單用 fixed 定位在按鈕下方，才不會被切掉 */
+  const [open, setOpen] = useState<{ top: number; left: number } | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(null);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(null);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  useEffect(() => {
+    if (!done) return;
+    const t = setTimeout(() => setDone(null), 2000);
+    return () => clearTimeout(t);
+  }, [done]);
+  const copy = async (kind: "md" | "plain") => {
+    setOpen(null);
+    const text = props.getText();
+    try {
+      await copyText(kind === "md" ? boardMarkdownForCopy(text) : boardPlainText(text));
+      setDone(kind === "md" ? "✓ 已複製 Markdown" : "✓ 已複製純文字");
+    } catch (e) {
+      setDone(`複製失敗：${(e as Error).message}`);
+    }
+  };
+  return (
+    <div className="tb-menu-wrap" ref={ref}>
+      <button
+        type="button"
+        className="tb"
+        title="複製整份白板的文字（圖片、影片、PDF 換成說明）"
+        aria-haspopup="menu"
+        aria-expanded={!!open}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setOpen((v) => (v ? null : { top: r.bottom + 4, left: r.left }));
+        }}
+      >
+        {done ?? "📋 複製 ▾"}
+      </button>
+      {open && (
+        <div className="tb-menu" role="menu" style={{ top: open.top, left: open.left }}>
+          <button type="button" role="menuitem" onClick={() => void copy("md")} title="原文照舊，包括 **、## 這類符號（貼到 Obsidian、筆記軟體）">
+            複製 Markdown
+          </button>
+          <button type="button" role="menuitem" onClick={() => void copy("plain")} title="只留文字，Markdown 的效果拿掉；表格用 Tab 分隔（貼到 Word、Excel）">
+            複製純文字
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 

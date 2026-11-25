@@ -719,6 +719,33 @@ code,
   background: #fee2e2;
   color: #b91c1c;
 }
+/* 工具列的下拉選單（📋 複製 ▾）：工具列會左右捲動，選單用 fixed 定位才不會被切掉 */
+.tb-menu-wrap {
+  display: flex;
+}
+.tb-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15);
+}
+.tb-menu button {
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 8px 12px;
+  border-radius: 7px;
+  font-size: calc(14px * var(--font-scale));
+}
+.tb-menu button:hover {
+  background: var(--accent-soft);
+}
 /* ---------- 紅筆（SPEC §10.3）：旁註用系統內建的楷體，不另外內嵌字型 ---------- */
 :root {
   --redpen: #d22;
@@ -1306,9 +1333,55 @@ code,
 }
 .msg {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
 }
 .msg-user {
+  align-items: flex-end;
+}
+/* 對話框最下面的上下文用量與「🗜 壓縮」（SPEC §12.8）；超過自動壓縮門檻的 70% 時變色 */
+.context-bar {
+  display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 6px;
+  padding: 0 12px 6px;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+}
+.context-bar.warn > span {
+  color: #b45309;
+}
+.context-bar span[title] {
+  cursor: help;
+}
+/* 訊息下方的 📋 複製、🔊 朗讀：平常淡一點，滑鼠移到訊息上時清楚（SPEC §12.6） */
+.msg-tools {
+  display: flex;
+  gap: 2px;
+  margin-top: 2px;
+  opacity: 0.55;
+  transition: opacity 0.15s;
+}
+.msg:hover .msg-tools,
+.msg-tools:focus-within {
+  opacity: 1;
+}
+.msg-tool {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: calc(12px * var(--font-scale));
+}
+.msg-tool:hover {
+  background: var(--accent-soft);
+  color: inherit;
+}
+.msg-tool.on {
+  color: var(--accent);
+  opacity: 1;
 }
 .msg .bubble {
   max-width: 92%;
@@ -1875,6 +1948,16 @@ input.big {
   border: none;
   background: none;
   min-height: 34px;
+}
+/* 文字的字級數字框（SPEC §11） */
+.fe-size-input {
+  width: 56px;
+  min-height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0 4px;
+  margin: 0 4px;
+  background: var(--panel);
 }
 /* 選取工具列（SPEC §11.2）：小圖示按鈕，固定高度（出現時畫布不會跳動） */
 .fe-selbar {

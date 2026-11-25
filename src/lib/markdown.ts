@@ -327,6 +327,13 @@ export interface MarkdownSpan {
   parentLink: Token | null;
   /** 所在那一段的第一行（訊息用） */
   blockLine: number;
+  /**
+   * 整段在原文（換行統一成 LF 之後）的位置 [開始, 結束)：圖片、autolink 是整段，連結從「[」到最後。
+   * 跨行的也有（每個字都對得回原文才算；中間各行開頭的引文符號、縮排包在裡面）。對不回時沒有（白板一鍵複製用；複查）
+   */
+  abs?: [number, number];
+  /** 連結：標籤結尾的「]」在原文的位置（網址在下一行時也有；對不回時沒有。白板一鍵複製取連結文字用；第二輪複查） */
+  labelAbs?: number;
 }
 
 /** 白板 Markdown 的版面：圖片與連結的位置、參照式定義涵蓋的行（[開始, 結束)） */
@@ -473,6 +480,18 @@ export function markdownLayout(source: string): MarkdownLayout {
       // 確認原文那裡真的是這一段（表格裡的 \| 照 markdown-it 的方法還原後比對；對不上就當作找不到，不會換錯地方）
       return (inTable ? rawPiece.replace(/\\\|/g, "|") : rawPiece) === piece ? { line: a.line, from, to } : none;
     };
+    /** 內容 [s, e) 在原文的整段位置：每個字都要對得回原文（換行除外） */
+    const absOf = (s: number, e: number): [number, number] | undefined => {
+      if (e <= s) return undefined;
+      for (let j = s; j < e; j++) {
+        if (content[j] === "\n") continue;
+        const w = where(j);
+        if (!w || lines[w.line]?.[w.col] !== content[j]) return undefined;
+      }
+      const a = where(s);
+      const z = where(e - 1);
+      return a && z ? [lineStart[a.line] + a.col, lineStart[z.line] + z.col + 1] : undefined;
+    };
     const openLinks: Token[] = [];
     for (const c of t.children) {
       if (c.type === "link_close") openLinks.pop();
@@ -482,10 +501,13 @@ export function markdownLayout(source: string): MarkdownLayout {
       if (!meta?.kind || !meta.span) continue;
       const [s, e] = meta.span;
       if (meta.kind === "link") {
-        const tail = (meta.labelEnd ?? -1) >= 0 ? locate(meta.labelEnd!, e) : none;
+        const le = meta.labelEnd ?? -1;
+        const tail = le >= 0 ? locate(le, e) : none;
         const head = tail.line >= 0 ? where(s) : null;
-        out.push({ kind: "link", token: c, ...tail, linkStart: head && head.line === tail.line ? head.col : -1, inTable, parentLink, blockLine: first });
-      } else out.push({ kind: meta.kind, token: c, ...locate(s, e), linkStart: -1, inTable, parentLink, blockLine: first });
+        const lw = le >= 0 ? where(le) : null;
+        const labelAbs = lw && lines[lw.line]?.[lw.col] === "]" && content[le] === "]" ? lineStart[lw.line] + lw.col : undefined;
+        out.push({ kind: "link", token: c, ...tail, linkStart: head && head.line === tail.line ? head.col : -1, inTable, parentLink, blockLine: first, abs: absOf(s, e), labelAbs });
+      } else out.push({ kind: meta.kind, token: c, ...locate(s, e), linkStart: -1, inTable, parentLink, blockLine: first, abs: absOf(s, e) });
     }
   }
   return { spans: out, definitions: env.definitions ?? [], tables: env.tables ?? [], tableInsert, tableHidden };

@@ -15,7 +15,7 @@ import { t } from "../i18n";
 import { aiAccessChanged, DEFAULT_SETTINGS, effectiveApiKey, hasAiConsent, isDefaultEndpoint, loadDevKey, loadSettings, saveSettings, semanticConfig, type Settings } from "../lib/settings";
 import { cancelPackIndex, restartPackIndex, setCurrentSemantic } from "../session/indexJobs";
 import { applyAppearance } from "../lib/theme";
-import { loadSettingsWithKey, storeApiKey, storeAsrKey, storeEmbeddingKey, storeProofKey, storeRerankKey } from "../lib/secrets";
+import { loadSettingsWithKey, storeApiKey, storeAsrKey, storeEmbeddingKey, storeProofKey, storeRerankKey, storeTtsKey } from "../lib/secrets";
 import { setCurrentVoice } from "../attach/voiceGuard";
 import { filesFromZip } from "../pack/sources";
 import type { PackFiles } from "../pack/validate";
@@ -1230,6 +1230,7 @@ export default function App() {
             const rerankKeyChanged = s.rerankKey !== settingsRef.current.rerankKey;
             const asrKeyChanged = s.asrKey !== settingsRef.current.asrKey;
             const proofKeyChanged = s.proofKey !== settingsRef.current.proofKey;
+            const ttsKeyChanged = s.ttsKey !== settingsRef.current.ttsKey;
             // 語音辨識、校稿的服務（updateSettingsRef 裡）：撤回同意或換了服務時，送到一半的請求立刻中止、結果不採用
             updateSettingsRef(s);
             // 撤回向量服務的同意、關閉或換了服務：進行中的索引工作立刻停止，不等畫面更新
@@ -1241,6 +1242,7 @@ export default function App() {
             if (embeddingKeyChanged) void storeEmbeddingKey(s.semanticKey).catch((e: unknown) => setError(`儲存向量服務的金鑰失敗：${(e as Error).message}`));
             if (rerankKeyChanged) void storeRerankKey(s.rerankKey).catch((e: unknown) => setError(`儲存 Rerank 服務的金鑰失敗：${(e as Error).message}`));
             if (asrKeyChanged) void storeAsrKey(s.asrKey).catch((e: unknown) => setError(`儲存語音辨識服務的金鑰失敗：${(e as Error).message}`));
+            if (ttsKeyChanged) void storeTtsKey(s.ttsKey).catch((e: unknown) => setError(`儲存朗讀服務的金鑰失敗：${(e as Error).message}`));
             if (proofKeyChanged) void storeProofKey(s.proofKey).catch((e: unknown) => setError(`儲存校稿服務的金鑰失敗：${(e as Error).message}`));
           }}
           onClose={() => setDialog(null)}

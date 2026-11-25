@@ -93,7 +93,7 @@ describe("一輪實際跑起來", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   /** calls：每一步模型要呼叫的工具；回傳每次請求的 body */
-  async function run(opts: { calls: Array<{ name: string; args: Record<string, unknown> }>; history?: HistoryTurn[]; model?: string; contextLimit?: number; contextLength?: number; usage?: Record<string, unknown>; host: WhiteboardHost }) {
+  async function run(opts: { calls: Array<{ name: string; args: Record<string, unknown> }>; history?: HistoryTurn[]; model?: string; contextLimit?: number; contextLength?: number; usage?: Record<string, unknown>; usageAt?: (n: number) => Record<string, unknown> | undefined; host: WhiteboardHost }) {
     const bodies: Array<{ messages: ChatMsg[] }> = [];
     let n = 0;
     vi.stubGlobal(
@@ -103,7 +103,7 @@ describe("一輪實際跑起來", () => {
         bodies.push(JSON.parse(String(init?.body)));
         const c = opts.calls[Math.min(n++, opts.calls.length - 1)];
         const call = { id: `c${n}`, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args) } };
-        return new Response(JSON.stringify({ choices: [{ message: { content: null, tool_calls: [call] } }], usage: opts.usage }), { status: 200 });
+        return new Response(JSON.stringify({ choices: [{ message: { content: null, tool_calls: [call] } }], usage: opts.usageAt ? opts.usageAt(n) : opts.usage }), { status: 200 });
       }),
     );
     const res = await runAgentTurn({
@@ -183,6 +183,20 @@ describe("一輪實際跑起來", () => {
     expect(res.trace.find((t) => t.kind === "tool")?.title).toContain("（上下文 12,345 tokens，快取命中 10,000）");
     const { bodies: plain } = await run({ calls: [reply], model: "deepseek/x", host });
     expect(JSON.stringify(plain[0].messages)).not.toContain("cache_control");
+  });
+
+  it("這一輪最後一次請求沒有回報用量：「上一次請求」不顯示前一步的數字（第二輪複查）", async () => {
+    const host = { getMarkdown: () => "", vfs: vfs() } as unknown as WhiteboardHost;
+    const { res } = await run({ calls: [{ name: "list", args: {} }, reply], usageAt: (n) => (n === 1 ? { prompt_tokens: 12345 } : undefined), host });
+    expect(res.lastPromptTokens).toBeUndefined();
+    const { res: both } = await run({ calls: [{ name: "list", args: {} }, reply], usageAt: (n) => ({ prompt_tokens: 12000 + n }), host });
+    expect(both.lastPromptTokens).toBe(12002);
+  });
+
+  it("中間一步沒有回報用量：之後照全部的訊息估算（不會只用更早那一步的數字而少算，該修剪時沒修剪）", async () => {
+    const read = (start: number) => ({ name: "read", args: { path: "/a.md", start_line: start } });
+    const { res } = await run({ calls: [read(1), read(100), read(200), read(300), reply], usageAt: (n) => (n === 1 ? { prompt_tokens: 100 } : undefined), contextLimit: 16000, contextLength: 20000, host: { getMarkdown: () => "", vfs: vfs() } as unknown as WhiteboardHost });
+    expect(res.trace.some((t) => /上下文接近上限，省略了 \d+ 個較早的工具結果/.test(t.title))).toBe(true);
   });
 });
 

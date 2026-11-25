@@ -15,7 +15,8 @@ import Whiteboard from "../components/Whiteboard";
 import type { BoardChange, BoardController } from "../editor/board";
 import { formatTimelineForAI, type LineBlame } from "../lib/history";
 import { hydrate } from "../lib/markdown";
-import { runAgentTurn, type HistoryTurn, type MemoryOptions } from "../agent/loop";
+import { compactableTurns, compactHistory, historyUsage, runAgentTurn, type HistoryTurn, type MemoryOptions } from "../agent/loop";
+import { effectiveLimit, estimateTokens } from "../agent/context";
 import { makeSummarizer } from "../agent/summarize";
 import { readSummary, writeSummary, type ConversationSummary } from "../session/summary";
 import { ensureActive, type LlmConfig } from "../agent/openrouter";
@@ -71,7 +72,7 @@ import NotesObjectives from "./NotesObjectives";
 import { listLectureImages, packImageDataUrl, resolveLectureImage, type LectureImageGroup } from "../session/lectureImages";
 import { changedLines, reviewContent, verdictText, type ReviewFigure } from "../session/contentReview";
 import { FIGURE_LINE_RE, readFigureMeta } from "../figure/svgFile";
-import { modelCapabilities } from "../agent/openrouter";
+import { cachedModelCapabilities, modelCapabilities } from "../agent/openrouter";
 import { describeFigure, figureKind } from "../figure/figureSummary";
 import { agentImageGenerator, makeFigureAi, type ImageSetting } from "./figureAi";
 import type { LectureImageSource } from "../components/ImageFlows";
@@ -112,7 +113,8 @@ import { imagesAsDataUrls, loadOverrides, loadSessionMaterial, saveSessionGuidan
 import { sessionKey, type AgentTraceItem, type Attempt, type ChatMessage, type RedPenSummary, type SessionRef } from "../session/types";
 import type { FileStore } from "../storage/fs";
 import { ConsentDeclinedError, type AiAccess, type AiConnection } from "./ai";
-import ChatPanel, { type QuickAction } from "./ChatPanel";
+import ChatPanel, { lastPromptAfterTurn, type ContextStatus, type QuickAction } from "./ChatPanel";
+import { useMessageSpeech } from "./useMessageSpeech";
 import ConfirmDialog from "./ConfirmDialog";
 import PaneDivider from "./PaneDivider";
 import { usePackMarkdown } from "./usePackMarkdown";
@@ -256,6 +258,12 @@ export default function SessionView(props: SessionViewProps) {
   const attachUi = useMemo(() => attachmentUi(store, dir), [store, dir]);
   // 較早的對話摘要（SPEC §12.8 第 2 階段）：對話中顯示「已摘要」的位置與內容
   const [summary, setSummary] = useState<ConversationSummary | null>(null);
+  /** 朗讀 AI 的回覆（SPEC §12.6）；離開這一頁時停止 */
+  const speech = useMessageSpeech(ai);
+  /** 對話框的上下文用量（SPEC §12.8）：白板的大小、上一次請求實際的 token 數、固定部分與塗鴉牆（打開時、每一輪結束後估一次） */
+  const [boardTokens, setBoardTokens] = useState(0);
+  const [lastPrompt, setLastPrompt] = useState<number | undefined>(undefined);
+  const [ctxBase, setCtxBase] = useState<{ fixed: number; scratchpad: number } | null>(null);
   useEffect(() => {
     let alive = true;
     setSummary(null);
@@ -473,6 +481,8 @@ export default function SessionView(props: SessionViewProps) {
       const ann = relocate(a.annotations, c.markdown);
       attRef.current = { ...a, markdown: c.markdown, checkpoints: [...c.checkpoints], annotations: ann };
       if (ann !== a.annotations) setAnnotations(ann);
+      // 對話框的上下文用量跟著白板更新（只在大小變了時重繪；SPEC §12.8）
+      setBoardTokens(estimateTokens(c.markdown));
       // 涵蓋度：白板（或教材）改過就標示「結果可能過時」（只在狀態改變時重繪）
       if (a.coverage) setCoverageStale(isStale(a.coverage, c.markdown, materialRef.current ? materialKey(materialRef.current) : undefined));
       schedule();
@@ -945,6 +955,60 @@ export default function SessionView(props: SessionViewProps) {
     }
   };
 
+  /** 長上下文壓縮的摘要設定（SPEC §12.8）：讀這一刷的摘要、用家教的模型摘要、存檔前確認還沒停止。讀不到摘要檔時丟出錯誤 */
+  const memoryFor = async (conn: AiConnection): Promise<MemoryOptions> => {
+    const saved = await readSummary(store, dir);
+    const summaryModel = conn.settings.agentModel;
+    return {
+      summary: saved,
+      summarize: makeSummarizer(conn.llm, summaryModel),
+      save: async (s) => {
+        const next: ConversationSummary = { ...s, updatedAt: new Date().toISOString(), model: summaryModel };
+        await writeSummary(store, dir, next, () => {
+          ensureActive(conn.llm);
+          if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+        });
+        setSummary(next);
+      },
+    };
+  };
+
+  // 上下文用量的固定部分（系統提示、講義或題目）與塗鴉牆：打開時、每一輪結束後估一次（SPEC §12.8）
+  useEffect(() => {
+    if (!material || busy) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const input = { ...promptInput(material, quick), lectures: await promptLectures() };
+        const c = buildContext(input);
+        const fixed = estimateTokens(`${buildSystemPrompt(input)}\n${c.text}\n${c.ack}`) + (material.problem?.images.length ?? 0) * 1000;
+        const pad = await readScratchpad(store, dir).catch(() => "");
+        if (alive) setCtxBase({ fixed, scratchpad: estimateTokens(pad) });
+      } catch {
+        if (alive) setCtxBase(null);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+    // promptInput、promptLectures 每次重繪都是新的函式：只在教材、章節設定改變或一輪結束時重估
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [material, quick, busy, store, dir]);
+
+  /** 🗜 手動壓縮上下文（SPEC §12.8，2026-11-25）：最近 4 輪以外的對話全部併進摘要；可以按 ⏹ 停止 */
+  const compactContext = async () => {
+    const started = await begin("壓縮上下文", "🗜 壓縮上下文中…");
+    if (!started) return;
+    try {
+      const r = await compactHistory(historyFrom(attRef.current!.chat), await memoryFor(started.conn), started.conn.llm);
+      if (!r.folded) setBanner("沒有可以壓縮的對話：最近 4 輪以外都已經摘要過。");
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") setBanner((e as Error).message);
+    } finally {
+      end();
+    }
+  };
+
   const runTurn = async (text: string, mode: AgentMode, files: PendingFile[] = [], accepted?: () => void) => {
     const started = await begin(t("session.purposeTutor"));
     if (!started) return;
@@ -1136,20 +1200,7 @@ export default function SessionView(props: SessionViewProps) {
       // 長上下文壓縮（SPEC §12.8 第 2 階段）：讀不到摘要檔時這一輪不摘要（免得從頭重新摘要、蓋掉原本的）
       let memory: MemoryOptions | undefined;
       try {
-        const saved = await readSummary(store, dir);
-        const summaryModel = conn.settings.agentModel;
-        memory = {
-          summary: saved,
-          summarize: makeSummarizer(conn.llm, summaryModel),
-          save: async (s) => {
-            const next: ConversationSummary = { ...s, updatedAt: new Date().toISOString(), model: summaryModel };
-            await writeSummary(store, dir, next, () => {
-              ensureActive(conn.llm);
-              if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
-            });
-            setSummary(next);
-          },
-        };
+        memory = await memoryFor(conn);
       } catch {
         memory = undefined;
       }
@@ -1182,9 +1233,12 @@ export default function SessionView(props: SessionViewProps) {
           setLiveTrace((cur) => [...cur, item]);
         },
       });
+      // 上一次請求實際用了多少（對話框的上下文用量；SPEC §12.8）：沒回報就不顯示
+      setLastPrompt((prev) => lastPromptAfterTurn(prev, { result: res }));
       updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, redPen: turnReview, ...(review.checked || review.errors ? { review } : {}), ...outputsField(turnOutputs) }]);
       startQuizAfter = pendingQuiz;
     } catch (e) {
+      setLastPrompt((prev) => lastPromptAfterTurn(prev, { error: e }));
       // 停止、出錯時，Python 已經存好的檔案照樣附上（才有下載按鈕）
       updateChat((c) => [...c, interruptedMessage(e as Error, turnTrace, outputsField(turnOutputs))]);
     } finally {
@@ -1383,6 +1437,29 @@ export default function SessionView(props: SessionViewProps) {
   if (loadError) return <p className="warn">{t("session.loadError", { message: loadError })}</p>;
   if (!material || !initial) return <p className="loading">{t("app.loading")}</p>;
 
+  // 對話框最下面的上下文用量（SPEC §12.8）：下一輪一開始就會送出的量（估算）
+  const histNow = historyFrom(chat);
+  const usage = historyUsage(histNow, summary);
+  const caps = cachedModelCapabilities(ai.settings.baseUrl, ai.settings.agentModel);
+  const boardNow = boardTokens || estimateTokens(attRef.current?.markdown ?? "");
+  const contextStatus: ContextStatus = {
+    used: ctxBase ? ctxBase.fixed + ctxBase.scratchpad + usage.summary + usage.history + boardNow : null,
+    limit: effectiveLimit(ai.settings.contextLimit, caps?.contextLength),
+    modelContext: caps?.contextLength,
+    parts: ctxBase
+      ? [
+          { label: "固定部分（系統提示、講義或題目）", tokens: ctxBase.fixed },
+          { label: summary ? `較早的對話摘要（第 1～${summary.turns} 輪）` : "較早的對話摘要（還沒有）", tokens: usage.summary },
+          { label: `對話歷史（${usage.keptTurns} 輪原文）`, tokens: usage.history },
+          { label: "白板", tokens: boardNow },
+          { label: "AI 塗鴉牆", tokens: ctxBase.scratchpad },
+        ]
+      : undefined,
+    lastActual: lastPrompt,
+    compactable: compactableTurns(histNow, summary),
+    onCompact: () => void compactContext(),
+  };
+
   return (
     <div className={`session ${chatOpen ? "drawer-chat" : ""}`}>
       <PaneDivider which="chat" />
@@ -1479,6 +1556,8 @@ export default function SessionView(props: SessionViewProps) {
         onSend={(text, files, accepted) => void (quiz ? answerQuiz(text, accepted) : runTurn(text, "chat", files, accepted))}
         attachments={{ disabled: quiz ? t("attach.quizOff") : undefined, access: attachUi }}
         voice={voice}
+        context={contextStatus}
+        speech={speech}
         badges={[...(ai.settings.strictMode ? ["🛡 嚴格模式"] : []), ...(ai.settings.freeMode ? ["🆓 免費模式"] : [])]}
         onJumpMark={jumpToMark}
         placeholder={quiz ? t("quiz.placeholder") : undefined}

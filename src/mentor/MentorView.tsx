@@ -11,16 +11,17 @@ import Whiteboard from "../components/Whiteboard";
 import Modal from "../components/Modal";
 import type { BoardChange, BoardController } from "../editor/board";
 import { formatTimelineForAI } from "../lib/history";
-import { runAgentTurn, type HistoryTurn, type MemoryOptions } from "../agent/loop";
+import { compactableTurns, compactHistory, historyUsage, runAgentTurn, type HistoryTurn, type MemoryOptions } from "../agent/loop";
+import { effectiveLimit, estimateTokens } from "../agent/context";
 import { makeSummarizer } from "../agent/summarize";
 import { readSummary, writeSummary, type ConversationSummary } from "../session/summary";
-import { ensureActive, type LlmConfig } from "../agent/openrouter";
+import { cachedModelCapabilities, ensureActive, type LlmConfig } from "../agent/openrouter";
 import type { WhiteboardHost } from "../agent/tools";
 import { prepareRaster, svgToPngDataUrl } from "../figure/browser";
 // 動畫圖轉成四格並排的靜態圖（SPEC §11.3），其他圖只拿掉 metadata
 import { stillFigureSvg } from "../figure/animate";
 import { t } from "../i18n";
-import { maxSteps, pythonMaxRuns, pythonTimeout, readLimit, roleModel, semanticConfig } from "../lib/settings";
+import { maxSteps, pythonMaxRuns, pythonTimeout, readLimit, roleModel, semanticConfig, type Settings } from "../lib/settings";
 import { createPythonAccess, outputsMount } from "../python/access";
 import { documentsMount } from "../pdf/documents";
 import { boardPdf } from "../pdf/boardPdf";
@@ -37,7 +38,8 @@ import { SaveConflictError, uid } from "../session/attempts";
 import type { AgentTraceItem, Attempt, ChatMessage } from "../session/types";
 import type { FileStore } from "../storage/fs";
 import { ConsentDeclinedError, type AiAccess } from "../app/ai";
-import ChatPanel, { type QuickAction } from "../app/ChatPanel";
+import ChatPanel, { lastPromptAfterTurn, type ContextStatus, type QuickAction } from "../app/ChatPanel";
+import { useMessageSpeech } from "../app/useMessageSpeech";
 import PaneDivider from "../app/PaneDivider";
 import type { SessionHandle } from "../app/SessionView";
 import { interruptedMessage, outputsField, STOPPED_HISTORY_REPLY } from "../session/stopped";
@@ -147,6 +149,12 @@ export default function MentorView(props: MentorViewProps) {
 
   // 較早的對話摘要（SPEC §12.8 第 2 階段）：對話中顯示「已摘要」的位置與內容
   const [summary, setSummary] = useState<ConversationSummary | null>(null);
+  /** 朗讀 AI 的回覆（SPEC §12.6）；離開這一頁時停止 */
+  const speech = useMessageSpeech(props.ai);
+  /** 對話框的上下文用量（SPEC §12.8）：白板的大小、上一次請求實際的 token 數、塗鴉牆（打開時、每一輪結束後讀一次） */
+  const [boardTokens, setBoardTokens] = useState(0);
+  const [lastPrompt, setLastPrompt] = useState<number | undefined>(undefined);
+  const [padTokens, setPadTokens] = useState(0);
   useEffect(() => {
     let alive = true;
     setSummary(null);
@@ -304,6 +312,8 @@ export default function MentorView(props: MentorViewProps) {
       const a = attRef.current;
       if (!a) return;
       attRef.current = { ...a, markdown: c.markdown, checkpoints: [...c.checkpoints] };
+      // 對話框的上下文用量跟著白板更新（只在大小變了時重繪；SPEC §12.8）
+      setBoardTokens(estimateTokens(c.markdown));
       schedule();
     },
     [schedule],
@@ -364,6 +374,63 @@ export default function MentorView(props: MentorViewProps) {
       },
       boardVideoPath: (rel) => boardVideoAccess.boardVideoPath(rel),
     };
+  };
+
+  /** 長上下文壓縮的摘要設定（SPEC §12.8）：讀這個對話的摘要、用總導師的模型摘要、存檔前確認還沒停止。讀不到摘要檔時丟出錯誤 */
+  const memoryFor = async (llm: LlmConfig, settings: Settings): Promise<MemoryOptions> => {
+    const saved = await readSummary(store, dir);
+    const summaryModel = roleModel(settings, "mentor");
+    return {
+      summary: saved,
+      summarize: makeSummarizer(llm, summaryModel),
+      save: async (s) => {
+        const next: ConversationSummary = { ...s, updatedAt: new Date().toISOString(), model: summaryModel };
+        await writeSummary(store, dir, next, () => {
+          ensureActive(llm);
+          if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
+        });
+        setSummary(next);
+      },
+    };
+  };
+
+  // 上下文用量的塗鴉牆部分：打開時、每一輪結束後讀一次（SPEC §12.8）
+  useEffect(() => {
+    if (busy) return;
+    let alive = true;
+    readScratchpad(store, dir).then(
+      (pad) => alive && setPadTokens(estimateTokens(pad)),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [busy, store, dir]);
+
+  /** 🗜 手動壓縮上下文（SPEC §12.8，2026-11-25）：最近 4 輪以外的對話全部併進摘要；可以按 ⏹ 停止 */
+  const compactContext = async () => {
+    const { ai } = propsRef.current;
+    if (busyRef.current || !attRef.current) return;
+    if (!ai.hasKey) {
+      ai.openSettings();
+      return;
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setBusyState(true);
+    setBusyLabel("🗜 壓縮上下文中…");
+    try {
+      const conn = await ai.connect(controller.signal, "壓縮上下文");
+      setBanner(null);
+      const r = await compactHistory(historyOf(attRef.current.chat), await memoryFor(conn.llm, conn.settings), conn.llm);
+      if (!r.folded) setBanner("沒有可以壓縮的對話：最近 4 輪以外都已經摘要過。");
+    } catch (e) {
+      if (!(e instanceof ConsentDeclinedError) && (e as Error).name !== "AbortError") setBanner((e as Error).message);
+    } finally {
+      setBusyState(false);
+      setBusyLabel(undefined);
+      abortRef.current = null;
+    }
   };
 
   const runTurn = async (text: string, tag?: MentorAction, files: PendingFile[] = [], accepted?: () => void) => {
@@ -482,20 +549,7 @@ export default function MentorView(props: MentorViewProps) {
       // 長上下文壓縮（SPEC §12.8 第 2 階段）：讀不到摘要檔時這一輪不摘要（免得從頭重新摘要、蓋掉原本的）
       let memory: MemoryOptions | undefined;
       try {
-        const saved = await readSummary(store, dir);
-        const summaryModel = roleModel(conn.settings, "mentor");
-        memory = {
-          summary: saved,
-          summarize: makeSummarizer(conn.llm, summaryModel),
-          save: async (s) => {
-            const next: ConversationSummary = { ...s, updatedAt: new Date().toISOString(), model: summaryModel };
-            await writeSummary(store, dir, next, () => {
-              ensureActive(conn.llm);
-              if (discarded.current) throw new DOMException(t("session.closed"), "AbortError");
-            });
-            setSummary(next);
-          },
-        };
+        memory = await memoryFor(conn.llm, conn.settings);
       } catch {
         memory = undefined;
       }
@@ -522,9 +576,12 @@ export default function MentorView(props: MentorViewProps) {
           setLiveTrace((cur) => [...cur, item]);
         },
       });
+      // 上一次請求實際用了多少（對話框的上下文用量；SPEC §12.8）：沒回報就不顯示
+      setLastPrompt((prev) => lastPromptAfterTurn(prev, { result: res }));
       updateChat((c) => [...c, { id: uid(), role: "assistant", text: res.reply, time: new Date().toISOString(), trace: res.trace, actions: res.actions, ...(updates.length ? { profile: updates } : {}), ...outputsField(turnOutputs) }]);
     } catch (e) {
       const err = e as Error;
+      setLastPrompt((prev) => lastPromptAfterTurn(prev, { error: e }));
       if (e instanceof ConsentDeclinedError) return;
       // 已經寫進畫像的內容（畫像檔已經改了）、Python 已經存好的檔案（才有下載按鈕）照樣顯示
       updateChat((c) => [...c, interruptedMessage(err, turnTrace, { ...(updates.length ? { profile: updates } : {}), ...outputsField(turnOutputs) })]);
@@ -568,6 +625,30 @@ export default function MentorView(props: MentorViewProps) {
 
   if (loadError) return <p className="warn">{t("session.loadError", { message: loadError })}</p>;
   if (!initial) return <p className="loading">{t("app.loading")}</p>;
+
+  // 對話框最下面的上下文用量（SPEC §12.8）：下一輪一開始就會送出的量（估算）
+  const aiNow = props.ai;
+  const histNow = historyOf(chat);
+  const usage = historyUsage(histNow, summary);
+  const caps = cachedModelCapabilities(aiNow.settings.baseUrl, roleModel(aiNow.settings, "mentor"));
+  const ctxNow = mentorContext({ guideToc: guideToc(GUIDE) });
+  const fixed = estimateTokens(`${mentorSystemPrompt()}\n${ctxNow.text}\n${ctxNow.ack}`);
+  const boardNow = boardTokens || estimateTokens(attRef.current?.markdown ?? "");
+  const contextStatus: ContextStatus = {
+    used: fixed + padTokens + usage.summary + usage.history + boardNow,
+    limit: effectiveLimit(aiNow.settings.contextLimit, caps?.contextLength),
+    modelContext: caps?.contextLength,
+    parts: [
+      { label: "固定部分（系統提示、使用教學的目錄）", tokens: fixed },
+      { label: summary ? `較早的對話摘要（第 1～${summary.turns} 輪）` : "較早的對話摘要（還沒有）", tokens: usage.summary },
+      { label: `對話歷史（${usage.keptTurns} 輪原文）`, tokens: usage.history },
+      { label: "白板", tokens: boardNow },
+      { label: "AI 塗鴉牆", tokens: padTokens },
+    ],
+    lastActual: lastPrompt,
+    compactable: compactableTurns(histNow, summary),
+    onCompact: () => void compactContext(),
+  };
 
   return (
     <div className={`session mentor ${chatOpen ? "drawer-chat" : ""}`}>
@@ -614,6 +695,8 @@ export default function MentorView(props: MentorViewProps) {
         intro={<MentorIntro />}
         messages={chat}
         summary={summary}
+        context={contextStatus}
+        speech={speech}
         busy={busy}
         busyLabel={busyLabel}
         onDownloadOutput={(rel) => void downloadOutput(store, dir, rel).catch(() => undefined)}

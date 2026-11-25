@@ -8,6 +8,8 @@ import { MAX_ATTACHMENTS } from "../attach/types";
 import SketchPad from "../components/SketchPad";
 import { useVoice, type VoiceAccess } from "../components/useVoice";
 import { chatVoiceContext } from "../agent/voiceServices";
+import { copyText } from "../lib/clipboard";
+import { ConsentDeclinedError } from "./ai";
 import { uid } from "../session/attempts";
 import { MessageAttachments, PendingList, type AttachmentAccessUi, type PendingFile } from "./ChatAttachments";
 import { renderMarkdown } from "../lib/markdown";
@@ -67,6 +69,65 @@ export interface ChatPanelProps {
   attachments?: { disabled?: string; access: AttachmentAccessUi };
   /** 語音輸入（設定：瀏覽器內建或 AI 語音辨識） */
   voice?: VoiceAccess;
+  /** 朗讀 AI 的回覆；沒給時不顯示 🔊 */
+  speech?: MessageSpeech;
+  /** 上下文用量與手動壓縮（SPEC §12.8）；沒給時不顯示 */
+  context?: ContextStatus;
+}
+
+/** 對話框最下面的上下文用量（SPEC §12.8，2026-11-25） */
+export interface ContextStatus {
+  /** 下一輪一開始就會送出的量（估算，token；還在算時 null） */
+  used: number | null;
+  /** 自動壓縮的門檻：min(設定的上下文壓縮門檻, 模型上下文長度 × 80%) */
+  limit: number;
+  /** 模型本身的上下文長度（查得到時） */
+  modelContext?: number;
+  /** 各部分的大小（滑鼠移上去顯示） */
+  parts?: Array<{ label: string; tokens: number }>;
+  /** 上一次請求實際用了多少（服務回報） */
+  lastActual?: number;
+  /** 手動壓縮會併進幾輪（0：沒東西可壓） */
+  compactable: number;
+  onCompact(): void;
+}
+
+/**
+ * 這一輪結束後，「上一次請求實際用了多少」要顯示什麼（SPEC §12.8）：完成時照服務回報的，沒回報就不顯示
+ * （不留上一輪的數字；複查）；出錯、停止時不知道，也不顯示；拒絕同意（沒有送出）時照舊
+ */
+export function lastPromptAfterTurn(prev: number | undefined, turn: { result: { lastPromptTokens?: number } } | { error: unknown }): number | undefined {
+  if ("result" in turn) return turn.result.lastPromptTokens;
+  return turn.error instanceof ConsentDeclinedError ? prev : undefined;
+}
+
+/** token 數顯示成「3.2 萬」（一萬以上）或「8,400」 */
+export function tokensText(n: number): string {
+  return n >= 10000 ? `${(Math.round(n / 1000) / 10).toLocaleString()} 萬` : Math.round(n).toLocaleString();
+}
+
+/** 上下文用量的一行：「上下文 3.2 萬 / 12.8 萬 tokens」＋「🗜 壓縮」 */
+function ContextBar(props: { status: ContextStatus; busy: boolean }) {
+  const s = props.status;
+  const ratio = s.used !== null && s.limit > 0 ? s.used / s.limit : 0;
+  const detail = [
+    ...(s.parts ?? []).map((p) => `${p.label}：${tokensText(p.tokens)}`),
+    s.lastActual ? `上一次請求實際用了 ${s.lastActual.toLocaleString()} tokens（服務回報，含那一輪的工具結果）` : "",
+    `自動壓縮的門檻：${tokensText(s.limit)}（設定的「上下文壓縮門檻」和模型上下文長度的 80% 取小的${s.modelContext ? `；這個模型的上下文長度是 ${tokensText(s.modelContext)}` : ""}）`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const why = props.busy ? "AI 工作中，等它完成再壓縮" : s.compactable ? `把最近 4 輪以外的 ${s.compactable} 輪對話併進摘要（約 1500 字；原文仍在，AI 需要時會再讀）` : "對話還不到 5 輪，或最近 4 輪以外都已經摘要過，不用壓縮";
+  return (
+    <div className={`context-bar ${ratio >= 0.7 ? "warn" : ""}`}>
+      <span title={`下一輪一開始就會送給 AI 的量（估算）\n${detail}`}>
+        上下文 {s.used === null ? "…" : tokensText(s.used)} / {tokensText(s.limit)} tokens
+      </span>
+      <button type="button" className="msg-tool" disabled={props.busy || !s.compactable} title={why} onClick={s.onCompact}>
+        🗜 壓縮
+      </button>
+    </div>
+  );
 }
 
 /** 📎 可以選的檔案 */
@@ -132,6 +193,52 @@ function RedPenCard(props: { summary: RedPenSummary; onJump?(id: string): void }
             </li>
           ))}
         </ol>
+      )}
+    </div>
+  );
+}
+
+/** 朗讀 AI 的回覆（SPEC §12.6）：同一時間只唸一則；再按一下停止 */
+export interface MessageSpeech {
+  /** 正在唸（或準備中）的訊息 id */
+  current: string | null;
+  /** 準備中（產生語音）的訊息 id */
+  preparing: string | null;
+  toggle(id: string, markdown: string): void;
+  /** 朗讀失敗的說明（顯示在輸入框上方） */
+  error?: string | null;
+  clearError?(): void;
+}
+
+/** 訊息下方的小按鈕：📋 複製（Markdown 原文，含 ** ## 符號）、🔊 朗讀（只有 AI 的回覆） */
+function MessageTools(props: { id: string; text: string; speech?: MessageSpeech }) {
+  const [copied, setCopied] = useState<string | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(null), 1500);
+    return () => clearTimeout(t);
+  }, [copied]);
+  const s = props.speech;
+  const speaking = s?.current === props.id;
+  return (
+    <div className="msg-tools">
+      <button
+        type="button"
+        className="msg-tool"
+        title="複製這則訊息（Markdown 原文，包括 **、## 這類符號）"
+        onClick={() =>
+          void copyText(props.text).then(
+            () => setCopied("✓ 已複製"),
+            (e: Error) => setCopied(`複製失敗：${e.message}`),
+          )
+        }
+      >
+        {copied ?? "📋 複製"}
+      </button>
+      {s && (
+        <button type="button" className={`msg-tool ${speaking ? "on" : ""}`} title={speaking ? "停止朗讀" : "朗讀這則回覆"} onClick={() => s.toggle(props.id, props.text)}>
+          {s.preparing === props.id ? "⏳ 準備中…" : speaking ? "⏹ 停止" : "🔊 朗讀"}
+        </button>
       )}
     </div>
   );
@@ -325,6 +432,10 @@ export default function ChatPanel(p: ChatPanelProps) {
                   {m.trace && <Trace items={m.trace} />}
                 </div>
               )}
+              {/* 複製（學生與 AI 的訊息）、朗讀（AI 的回覆）；評分卡片、紅筆卡片不加 */}
+              {!m.assessment && !(m.redPen && m.redPen.trigger !== "agent") && !!m.text.trim() && (
+                <MessageTools id={m.id} text={m.text} speech={m.role !== "user" && !m.error ? p.speech : undefined} />
+              )}
             </div>
             {p.summary?.upToId === m.id && (
               <details className="chat-summary">
@@ -357,9 +468,9 @@ export default function ChatPanel(p: ChatPanelProps) {
         ))}
       </div>
       <PendingList files={files} onRemove={removeFile} />
-      {(notice || voice.error || voice.notice) && (
+      {(notice || voice.error || voice.notice || p.speech?.error) && (
         <div className="composer-notice warn small" role="alert">
-          <span>{notice ?? voice.error ?? voice.notice}</span>
+          <span>{notice ?? voice.error ?? voice.notice ?? p.speech?.error}</span>
           <button
             type="button"
             className="icon-btn small"
@@ -368,6 +479,7 @@ export default function ChatPanel(p: ChatPanelProps) {
               setNotice(null);
               voice.clearError();
               voice.clearNotice();
+              p.speech?.clearError?.();
             }}
           >
             ✕
@@ -445,6 +557,7 @@ export default function ChatPanel(p: ChatPanelProps) {
           </button>
         </div>
       </div>
+      {p.context && <ContextBar status={p.context} busy={p.busy} />}
       {sketching && (
         <SketchPad
           onCancel={() => setSketching(false)}

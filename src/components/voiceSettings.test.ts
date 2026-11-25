@@ -73,7 +73,8 @@ describe("設定頁：語音辨識服務、前後文、LLM 校稿", () => {
     open({ speechMode: "asr" });
     // 沒有「上面的 AI 服務／自訂服務」的單選
     expect(text()).not.toContain("自訂服務");
-    expect([...panel().querySelectorAll('input[type="radio"]')].map((r) => r.closest("label")!.textContent!.slice(0, 6))).toEqual([" 瀏覽器內建", " AI 語音", " 截圖＋字幕", " 直接看影片"]);
+    const asrBox = [...panel().querySelectorAll("fieldset")].find((f) => f.querySelector("legend")?.textContent?.startsWith("語音辨識服務"))!;
+    expect(asrBox.querySelectorAll('input[type="radio"]')).toHaveLength(0);
     expect(field("網址").value).toBe("");
     expect(text()).toContain("用上面的 AI 服務的金鑰與同意");
     expect(field("金鑰（選填；本機的服務通常不用。上面")).toBeUndefined();
@@ -125,6 +126,42 @@ describe("設定頁：語音辨識服務、前後文、LLM 校稿", () => {
     act(() => field("我同意把前後文", "checkbox").click());
     save();
     expect(onSave.mock.calls[0][0]).toMatchObject({ proofEnabled: true, proofUrl: "http://100.85.255.46:8080/v1", proofModel: "qwen3.8-27b", proofConsentUrl: "http://100.85.255.46:8080/v1" });
+  });
+
+  it("朗讀：預設系統語音；改成 API 後網址空白用上面的 AI 服務，填外部網址要同意；試聽送一句範例；儲存帶著這些設定", async () => {
+    vi.stubGlobal("speechSynthesis", { getVoices: () => [{ name: "Microsoft Hanhan", lang: "zh-TW" }], cancel: () => undefined, speak: () => undefined, addEventListener: () => undefined });
+    const { onSave } = open({ apiKey: "主金鑰" });
+    const speechBox = () => [...panel().querySelectorAll("fieldset")].find((f) => f.querySelector("legend")?.textContent?.startsWith("🔊 朗讀"))!;
+    expect((speechBox().querySelector('input[type="radio"]') as HTMLInputElement).checked).toBe(true);
+    await vi.waitFor(() => expect(speechBox().textContent).toContain("Microsoft Hanhan"));
+    act(() => field("朗讀 API", "radio").click());
+    expect(speechBox().textContent).toContain("用上面的 AI 服務的金鑰與同意");
+    // 試聽：網址空白時用上面的 AI 服務與它的金鑰
+    const sent: Array<{ url: string; auth?: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        sent.push({ url, auth: (init.headers as Record<string, string>).Authorization, body: JSON.parse(String(init.body)) });
+        return new Response(new Uint8Array(4800), { headers: { "content-type": "audio/pcm;rate=24000;channels=1" } });
+      }),
+    );
+    class TestURL extends URL {
+      static createObjectURL = () => "blob:x";
+      static revokeObjectURL = () => undefined;
+    }
+    vi.stubGlobal("URL", TestURL);
+    vi.stubGlobal("Audio", class {
+      onended = null;
+      play = async () => undefined;
+    });
+    await act(async () => ([...speechBox().querySelectorAll("button")].find((b) => b.textContent === "試聽") as HTMLButtonElement).click());
+    await vi.waitFor(() => expect(speechBox().textContent).toContain("產生了"));
+    expect(sent[0]).toMatchObject({ url: "https://openrouter.ai/api/v1/audio/speech", auth: "Bearer 主金鑰", body: { model: "google/gemini-3.8-flash-lite-tts", voice: "Kore" } });
+    type("網址（空白＝用上面的 AI 服務）", "http://192.168.125.101:7300/v1");
+    expect(speechBox().textContent).toContain("我同意把要朗讀的 AI 回覆送到這個朗讀服務");
+    act(() => field("我同意把要朗讀的 AI 回覆", "checkbox").click());
+    save();
+    expect(onSave.mock.calls[0][0]).toMatchObject({ ttsService: "api", ttsUrl: "http://192.168.125.101:7300/v1", ttsConsentUrl: "http://192.168.125.101:7300/v1" });
   });
 
   it("測試校稿沒改對：列出還沒改對的詞", async () => {
