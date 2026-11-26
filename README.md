@@ -21,6 +21,7 @@
 
 ```
 SPEC.md                    產品與技術規格
+docs/architecture.md       架構導覽：核心流程從哪裡讀、常見的修改怎麼做、容易踩的坑
 docs/chem.md               化學格式：```reaction 語法、化學圖 JSON、answerSmiles（MIT）
 src/
   app/                     App 版面、專案樹、講義與影片、session 畫面（白板＋AI 家教）、評分卡片

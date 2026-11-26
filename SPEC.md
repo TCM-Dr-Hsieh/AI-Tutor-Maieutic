@@ -131,7 +131,7 @@ src/
   components/  各種視窗與面板
 src-tauri/     Tauri（Rust）
 skills/ai-tutor-skill/   skill（MIT）
-docs/          化學格式（chem.md）、使用說明（user-guide.md）、各次修改的複查文件（review/）
+docs/          架構導覽（architecture.md：維護時從哪裡讀起）、化學格式（chem.md）、使用說明（user-guide.md）、手動檢查清單、各次修改的複查文件（review/）
 ```
 
 Google Drive 同步（M4）還沒有程式。
