@@ -13,7 +13,7 @@ import { markdownTable } from "../python/table";
 import { clampBox } from "../pdf/transcribe";
 import { RESULT_ID_RE } from "../python/types";
 import { animationSettings, animationStrip, isAnimatedSpec, renderAnimatedFigure, stillFigureSvg } from "../figure/animate";
-import { hasNarration, parseNarration } from "../narration/spec";
+import { hasNarration, liftNarration, parseNarration } from "../narration/spec";
 import { narrationReport, systemNarration, type NarrationAudioMeta } from "../narration/synth";
 import type { NarrationAccess } from "../narration/host";
 import { GUIDES, guideLoaded, guidesForTools, guideText, requiredGuides } from "./guides";
@@ -1259,7 +1259,8 @@ function specArg(raw: unknown): FigureSpec | undefined {
       return undefined;
     }
   }
-  return spec && typeof spec === "object" && !Array.isArray(spec) ? (spec as FigureSpec) : undefined;
+  // 旁白寫在 animation 裡面的，搬到最上層（實測 AI 會這樣寫；存圖、檢查、合成都照搬好的）
+  return spec && typeof spec === "object" && !Array.isArray(spec) ? liftNarration(spec as FigureSpec) : undefined;
 }
 
 async function drawFigure(args: Record<string, unknown>, host: WhiteboardHost, mode: AgentMode): Promise<ToolOutcome> {
@@ -1312,7 +1313,9 @@ async function drawFigure(args: Record<string, unknown>, host: WhiteboardHost, m
       modified,
       content:
         `動畫圖檔 ${path} 已建立（一輪 ${s.duration} 秒，${s.loop ? "重複播放" : "播完停在最後"}）。${placed}${warn}\n` +
-        `附上的是 t = ${at} 秒四個時間點的靜態圖（白板上會自動播放，學生可以暫停、重播${narration ? "；按「🔊 有旁白播放」從頭播一次旁白" : ""}）。請檢查每一格的位置、標籤是否正確；若有錯，用 draw_figure 並填 replace_path: "${path}" 重畫（重畫也算一次動畫）。${narrationText}${board}`,
+        `附上的是 t = ${at} 秒四個時間點的靜態圖（白板上會自動播放，學生可以暫停、重播${narration ? "；按「🔊 有旁白播放」從頭播一次旁白" : ""}）。` +
+        // 沒有旁白要明講：AI 以為有、跟學生說「按 🔊」（實測 2026-11-26）
+        `${narration ? "" : "這張動畫沒有旁白（不需要旁白就不用加；要加的話 narration 放在 spec 最上層），圖下面不會有「🔊 有旁白播放」，不要叫學生按它。"}請檢查每一格的位置、標籤是否正確；若有錯，用 draw_figure 並填 replace_path: "${path}" 重畫（重畫也算一次動畫）。${narrationText}${board}`,
       images: png ? [{ label: `draw_figure 動畫的四個時間點（${path}）`, dataUrl: png }] : undefined,
       summary: `動畫：${caption}`,
     };

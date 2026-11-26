@@ -64,6 +64,28 @@ export function hasNarration(spec: unknown): boolean {
 }
 
 /**
+ * 旁白寫在 animation 裡面（實測 AI 會寫成 animation: {duration, narration: [...]}，2026-11-26）：
+ * narration、cast 搬到 spec 的最上層（和 animation 並列）。最上層已經有的照用最上層的（animation 裡的不動）；沒有要搬的原樣回傳。
+ * 最上層是空的（null、空陣列、空物件）算沒有：hasNarration 也把空陣列當成沒有旁白（subagent P3）
+ */
+export function liftNarration<T extends object>(spec: T): T {
+  const a = (spec as { animation?: unknown }).animation;
+  if (!a || typeof a !== "object" || Array.isArray(a)) return spec;
+  const top = spec as Record<string, unknown>;
+  const inner = { ...(a as Record<string, unknown>) };
+  const lifted: Record<string, unknown> = {};
+  for (const k of ["narration", "cast"]) {
+    if (inner[k] == null || !isEmpty(top[k])) continue;
+    lifted[k] = inner[k];
+    delete inner[k];
+  }
+  return Object.keys(lifted).length ? ({ ...spec, ...lifted, animation: inner } as T) : spec;
+}
+
+/** 沒寫、空陣列、空物件 */
+const isEmpty = (v: unknown) => v == null || (Array.isArray(v) ? v.length === 0 : typeof v === "object" && Object.keys(v).length === 0);
+
+/**
  * 檢查並整理旁白（duration：一輪的秒數）。格式不對時 errors 不是空的（整段不用）。
  * 句子照 at 排序（同時間的照原本的順序）
  */
