@@ -6,14 +6,30 @@ import { defaultQueryPrefix, isLocalUrl, SEMANTIC_DEFAULTS, type SemanticConfig 
 import { RERANK_DEFAULTS, RERANK_RANGE, type RerankConfig } from "../agent/rerank";
 import type { VoiceServiceConfig } from "../agent/voiceServices";
 import { DEFAULT_FONT_SIZE, DEFAULT_THEME, type FontSize, type ThemeId } from "./theme";
+import { clampLimit, DEFAULT_ROUND_LIMITS, type RoundLimits } from "../agent/roundLimits";
 
 export type ToolProtocol = "auto" | "native" | "json";
+export type ImageFormat = "openrouter" | "openai";
 
 export interface Settings {
   apiKey: string;
   baseUrl: string;
   agentModel: string;
+  /** 產圖模型（設定「🖼 圖片與動畫」；空白＝不使用 AI 產圖） */
   imageModel: string;
+  /**
+   * 產圖服務（2026-11-26 使用者定案，比照語音辨識、朗讀）：網址空白（或和上面的 AI 服務一樣）＝用上面的 AI 服務，
+   * 沿用它的金鑰與同意；填別的網址＝另外的服務，用 imageKey，不是本機時要另外同意（imageConsentUrl）
+   */
+  imageUrl: string;
+  imageKey: string;
+  imageConsentUrl?: string;
+  /** 產圖請求的格式：OpenRouter（chat/completions＋modalities）或 OpenAI（images/generations、images/edits） */
+  imageFormat: ImageFormat;
+  /** 每一輪的次數上限（1～50）：畫圖（圖形、化學式、標籤）、AI 產圖（產圖、微調）、動畫 */
+  drawLimit: number;
+  imageLimit: number;
+  animLimit: number;
   /** 各角色的模型（SPEC §16.1）；空白 = 用家教 agent 的模型 */
   redPenModel: string;
   assessModel: string;
@@ -145,6 +161,12 @@ export const DEFAULT_SETTINGS: Settings = {
   baseUrl: "https://openrouter.ai/api/v1",
   agentModel: "deepseek/deepseek-v4.1-flash-1017",
   imageModel: "bytedance-seed/seedream-5-0-flash",
+  imageUrl: "",
+  imageKey: "",
+  imageFormat: "openrouter",
+  drawLimit: DEFAULT_ROUND_LIMITS.draw,
+  imageLimit: DEFAULT_ROUND_LIMITS.image,
+  animLimit: DEFAULT_ROUND_LIMITS.anim,
   redPenModel: "",
   assessModel: "",
   coverageModel: "",
@@ -227,6 +249,15 @@ export function breakConfig(s: Settings): { intervalMin: number; lengthMin: numb
 }
 
 /** 家教 agent 每輪最多幾步：3～50（步驟越多，一輪越久、費用越高） */
+/** 每一輪畫圖、AI 產圖、動畫的次數上限（設定的值收進 1～50；沒填用預設 4、4、10） */
+export function roundLimits(s: Pick<Settings, "drawLimit" | "imageLimit" | "animLimit">): RoundLimits {
+  return {
+    draw: clampLimit(s.drawLimit, DEFAULT_ROUND_LIMITS.draw),
+    image: clampLimit(s.imageLimit, DEFAULT_ROUND_LIMITS.image),
+    anim: clampLimit(s.animLimit, DEFAULT_ROUND_LIMITS.anim),
+  };
+}
+
 export const MAX_STEPS_RANGE = { min: 3, max: 50 } as const;
 export function maxSteps(s: Settings): number {
   const n = Number(s.maxSteps);
@@ -313,6 +344,54 @@ export function asrCustomConfig(s: Settings): VoiceServiceConfig | null {
 }
 
 /** 朗讀 API 用上面的 AI 服務嗎：網址空白，或和上面的 AI 服務一樣（沿用它的金鑰與同意） */
+/** 產圖用上面的 AI 服務：網址空白、或和上面的 AI 服務一樣（比照語音辨識、朗讀；2026-11-26） */
+export function imageUsesAiService(s: Pick<Settings, "imageUrl" | "baseUrl">): boolean {
+  const url = (s.imageUrl ?? "").trim();
+  return !url || sameUrl(url, s.baseUrl ?? "");
+}
+
+/** 產圖送到哪裡：網址、金鑰（用上面的 AI 服務時是它的）、格式、模型；不能送時 problem 是說明 */
+export interface ImageService {
+  /** 另外填網址的服務（不是上面的 AI 服務） */
+  custom: boolean;
+  baseUrl: string;
+  apiKey: string;
+  format: ImageFormat;
+  model: string;
+  problem?: string;
+}
+
+/** 另外的產圖服務不是本機、沒有同意（或換了網址）時的說明 */
+export const IMAGE_CONSENT_MESSAGE = "產圖服務不是這台電腦上的服務：要先到「設定」的「🖼 圖片與動畫」打勾同意，才能把產圖的描述與參考圖送過去。";
+
+export function imageService(s: Settings): ImageService {
+  const custom = !imageUsesAiService(s);
+  const baseUrl = custom ? s.imageUrl.trim() : s.baseUrl;
+  return {
+    custom,
+    baseUrl,
+    apiKey: custom ? s.imageKey ?? "" : s.apiKey,
+    format: s.imageFormat === "openai" ? "openai" : "openrouter",
+    model: (s.imageModel ?? "").trim(),
+    ...(custom && !voiceServiceConsented(baseUrl, s.imageConsentUrl) ? { problem: IMAGE_CONSENT_MESSAGE } : {}),
+  };
+}
+
+/** 有產圖模型，而且送得出去（另外的服務要同意） */
+export function imageReady(s: Settings): boolean {
+  const svc = imageService(s);
+  return !!svc.model && !svc.problem;
+}
+
+/**
+ * 產圖送資料的對象（網址、金鑰、格式、模型、同意）：任何一個改了，進行中的產圖不再送、結果不用（figureAi 的 rev）。
+ * 用上面的 AI 服務時也記主 API 的網址、金鑰與同意
+ */
+export function imageTarget(s: Settings): string {
+  const svc = imageService(s);
+  return JSON.stringify([svc.custom ? "custom" : "ai", svc.baseUrl.trim().replace(/\/+$/, ""), svc.apiKey, svc.format, svc.model, svc.custom ? !svc.problem : hasAiConsent(s)]);
+}
+
 export function ttsUsesAiService(s: Pick<Settings, "ttsUrl" | "baseUrl">): boolean {
   const url = (s.ttsUrl ?? "").trim();
   return !url || sameUrl(url, s.baseUrl ?? "");
@@ -398,7 +477,8 @@ const isFreeId = (id: string) => /:free$/.test(id.trim()) || id.trim() === "open
  */
 export function isFreeSetup(s: Settings): boolean {
   const roles = [s.redPenModel, s.assessModel, s.coverageModel, s.quizModel, s.reviewModel, s.mentorModel];
-  return isFreeId(s.agentModel) && !s.imageModel.trim() && roles.every((m) => !m?.trim() || isFreeId(m));
+  // 另外填網址的產圖服務（用自己的金鑰）不影響免費模式（比照朗讀；2026-11-26）
+  return isFreeId(s.agentModel) && (!s.imageModel.trim() || !imageUsesAiService(s)) && roles.every((m) => !m?.trim() || isFreeId(m));
 }
 
 function withFreeMode(s: Settings): Settings {
@@ -522,7 +602,7 @@ export function saveSettings(s: Settings): void {
   try {
     // 桌面版的金鑰存在 Windows 認證管理員（lib/secrets.ts），不寫進設定
     const tauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-    localStorage.setItem(KEY, JSON.stringify(tauri ? { ...s, apiKey: "", semanticKey: "", rerankKey: "", asrKey: "", proofKey: "", ttsKey: "" } : s));
+    localStorage.setItem(KEY, JSON.stringify(tauri ? { ...s, apiKey: "", semanticKey: "", rerankKey: "", asrKey: "", proofKey: "", ttsKey: "", imageKey: "" } : s));
   } catch {
     /* 私密模式等情況存不了，就只在這次使用 */
   }

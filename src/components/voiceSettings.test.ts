@@ -252,8 +252,9 @@ describe("設定頁：語音辨識服務、前後文、LLM 校稿", () => {
     const { onSave } = open({ apiKey: "主金鑰", ttsService: "api", ttsVoice2: "Puck" });
     await act(async () => speechButton("測試").click());
     await vi.waitFor(() => expect(svc.sent).toEqual(["Kore"]));
-    const service = document.getElementById("settings-panel-service")!;
-    const setModel = (label: string, v: string) => {
+    // 產圖模型在「🖼 圖片與動畫」（2026-11-26 從「AI 服務」搬過去）
+    const setModel = (label: string, v: string, panel = "service") => {
+      const service = document.getElementById(`settings-panel-${panel}`)!;
       const input = [...service.querySelectorAll("label")].find((l) => l.textContent?.trim().startsWith(label))!.querySelector("input") as HTMLInputElement;
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
       act(() => {
@@ -262,7 +263,7 @@ describe("設定頁：語音辨識服務、前後文、LLM 校稿", () => {
       });
     };
     setModel("家教 agent 模型", "openrouter/free");
-    setModel("產圖模型", "");
+    setModel("產圖模型", "", "image");
     svc.release();
     await new Promise((r) => setTimeout(r, 20));
     expect(svc.sent).toEqual(["Kore"]);

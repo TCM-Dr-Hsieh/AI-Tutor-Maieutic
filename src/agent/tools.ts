@@ -6,6 +6,7 @@ import katex from "katex";
 import "katex/contrib/mhchem";
 import { applyLineOps, parseLineNumber, splitLines, type LineEditPlan } from "../lib/lineOps";
 import { FIGURE_DSL_GUIDE, renderFigure, type FigureSpec } from "../figure/dsl";
+import { DEFAULT_ROUND_LIMITS, fillLimits, LIMIT_TOKENS, type RoundLimits } from "./roundLimits";
 import { FIGURE_LINE_RE, figureMarkdown, newFigurePath, readFigureMeta, stripFigureMeta, wrapFigure, type FigureFrom, type FigureMeta } from "../figure/svgFile";
 import type { PythonAccess } from "../python/types";
 import { markdownTable } from "../python/table";
@@ -155,7 +156,7 @@ export interface ToolOptions {
   quiz?: boolean;
   /** 從講義插入圖片的工具 */
   lectureImages?: boolean;
-  /** 有產圖模型（免費模式沒有）；false 時不提供 generate_image、edit_image */
+  /** 能產圖（有產圖模型，另外的產圖服務也同意了；免費模式用上面的 AI 服務時沒有）；false 時不提供 generate_image、edit_image */
   imageGen?: boolean;
   /** 學習總導師的額外工具（見 WhiteboardHost.extraTools） */
   extra?: ToolDef[];
@@ -175,12 +176,17 @@ export interface ToolOptions {
   python?: boolean;
   /** 從檔案裁出一塊放上白板（insert_image_region，寫入模式；SPEC §11.5） */
   imageRegion?: boolean;
+  /** 每一輪畫圖、AI 產圖、動畫的次數上限（設定「🖼 圖片與動畫」；沒給時用預設 4、4、10） */
+  limits?: RoundLimits;
 }
 
 export interface TurnState extends ToolOptions {
   mode: AgentMode;
   boardEdits: number;
+  /** 這一輪畫了幾次圖（draw_figure 靜態圖、draw_chem、annotate_image） */
   drawCalls?: number;
+  /** 這一輪 AI 產圖幾次（generate_image、edit_image） */
+  imageCalls?: number;
   /** 這一輪做了幾次動畫（draw_figure 有 animation，含重畫） */
   animCalls?: number;
   redPenCalls?: number;
@@ -213,13 +219,12 @@ export const MAX_RECROPS = 2;
 const MAX_REVIEW_REJECTS = 3;
 
 const MAX_STEP_EDITS = 2;
-/** 每一輪最多呼叫幾次畫圖類工具（避免 agent 為了完美一直重畫，學生等太久） */
-const MAX_DRAW_CALLS = 4;
 /**
- * 每一輪最多做幾次動畫（含重畫；做動畫比較花時間，SPEC §11.3）。不算進 MAX_DRAW_CALLS
- * （2026-11-26 使用者：2 次太少，跑一下就卡住 → 10 次；動畫原本也算進 4 次的畫圖，只改這裡會在第 5 次被擋）
+ * 每一輪畫圖、AI 產圖、動畫的次數上限在 turn.limits（設定「🖼 圖片與動畫」，roundLimits.ts）：
+ * 避免 agent 為了完美一直重畫、學生等太久；AI 產圖要花錢，和本機畫的圖形分開算（2026-11-26 使用者定案）
  */
-export const MAX_ANIM_CALLS = 10;
+const DRAW_TOOLS = new Set(["draw_figure", "draw_chem", "annotate_image"]);
+const IMAGE_TOOLS = new Set(["generate_image", "edit_image"]);
 
 // ---------------------------------------------------------------------------
 // 工具定義
@@ -669,7 +674,16 @@ const MENTOR_BOARD_TOOLS = ["edit_whiteboard", "draw_figure", "view_figure", "ca
 /** 虛擬檔案系統的工具 */
 const VFS_TOOLS = ["list", "read", "search", "view"];
 
+/**
+ * 這個模式能用的工具。說明裡的上限佔位符（{{畫圖上限}} 等）換成設定的數字（沒給時用預設；2026-11-26）
+ */
 export function toolsForMode(mode: AgentMode, opts: ToolOptions = {}): ToolDef[] {
+  return toolDefsForMode(mode, opts).map((d) =>
+    Object.keys(LIMIT_TOKENS).some((t) => d.function.description.includes(t)) ? { ...d, function: { ...d.function, description: fillLimits(d.function.description, opts.limits) } } : d,
+  );
+}
+
+function toolDefsForMode(mode: AgentMode, opts: ToolOptions): ToolDef[] {
   const readOnly = READ_ONLY_MODES.includes(mode);
   const attach = [
     ...(opts.attachments && !readOnly ? [TOOL_DEFS.insert_chat_image] : []),
@@ -818,7 +832,7 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
                 : name === "run_python" || name === "insert_result"
                 ? "這裡不能使用 Python。"
                 : name === "generate_image" || name === "edit_image"
-                ? "目前沒有產圖模型（免費模式），不能產圖。請改用 draw_figure 畫精確的示意圖，或用文字說明。"
+                ? "目前不能產圖（沒有設定產圖模型、產圖服務還沒同意，或是免費模式）。請改用 draw_figure 畫精確的示意圖，或用文字說明。"
                 : `沒有這個工具：${name}`;
     return { ok: false, content: `錯誤：${why}`, summary: `拒絕 ${name}` };
   }
@@ -833,24 +847,34 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
       if (errors.length) return { ok: false, content: `錯誤：旁白（narration）的格式不對，這次沒有畫、不算次數：\n- ${errors.join("\n- ")}`, summary: "畫圖失敗：旁白格式" };
     }
   }
+  // 三個上限分開算：動畫只算動畫、AI 產圖只算產圖、其他畫圖類算畫圖（2026-11-26 使用者定案）
+  const limits = turn.limits ?? DEFAULT_ROUND_LIMITS;
   const animated = name === "draw_figure" && isAnimatedSpec(specArg(args.spec));
-  if (!animated && (name === "draw_figure" || name === "draw_chem" || name === "generate_image" || name === "annotate_image" || name === "edit_image")) {
-    turn.drawCalls = (turn.drawCalls ?? 0) + 1;
-    if (turn.drawCalls > MAX_DRAW_CALLS) {
-      return {
-        ok: false,
-        content: `錯誤：這一輪已經畫了 ${MAX_DRAW_CALLS} 次。請直接使用目前最好的版本（還沒插入白板的話用 edit_whiteboard 插入），然後 reply；需要的話告訴學生哪裡可以再改。`,
-        summary: "拒絕：本輪畫圖次數已達上限",
-      };
-    }
-  }
   if (animated) {
     turn.animCalls = (turn.animCalls ?? 0) + 1;
-    if (turn.animCalls > MAX_ANIM_CALLS) {
+    if (turn.animCalls > limits.anim) {
       return {
         ok: false,
-        content: `錯誤：這一輪已經做了 ${MAX_ANIM_CALLS} 次動畫（含重畫）。請直接使用目前的版本，或改用靜態圖（不要加 animation）說明，然後 reply。`,
+        content: `錯誤：這一輪已經做了 ${limits.anim} 次動畫（含重畫）。請直接使用目前的版本，或改用靜態圖（不要加 animation）說明，然後 reply。`,
         summary: "拒絕：本輪動畫次數已達上限",
+      };
+    }
+  } else if (IMAGE_TOOLS.has(name)) {
+    turn.imageCalls = (turn.imageCalls ?? 0) + 1;
+    if (turn.imageCalls > limits.image) {
+      return {
+        ok: false,
+        content: `錯誤：這一輪已經 AI 產圖 ${limits.image} 次（generate_image、edit_image 合計）。請直接使用目前最好的版本（還沒插入白板的話用 edit_whiteboard 插入），或改用 draw_figure 畫示意圖，然後 reply；需要的話告訴學生哪裡可以再改。`,
+        summary: "拒絕：本輪 AI 產圖次數已達上限",
+      };
+    }
+  } else if (DRAW_TOOLS.has(name)) {
+    turn.drawCalls = (turn.drawCalls ?? 0) + 1;
+    if (turn.drawCalls > limits.draw) {
+      return {
+        ok: false,
+        content: `錯誤：這一輪已經畫了 ${limits.draw} 次。請直接使用目前最好的版本（還沒插入白板的話用 edit_whiteboard 插入），然後 reply；需要的話告訴學生哪裡可以再改。`,
+        summary: "拒絕：本輪畫圖次數已達上限",
       };
     }
   }
@@ -1182,9 +1206,16 @@ export function placeFigure(
   return { placed: `圖檔已建立，尚未插入白板。要插入時用 edit_whiteboard 加入這一行：${mdLine}`, modified: false };
 }
 
-/** 指引附上的即時狀態：動畫附朗讀服務（有旁白的地方照目前的設定；沒有時是系統語音）、Python 附這一輪最多執行幾次 */
-function guideStatus(name: string, host: WhiteboardHost): string | undefined {
-  if (name === "animation") return host.narration?.status() ?? "- 朗讀：系統語音（播放時現唸；時間照每秒約 4.5 字估）。";
+/**
+ * 指引附上的即時狀態：動畫附這一輪最多幾次（設定可以調）與朗讀服務（有旁白的地方照目前的設定；沒有時是系統語音）、
+ * Python 附這一輪最多執行幾次。次數寫在這裡、不寫在指引原文裡：指引有沒有載入是拿原文比對的
+ */
+function guideStatus(name: string, host: WhiteboardHost, turn: TurnState): string | undefined {
+  if (name === "animation") {
+    const limits = turn.limits ?? DEFAULT_ROUND_LIMITS;
+    const voice = host.narration?.status() ?? "- 朗讀：系統語音（播放時現唸；時間照每秒約 4.5 字估）。";
+    return `- 這一輪最多 ${limits.anim} 次動畫（含重畫；不算進畫圖的 ${limits.draw} 次；設定可以調）。\n${voice}`;
+  }
   if (name === "python" && host.python) return `- 這一輪最多執行 ${host.python.maxRuns()} 次（設定可以調）。`;
   return undefined;
 }
@@ -1197,7 +1228,7 @@ function guidesFirst(tool: string, missing: string[], host: WhiteboardHost, args
   const features = tool === "draw_figure" && missing.includes("figure") ? `（用到的進階功能：${advancedFeatures(specArg(args.spec)).join("、")}）` : "";
   return {
     ok: false,
-    content: `這一輪還沒有讀${titles}，這次沒有${verb}、不算次數${features}。指引在下面，請照著寫好再呼叫 ${tool}。\n\n${missing.map((g) => guideText(g, guideStatus(g, host))).join("\n\n")}`,
+    content: `這一輪還沒有讀${titles}，這次沒有${verb}、不算次數${features}。指引在下面，請照著寫好再呼叫 ${tool}。\n\n${missing.map((g) => guideText(g, guideStatus(g, host, turn))).join("\n\n")}`,
     summary: `載入指引：${missing.map((g) => GUIDES[g].title).join("、")}`,
   };
 }
@@ -1212,7 +1243,7 @@ function readToolGuide(args: Record<string, unknown>, host: WhiteboardHost, turn
   const parts = known.map((n) => {
     if (turn.hasInContext && guideLoaded(n, turn.hasInContext, turn.guidesDelivered)) return `「${GUIDES[n].title}」已經在上面（這一輪的上下文裡），不用再讀。`;
     (turn.guidesDelivered ??= new Set()).add(n);
-    return guideText(n, guideStatus(n, host));
+    return guideText(n, guideStatus(n, host, turn));
   });
   if (unknown.length) parts.push(`沒有這個指引：「${unknown.join("」「")}」。`);
   return { ok: true, content: parts.join("\n\n"), summary: `讀指引：${known.map((n) => GUIDES[n].title).join("、")}` };

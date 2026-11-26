@@ -21,7 +21,8 @@ import {
 import { animationControls, inlineAnimation } from "./animPlayer";
 import { readFigureMeta, stripFigureMeta, wrapFigure } from "./svgFile";
 import { stripFrames } from "./testing";
-import { executeTool, MAX_ANIM_CALLS, type TurnState, type WhiteboardHost } from "../agent/tools";
+import { executeTool, type TurnState, type WhiteboardHost } from "../agent/tools";
+import { DEFAULT_ROUND_LIMITS } from "../agent/roundLimits";
 import { transformNote, type ExportRenderer } from "../export/markdown";
 import { buildPrintRoot } from "../export/print";
 import type { CollectedAttempt } from "../export/run";
@@ -469,15 +470,16 @@ describe("draw_figure 的動畫", () => {
     expect(r.summary).toBe("動畫：簡諧運動");
   });
 
-  it(`每一輪最多 ${MAX_ANIM_CALLS} 次動畫（含重畫）；不算進每輪 4 次的畫圖，靜態圖照樣能畫 4 次`, async () => {
+  it("預設每一輪最多 10 次動畫（含重畫）；不算進畫圖的次數，靜態圖照樣能畫 4 次（設定可以調：roundLimits.test.ts）", async () => {
     // 2026-11-26 使用者：2 次太少，跑一下就卡住 → 10 次；原本動畫也算進 4 次的畫圖，只改動畫的上限會在第 5 次被畫圖的上限擋下
-    expect(MAX_ANIM_CALLS).toBe(10);
+    const MAX = DEFAULT_ROUND_LIMITS.anim;
+    expect(MAX).toBe(10);
     const host = memoryHost();
     const turn: TurnState = { mode: "teach", boardEdits: 0 };
-    for (let i = 0; i < MAX_ANIM_CALLS; i++) expect((await executeTool("draw_figure", { spec: SHM, caption: "動畫" }, host, turn)).ok, `第 ${i + 1} 次動畫`).toBe(true);
+    for (let i = 0; i < MAX; i++) expect((await executeTool("draw_figure", { spec: SHM, caption: "動畫" }, host, turn)).ok, `第 ${i + 1} 次動畫`).toBe(true);
     const over = await executeTool("draw_figure", { spec: JSON.stringify(SHM), caption: "動畫" }, host, turn);
     expect(over.ok).toBe(false);
-    expect(over.content).toContain(`已經做了 ${MAX_ANIM_CALLS} 次動畫`);
+    expect(over.content).toContain(`已經做了 ${MAX} 次動畫`);
     expect(turn.drawCalls).toBeUndefined();
     const still = () => executeTool("draw_figure", { spec: { elements: [{ type: "point", at: [0, 0] }] }, caption: "靜態" }, host, turn);
     for (let i = 0; i < 4; i++) expect((await still()).ok, `第 ${i + 1} 張靜態圖`).toBe(true);
@@ -486,11 +488,10 @@ describe("draw_figure 的動畫", () => {
     expect(fifth.content).toContain("已經畫了 4 次");
   });
 
-  it(`寫給 AI 的說明（家教與總導師的系統提示、draw_figure 的工具說明、動畫指引）與 SPEC、使用說明都寫每一輪最多 ${MAX_ANIM_CALLS} 次動畫`, () => {
-    // 第一次檢查：draw_figure 的工具說明（FIGURE_DSL_GUIDE）、總導師的系統提示原本漏改，還寫 2 次
-    for (const file of ["src/agent/prompt.ts", "src/agent/sessionPrompt.ts", "src/agent/guides/animation.md", "src/figure/dsl.ts", "src/mentor/prompt.ts", "SPEC.md", "docs/user-guide.md"]) {
+  it("SPEC、使用說明寫預設每一輪最多 10 次動畫、可以在設定調（寫給 AI 的說明改用設定的數字：roundLimits.test.ts）", () => {
+    for (const file of ["SPEC.md", "docs/user-guide.md"]) {
       const text = readFileSync(file, "utf8");
-      expect(text, file).toMatch(new RegExp(`最多(做)? ${MAX_ANIM_CALLS} 次`));
+      expect(text, file).toMatch(/最多(做)? 10 次（含重畫/);
       expect(text, file).not.toMatch(/最多(做)? 2 次（含重畫）|最多 2 次動畫|一輪最多做 2 次|動畫[^。\n]*每一輪最多 2 次/);
     }
   });

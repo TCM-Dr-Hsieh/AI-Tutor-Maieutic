@@ -6,7 +6,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "re
 import type { BoardController, FigureAnchor } from "../editor/board";
 import type { FigureAction } from "../editor/livePreview";
 import { imageNaturalSize, prepareRaster, readFileAsDataUrl, svgToPngDataUrl, type CropRect } from "../figure/browser";
-import type { FigureAi } from "../figure/FigureEditor";
+import { NO_IMAGE_TEXT, type FigureAi } from "../figure/FigureEditor";
 import { baseImageOf, canCrop, canRefine, cropLabels, currentCrop, derivedMeta, imageFigureSvg, isAiImage, nestedFrom, photoFigure, pixelBox, refinedPhotoMeta, refinesAsPhoto, relativeBox, type Label } from "../figure/imageFigure";
 import { figureMarkdown, newFigurePath, readFigureMeta, wrapFigure, type FigureFrom, type FigureMeta } from "../figure/svgFile";
 import { recropPage } from "../pdf/pageFigure";
@@ -71,8 +71,8 @@ export function figureActionsFor(svg: string | undefined, hasAi: boolean, canGen
 }
 
 const isSvgUrl = (src: string) => src.startsWith("data:image/svg+xml");
-/** 沒有產圖模型時（免費模式、在設定拿掉了）的說明 */
-const NO_IMAGE_MODEL = "目前沒有產圖模型（免費模式不能產圖），不能 AI 微調；到「設定」換成付費的產圖模型就能用。";
+/** 不能產圖時的說明：照 FigureAi 給的原因（產圖服務還沒同意、沒有產圖模型；複查 P3） */
+const noImageText = (ai: FigureAi | null | undefined) => `不能 AI 微調。${ai?.cannotGenerate ?? NO_IMAGE_TEXT}`;
 /** 白板上這張圖看起來的樣子（裁切過的就是裁切後的範圍） */
 const svgDataUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 const fileCaption = (name: string) => name.replace(/\.[^.]+$/, "").slice(0, 60) || "圖片";
@@ -258,7 +258,7 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
       else if (action === "refine") {
         // 按鈕是畫好預覽時排的：之後在設定拿掉產圖模型，按下去時再看一次（第 66 輪後的審查）
         if (!propsRef.current.figureAi?.canGenerate) {
-          setNotice(NO_IMAGE_MODEL);
+          setNotice(noImageText(propsRef.current.figureAi));
           return;
         }
         setRefine({ ...info, request: "", keepText: true, stage: "input" });
@@ -377,7 +377,7 @@ const ImageFlows = forwardRef<ImageFlowsHandle, ImageFlowsProps>(function ImageF
     if (!r || !r.request.trim()) return;
     // 開始時再看一次能不能產圖（對話框開著時可能在設定拿掉了產圖模型）：不能就什麼都不送出
     if (!ai?.canGenerate) {
-      setRefine({ ...r, stage: "input", error: NO_IMAGE_MODEL });
+      setRefine({ ...r, stage: "input", error: noImageText(ai) });
       return;
     }
     // AI 正在使用白板：先不送（做完也放不上去）

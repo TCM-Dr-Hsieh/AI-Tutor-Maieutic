@@ -11,6 +11,7 @@ import { LlmError, chatCompletion, ensureActive, modelCapabilities, type ChatMsg
 import { charsWithinTokens, effectiveLimit, estimateMessages, estimateTokens, historyKeep, needsCacheMarkers, trimToolResults, withCacheMarkers, type StepRecord } from "./context";
 import { jsonProtocolAddendum, problemContextText, systemPrompt, turnMessageText, type ProblemContext } from "./prompt";
 import { executeTool, toolsForMode, type AgentMode, type ToolOptions, type ToolOutcome, type TurnState, type WhiteboardHost } from "./tools";
+import { fillLimits, type RoundLimits } from "./roundLimits";
 import { numberLines } from "../lib/lineOps";
 import { scratchpadForPrompt } from "../session/scratchpad";
 import type { AgentTraceItem } from "../session/types";
@@ -61,6 +62,8 @@ export interface RunOptions {
   maxSteps: number;
   /** 新的通用上下文；有給時優先使用（problem、problemImages 為參考專案的舊介面） */
   context?: TurnContext;
+  /** 每一輪畫圖、AI 產圖、動畫的次數上限（設定「🖼 圖片與動畫」；沒給時用預設） */
+  limits?: RoundLimits;
   /** 提供化學工具（draw_chem、chem_check、lookup_compound） */
   chem?: boolean;
   problem?: ProblemContext;
@@ -129,8 +132,9 @@ function imageParts(images: Array<{ label: string; dataUrl: string }>): ContentP
   return parts;
 }
 
-function systemFor(opts: RunOptions): string {
-  return opts.context?.system ?? systemPrompt();
+/** 這一輪的系統提示：上限的佔位符換成設定的數字（2026-11-26） */
+export function systemFor(opts: Pick<RunOptions, "context" | "limits">): string {
+  return fillLimits(opts.context?.system ?? systemPrompt(), opts.limits);
 }
 
 function baseMessages(opts: RunOptions, system: string, supportsImages: boolean, startBoard: string, plan: HistoryPlan): ChatMsg[] {
@@ -590,6 +594,7 @@ async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<T
 /** 這一輪提供哪些工具（依學習包、設定與白板介面） */
 function toolOptions(opts: RunOptions): ToolOptions {
   return {
+    limits: opts.limits,
     chem: !!opts.chem,
     redPen: !!opts.host.redPenReview,
     quiz: !!opts.host.startQuiz,

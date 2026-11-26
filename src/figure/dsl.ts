@@ -1330,4 +1330,4 @@ export const FIGURE_DSL_GUIDE = `繪圖 spec（JSON）規則：
 - 顏色：任何色碼（#2563eb）都可以，也可以用色票：紅 red、橘 orange、黃 yellow、綠 green、青 teal、藍 blue、靛 indigo、紫 purple、粉 pink、灰 gray，各 7 階，寫成 "blue-1"（最淡）～"blue-7"（最深）或 "藍1"～"藍7"；另有 black、white。
 - 文字中 $...$ 會用 LaTeX 渲染，支援 \\ce{} 化學式；一般中文直接寫。
 - 進階功能用之前先呼叫 read_tool_guide(["figure"]) 讀「進階繪圖指引」（沒讀過時 draw_figure 會先回傳指引、這次不畫）：3D（axes3d、view3d、point3d、segment3d、polygon3d、surface、curve3d）、混合曲線（polygon、polyline 的 curve、corners、smooth、arc：細胞、透鏡、愛心、彎的箭頭）、漸層填色與配色原則。指引裡也有力圖、電路、光路、數線、尺規作圖、統計圖、生物輪廓的畫法。
-- 動畫：只在學生明確要求「動畫」「動態演示」，或同一個會動、會變的概念用文字和靜態圖解釋了兩三次學生還是不懂時才用；每一輪最多 10 次（含重畫；不算進畫圖類工具的 4 次）。spec 加 animation（可以加旁白 narration）；完整的寫法在「動畫製作技巧指引」：做動畫前先呼叫 read_tool_guide(["animation"])。`;
+- 動畫：只在學生明確要求「動畫」「動態演示」，或同一個會動、會變的概念用文字和靜態圖解釋了兩三次學生還是不懂時才用；每一輪最多 {{動畫上限}} 次（含重畫；不算進畫圖類工具的 {{畫圖上限}} 次）。spec 加 animation（可以加旁白 narration）；完整的寫法在「動畫製作技巧指引」：做動畫前先呼叫 read_tool_guide(["animation"])。`;

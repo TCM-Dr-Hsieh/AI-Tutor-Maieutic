@@ -11,7 +11,7 @@ import { isFreeModel } from "../lib/freeModels";
 import { asrUsesAiService, DEFAULT_ALIGN_MODEL, DEFAULT_SETTINGS, ttsFreeBlocked, ttsRate, ttsUsesAiService, type Settings } from "../lib/settings";
 import { httpSpeech, listSpeechModels, listSpeechVoices, pickSystemVoice, systemVoices } from "../lib/tts";
 import { describeTtsTest, parseTtsTest, runTtsTest, TTS_FREE_MODE, TTS_NOT_TESTED, ttsReady } from "../lib/ttsTest";
-import { ListPick, useModelList, type Msg, type Up } from "./SemanticSettings";
+import { changeServiceUrl, ListPick, useModelList, type Msg, type Up } from "./SemanticSettings";
 import { stopSound } from "../lib/soundGate";
 
 export default function VoiceSettings(props: { s: Settings; up: Up }) {
@@ -212,7 +212,7 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
         <>
           <label>
             網址（空白＝用上面的 AI 服務）
-            <input value={s.ttsUrl} placeholder="空白＝上面的 AI 服務；自己架的例如 http://127.0.0.1:7300/v1" onChange={(e) => up("ttsUrl", e.target.value.trim())} />
+            <input value={s.ttsUrl} placeholder="空白＝上面的 AI 服務；自己架的例如 http://127.0.0.1:7300/v1" onChange={(e) => changeServiceUrl(s, up, "ttsUrl", "ttsKey", e.target.value)} />
           </label>
           <label>
             模型
@@ -264,7 +264,7 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
           ) : (
             <>
               <label>
-                金鑰（選填；本機的服務通常不用。上面的 AI 服務金鑰不會送到這裡）
+                金鑰（選填；本機的服務通常不用。上面的 AI 服務金鑰不會送到這裡；換網址會清掉）
                 <input type="password" value={s.ttsKey} autoComplete="off" onChange={(e) => up("ttsKey", e.target.value.trim())} />
               </label>
               {external && (
@@ -354,7 +354,7 @@ function AsrServiceSettings(props: { s: Settings; up: Up }) {
       <legend>語音辨識服務（語音輸入、AI 看影片共用）</legend>
       <label>
         網址（OpenAI／OpenRouter 相容的 /audio/transcriptions；空白＝用上面的 AI 服務）
-        <input value={s.asrUrl} placeholder="空白＝上面的 AI 服務；自己架的例如 http://127.0.0.1:7100/v1" onChange={(e) => up("asrUrl", e.target.value.trim())} />
+        <input value={s.asrUrl} placeholder="空白＝上面的 AI 服務；自己架的例如 http://127.0.0.1:7100/v1" onChange={(e) => changeServiceUrl(s, up, "asrUrl", "asrKey", e.target.value)} />
       </label>
       <label>
         模型
@@ -375,7 +375,7 @@ function AsrServiceSettings(props: { s: Settings; up: Up }) {
       ) : (
         <>
           <label>
-            金鑰（選填；本機的服務通常不用。上面的 AI 服務金鑰不會送到這裡）
+            金鑰（選填；本機的服務通常不用。上面的 AI 服務金鑰不會送到這裡；換網址會清掉）
             <input type="password" value={s.asrKey} autoComplete="off" onChange={(e) => up("asrKey", e.target.value.trim())} />
           </label>
           {external && (
@@ -432,7 +432,7 @@ function ProofSettings(props: { s: Settings; up: Up }) {
         <>
           <label>
             校稿服務網址（OpenAI 相容的 /chat/completions）
-            <input value={s.proofUrl} placeholder={DEFAULT_SETTINGS.proofUrl} onChange={(e) => up("proofUrl", e.target.value.trim())} />
+            <input value={s.proofUrl} placeholder={DEFAULT_SETTINGS.proofUrl} onChange={(e) => changeServiceUrl(s, up, "proofUrl", "proofKey", e.target.value)} />
           </label>
           <label>
             模型（建議用 instruct 的模型；大一點的模型改得比較準）
@@ -446,7 +446,7 @@ function ProofSettings(props: { s: Settings; up: Up }) {
             {models.msg && <span className="warn small">{models.msg.text}</span>}
           </label>
           <label>
-            金鑰（選填；本機的服務通常不用）
+            金鑰（選填；本機的服務通常不用；換網址會清掉）
             <input type="password" value={s.proofKey} autoComplete="off" onChange={(e) => up("proofKey", e.target.value.trim())} />
           </label>
           {external && (

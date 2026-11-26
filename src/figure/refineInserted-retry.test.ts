@@ -338,7 +338,8 @@ describe("接法（結構檢查）", () => {
     const src = readFileSync("src/app/SessionView.tsx", "utf8");
     expect(src).toContain('useMemo(() => makeFigureAi(ai, t("session.purposeImage"), currentImage), [ai]);');
     expect(src).toContain("generateImage: agentImageGenerator(llm, currentImage),");
-    // 產圖模型的設定改一次（換了、改回、停用又開回）就加一，在畫面更新的同一步記
-    expect(src).toMatch(/useLayoutEffect\(\(\) => \{\s+if \(imageSetting\.current\.model !== props\.ai\.settings\.imageModel\) imageSetting\.current = \{ model: props\.ai\.settings\.imageModel, rev: imageSetting\.current\.rev \+ 1 \};\s+\}, \[props\.ai\.settings\.imageModel\]\);/);
+    // 產圖的設定改一次（換了、改回、停用又開回；2026-11-26 起產圖服務的網址、金鑰、格式、同意也算）就加一，在畫面更新的同一步記
+    expect(src).toContain("const target = imageTarget(props.ai.settings);");
+    expect(src).toMatch(/useLayoutEffect\(\(\) => \{\s+if \(imageSetting\.current\.target !== target\) imageSetting\.current = \{ \.\.\.imageSettingOf\(propsRef\.current\.ai\.settings\), target, rev: imageSetting\.current\.rev \+ 1 \};\s+\}, \[target\]\);/);
   });
 });

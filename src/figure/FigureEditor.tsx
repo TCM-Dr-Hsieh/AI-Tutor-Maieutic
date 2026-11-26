@@ -48,7 +48,12 @@ let clipboard: { obj: FabricObject; pastes: number } | null = null;
 /** ai 的 photo：從插入的圖片微調來的，再微調時照插入的圖片處理（SPEC §11.4） */
 type WbData = { kind: "latex"; tex: string } | { kind: "dsl"; spec: FigureSpec; preset: "axes2d" | "axes3d" | "function" | "science" } | { kind: "ai"; prompt: string; photo?: true };
 
+/** 不能產圖、FigureAi 沒有給原因時的說明 */
+export const NO_IMAGE_TEXT = "目前沒有產圖模型；到「設定」的「🖼 圖片與動畫」填產圖模型就能用（免費模式不能用上面 AI 服務的產圖）。";
+
 export interface FigureAi {
+  /** 不能產圖時的原因（canGenerate 為 false 時；例如產圖服務還沒同意、沒有產圖模型）。沒有給時用一般的說明 */
+  cannotGenerate?: string;
   /** 把玩家的簡短描述改寫成完整的英文產圖 prompt */
   expandPrompt(description: string, subjectHint: string, signal?: AbortSignal): Promise<string>;
   /** 產圖（可附參考圖），回傳壓縮後的 data URL 與尺寸。關閉視窗時 signal 會中止，草圖不會再送出 */
@@ -1559,7 +1564,7 @@ export default function FigureEditor(props: FigureEditorProps) {
       return;
     }
     if (!props.ai.canGenerate) {
-      setError("目前沒有產圖模型（免費模式不能產圖），不能 AI 微調；到「設定」換成付費的產圖模型就能用。");
+      setError(`不能 AI 微調。${props.ai.cannotGenerate ?? NO_IMAGE_TEXT}`);
       return;
     }
     // 開面板之後那張圖刪掉了：不開始
@@ -1649,7 +1654,7 @@ export default function FigureEditor(props: FigureEditorProps) {
 
   // 沒有產圖模型（免費模式）：AI 產圖類的按鈕停用並說明原因
   const noGen = !!props.ai && !props.ai.canGenerate;
-  const noGenTip = noGen ? "目前沒有產圖模型（免費模式不能產圖）；到「設定」換成付費的產圖模型就能用" : undefined;
+  const noGenTip = noGen ? (props.ai?.cannotGenerate ?? NO_IMAGE_TEXT) : undefined;
   const nextGrid = () => {
     const next = GRID_ORDER[(GRID_ORDER.indexOf(grid) + 1) % GRID_ORDER.length];
     setGrid(next);

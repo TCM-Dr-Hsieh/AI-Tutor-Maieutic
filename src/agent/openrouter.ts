@@ -35,6 +35,13 @@ export interface LlmConfig {
   signal?: AbortSignal;
   /** 每個請求送出前呼叫；丟出錯誤就不送（例如玩家已撤回同意、換了網址或金鑰） */
   guard?: () => void;
+  /** 可以不用金鑰（另外填網址的產圖服務，例如本機的；2026-11-26）：沒有金鑰時不帶 Authorization */
+  keyless?: boolean;
+  /**
+   * 只帶 Content-Type 與 Authorization，不帶 X-Title（另外填網址的產圖服務：服務的 CORS 可能只允許這兩個，
+   * 多一個標頭瀏覽器就擋下；X-Title 是給 OpenRouter 看的。複查 P2）
+   */
+  bareHeaders?: boolean;
 }
 
 /**
@@ -62,11 +69,11 @@ export class LlmError extends Error {
 }
 
 function headers(cfg: LlmConfig): Record<string, string> {
-  if (!cfg.apiKey) throw new LlmError("尚未設定 API 金鑰：請到「設定」輸入你的 OpenRouter（或相容服務）金鑰。");
+  if (!cfg.apiKey && !cfg.keyless) throw new LlmError("尚未設定 API 金鑰：請到「設定」輸入你的 OpenRouter（或相容服務）金鑰。");
   return {
-    Authorization: `Bearer ${cfg.apiKey}`,
+    ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
     "Content-Type": "application/json",
-    "X-Title": "Study TD Whiteboard",
+    ...(cfg.bareHeaders ? {} : { "X-Title": "Study TD Whiteboard" }),
   };
 }
 
@@ -92,11 +99,15 @@ async function postJson(cfg: LlmConfig, path: string, body: unknown, attempt = 0
   ensureActive(cfg);
   const payload: unknown = typeof body === "function" ? (body as () => unknown)() : body;
   const url = `${cfg.baseUrl.replace(/\/$/, "")}${path}`;
+  // multipart（OpenAI 格式的 images/edits 送參考圖）：Content-Type 交給瀏覽器（要帶 boundary）
+  const form = payload instanceof FormData;
+  const h = headers(cfg);
+  if (form) delete h["Content-Type"];
   let res: Response;
   try {
     // 不跟隨重新導向：使用者同意的是這個 API 網址，轉到別的網址時不把白板、對話送過去（SPEC §16.4；
     // LLM Rerank 第二輪複查）。要重新導向時 fetch 丟出 TypeError，和連不上一樣處理
-    res = await fetch(url, { method: "POST", headers: headers(cfg), body: JSON.stringify(payload), signal: cfg.signal, redirect: "error" });
+    res = await fetch(url, { method: "POST", headers: h, body: form ? payload : JSON.stringify(payload), signal: cfg.signal, redirect: "error" });
   } catch (e) {
     if ((e as Error).name === "AbortError") throw e;
     if (attempt < 1) return postJson(cfg, path, body, attempt + 1);
@@ -137,10 +148,6 @@ export async function chatCompletion(cfg: LlmConfig, body: Record<string, unknow
 }
 
 /**
- * 產圖（OpenRouter：chat/completions + modalities）。referenceImages 給 data URL，可用來「美化」草圖。
- * 回傳 data URL。
- */
-/**
  * 語音辨識（SPEC §12.6）：OpenRouter 的 /audio/transcriptions，音檔用 base64（不是 data URL）。
  * prompt：前後文（白板插入位置前後的字、最近兩輪對話）；供應商不支援時會被忽略。給函式時，每一次實際送出
  * （包括 429／5xx 重試）前才決定（第二輪複查：關掉「附上前後文」後，重試不能再帶舊草稿）。回傳辨識出的文字。
@@ -154,7 +161,28 @@ export async function transcribeAudio(cfg: LlmConfig, model: string, audioBase64
   return text.trim();
 }
 
-export async function generateImage(cfg: LlmConfig, model: string, prompt: string, referenceImages: string[] = []): Promise<string> {
+/**
+ * 產圖請求的格式（2026-11-26 使用者定案：兩種都支援，設定「🖼 圖片與動畫」選）：
+ * - openrouter：chat/completions＋modalities（OpenRouter；參考圖放在訊息裡）
+ * - openai：images/generations（JSON）；有參考圖（美化、微調）時 images/edits（multipart，參考圖是檔案）
+ */
+export type ImageRequestFormat = "openrouter" | "openai";
+
+/**
+ * 產圖。referenceImages 給 data URL，可用來「美化」草圖、微調。回傳 data URL（服務回傳網址時下載下來）
+ */
+export async function generateImage(cfg: LlmConfig, model: string, prompt: string, referenceImages: string[] = [], format: ImageRequestFormat = "openrouter"): Promise<string> {
+  const url = format === "openai" ? await openAiImage(cfg, model, prompt, referenceImages) : await openRouterImage(cfg, model, prompt, referenceImages);
+  if (url.startsWith("data:")) return url;
+  // 有些服務回傳網址：下載後轉 data URL
+  cfg.guard?.();
+  const res = await fetch(url, { signal: cfg.signal });
+  const buf = new Uint8Array(await res.arrayBuffer());
+  const type = res.headers.get("content-type") ?? "image/png";
+  return `data:${type};base64,${toBase64(buf)}`;
+}
+
+async function openRouterImage(cfg: LlmConfig, model: string, prompt: string, referenceImages: string[]): Promise<string> {
   const content: ContentPart[] = [{ type: "text", text: prompt }];
   for (const url of referenceImages) content.push({ type: "image_url", image_url: { url } });
   const json = await postJson(cfg, "/chat/completions", {
@@ -166,13 +194,53 @@ export async function generateImage(cfg: LlmConfig, model: string, prompt: strin
   const msg = (choice?.message ?? {}) as { images?: Array<{ image_url?: { url?: string } }>; content?: string };
   const url = msg.images?.[0]?.image_url?.url;
   if (!url) throw new LlmError(`產圖模型沒有回傳圖片${msg.content ? `：${String(msg.content).slice(0, 200)}` : ""}`);
-  if (url.startsWith("data:")) return url;
-  // 有些服務回傳網址：下載後轉 data URL
-  cfg.guard?.();
-  const res = await fetch(url, { signal: cfg.signal });
-  const buf = new Uint8Array(await res.arrayBuffer());
-  const type = res.headers.get("content-type") ?? "image/png";
-  return `data:${type};base64,${toBase64(buf)}`;
+  return url;
+}
+
+/** OpenAI 格式：回傳 b64_json（照 output_format 標類型，預設 png）或網址 */
+async function openAiImage(cfg: LlmConfig, model: string, prompt: string, referenceImages: string[]): Promise<string> {
+  const json = referenceImages.length
+    ? await postJson(cfg, "/images/edits", () => {
+        const form = new FormData();
+        form.append("model", model);
+        form.append("prompt", prompt);
+        form.append("n", "1");
+        referenceImages.forEach((ref, i) => {
+          const blob = dataUrlBlob(ref);
+          form.append(referenceImages.length > 1 ? "image[]" : "image", blob, `reference-${i + 1}.${blob.type.split("/")[1] || "png"}`);
+        });
+        return form;
+      })
+    : await postJson(cfg, "/images/generations", { model, prompt, n: 1 });
+  const first = (json.data as Array<{ b64_json?: string; url?: string }> | undefined)?.[0];
+  if (first?.b64_json) return `data:image/${typeof json.output_format === "string" ? json.output_format : "png"};base64,${first.b64_json}`;
+  if (first?.url) return first.url;
+  throw new LlmError("產圖模型沒有回傳圖片");
+}
+
+/** data URL → Blob（送 multipart 用） */
+function dataUrlBlob(dataUrl: string): Blob {
+  const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(dataUrl);
+  if (!m) throw new LlmError("參考圖的格式不對");
+  const type = m[1] || "image/png";
+  if (!m[2]) return new Blob([decodeURIComponent(m[3])], { type });
+  const bin = atob(m[3]);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
+/**
+ * 產圖模型清單（設定頁用，2026-11-26）：OpenRouter 只列產圖模型（/models?output_modalities=image；/models 有幾百個聊天模型）；
+ * 其他服務讀 /models
+ */
+export async function listImageModels(baseUrl: string, apiKey?: string): Promise<string[]> {
+  const base = baseUrl.trim().replace(/\/+$/, "");
+  const openrouter = /openrouter\.ai/i.test(base);
+  const res = await fetch(openrouter ? `${base}/models?output_modalities=image` : `${base}/models`, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined, redirect: "error" });
+  if (!res.ok) throw new Error(`服務回應 ${res.status}`);
+  const json = (await res.json()) as { data?: unknown };
+  return (Array.isArray(json.data) ? json.data : []).map((m) => String((m as Record<string, unknown> | null)?.id ?? "")).filter(Boolean);
 }
 
 function toBase64(bytes: Uint8Array): string {

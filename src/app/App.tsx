@@ -9,13 +9,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import ConsentDialog from "../components/ConsentDialog";
-import SettingsDialog from "../components/SettingsDialog";
+import SettingsDialog, { withOpenRouterKey } from "../components/SettingsDialog";
 import { LlmError } from "../agent/openrouter";
 import { t } from "../i18n";
-import { aiAccessChanged, DEFAULT_SETTINGS, effectiveApiKey, hasAiConsent, isDefaultEndpoint, loadDevKey, loadSettings, saveSettings, semanticConfig, type Settings } from "../lib/settings";
+import { aiAccessChanged, effectiveApiKey, hasAiConsent, loadDevKey, loadSettings, saveSettings, semanticConfig, type Settings } from "../lib/settings";
 import { cancelPackIndex, restartPackIndex, setCurrentSemantic } from "../session/indexJobs";
 import { applyAppearance } from "../lib/theme";
-import { loadSettingsWithKey, storeApiKey, storeAsrKey, storeEmbeddingKey, storeProofKey, storeRerankKey, storeTtsKey } from "../lib/secrets";
+import { keysToStore, loadSettingsWithKey, storeKey } from "../lib/secrets";
 import { setCurrentVoice } from "../attach/voiceGuard";
 import { filesFromZip } from "../pack/sources";
 import type { PackFiles } from "../pack/validate";
@@ -268,10 +268,9 @@ export default function App() {
       .then(({ finishBrowserConnect }) => finishBrowserConnect())
       .then((key) => {
         if (!key) return;
-        // 金鑰是 OpenRouter 的：網址一定改回 OpenRouter；原本用別的服務時要重新同意（不能把金鑰送到舊網址）
-        const cur = settingsRef.current;
-        const wasDefault = isDefaultEndpoint(cur.baseUrl);
-        const s: Settings = { ...cur, apiKey: key, baseUrl: DEFAULT_SETTINGS.baseUrl, aiConsent: wasDefault ? cur.aiConsent : false, consentBaseUrl: wasDefault ? cur.consentBaseUrl : undefined };
+        // 金鑰是 OpenRouter 的：網址一定改回 OpenRouter；原本用別的服務時要重新同意（不能把金鑰送到舊網址）；
+        // 跟著上面的語音辨識、朗讀、產圖照樣跟著；原本同意的是只差結尾斜線的 OpenRouter 時，同意改綁新網址（第八次複查 P3）
+        const s: Settings = withOpenRouterKey(settingsRef.current, key);
         updateSettingsRef(s);
         saveSettings(s);
         setSettings(s);
@@ -1225,12 +1224,8 @@ export default function App() {
             // 改了金鑰、網址或同意：停止進行中的 AI 工作（使用者已在設定視窗確認）
             if (aiBusyRef.current && aiAccessChanged(settingsRef.current, s)) sessionHandle.current?.stop();
             // 換了 API 網址、金鑰或撤回同意：進行中的 AI 請求在送出下一個請求前會停止（見 connect 的 guard）
-            const keyChanged = s.apiKey !== settingsRef.current.apiKey;
-            const embeddingKeyChanged = s.semanticKey !== settingsRef.current.semanticKey;
-            const rerankKeyChanged = s.rerankKey !== settingsRef.current.rerankKey;
-            const asrKeyChanged = s.asrKey !== settingsRef.current.asrKey;
-            const proofKeyChanged = s.proofKey !== settingsRef.current.proofKey;
-            const ttsKeyChanged = s.ttsKey !== settingsRef.current.ttsKey;
+            // 金鑰或它的網址改了：連網址一起重存（金鑰跟著網址，複查 P2）
+            const toStore = keysToStore(settingsRef.current, s);
             // 語音辨識、校稿的服務（updateSettingsRef 裡）：撤回同意或換了服務時，送到一半的請求立刻中止、結果不採用
             updateSettingsRef(s);
             // 撤回向量服務的同意、關閉或換了服務：進行中的索引工作立刻停止，不等畫面更新
@@ -1238,12 +1233,7 @@ export default function App() {
             saveSettings(s);
             setSettings(s);
             setDialog(null);
-            if (keyChanged) void storeApiKey(s.apiKey).catch((e: unknown) => setError(`儲存金鑰失敗：${(e as Error).message}`));
-            if (embeddingKeyChanged) void storeEmbeddingKey(s.semanticKey).catch((e: unknown) => setError(`儲存向量服務的金鑰失敗：${(e as Error).message}`));
-            if (rerankKeyChanged) void storeRerankKey(s.rerankKey).catch((e: unknown) => setError(`儲存 Rerank 服務的金鑰失敗：${(e as Error).message}`));
-            if (asrKeyChanged) void storeAsrKey(s.asrKey).catch((e: unknown) => setError(`儲存語音辨識服務的金鑰失敗：${(e as Error).message}`));
-            if (ttsKeyChanged) void storeTtsKey(s.ttsKey).catch((e: unknown) => setError(`儲存朗讀服務的金鑰失敗：${(e as Error).message}`));
-            if (proofKeyChanged) void storeProofKey(s.proofKey).catch((e: unknown) => setError(`儲存校稿服務的金鑰失敗：${(e as Error).message}`));
+            for (const p of toStore) void storeKey(p, s).catch((e: unknown) => setError(`儲存${p.label}金鑰失敗：${(e as Error).message}`));
           }}
           onClose={() => setDialog(null)}
         />

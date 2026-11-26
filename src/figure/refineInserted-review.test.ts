@@ -106,7 +106,7 @@ describe("[P2] 不同長寬比：微調後維持原本的顯示寬高、不變�
 });
 
 /** 白板的 ImageFlows：真的畫出來操作 */
-function renderFlows(state: { canGenerate: boolean }) {
+function renderFlows(state: { canGenerate: boolean; cannotGenerate?: string }) {
   const figures: Record<string, string> = {};
   let doc = "";
   const board = {
@@ -127,6 +127,9 @@ function renderFlows(state: { canGenerate: boolean }) {
   const figureAi: FigureAi = {
     get canGenerate() {
       return state.canGenerate;
+    },
+    get cannotGenerate() {
+      return state.cannotGenerate;
     },
     expandPrompt: vi.fn(),
     refinePrompt: vi.fn(async () => "a heart. no text, no letters, no numbers, no labels, no watermark."),
@@ -259,6 +262,15 @@ describe("[P2] 白板開著時停用產圖：什麼都不送出", () => {
     expect(document.body.textContent).toContain("目前沒有產圖模型");
   });
 
+  it("不能產圖的原因照 FigureAi 給的說（例如產圖服務還沒同意），不再一律說換成付費模型（複查 P3）", async () => {
+    const f = renderFlows({ canGenerate: false, cannotGenerate: "產圖服務不是這台電腦上的服務：要先到「設定」的「🖼 圖片與動畫」打勾同意" });
+    f.put("figures/img-p.svg", photo(), "照片");
+    await f.open("figures/img-p.svg", "照片");
+    expect(f.textarea()).toBeNull();
+    expect(document.body.textContent).toContain("不能 AI 微調。產圖服務不是這台電腦上的服務：要先到「設定」的「🖼 圖片與動畫」打勾同意");
+    expect(document.body.textContent).not.toContain("付費");
+  });
+
   it("預覽畫好之後才停用：按「🪄 AI 微調」時再看一次，不開對話框、說明原因", async () => {
     const f = renderFlows({ canGenerate: false });
     f.put("figures/img-p.svg", photo(), "照片");
@@ -387,7 +399,7 @@ describe("[P2] 等 AI 回覆的時候停用產圖（第 2 次複查）", () => {
     const out = await executeTool("edit_image", { path: "figures/img-lec.svg", prompt: "bone marrow, brighter" }, a.host as never, turn());
     expect(out.ok).toBe(true);
     // 連線是加上「產圖模型還在嗎」檢查的那一份（重試也會檢查：refineInserted-retry.test.ts）
-    expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({ apiKey: "k", baseUrl: "https://example.test" }), "another-image-model", "bone marrow, brighter", ["data:image/png;base64,VISIBLE"]);
+    expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({ apiKey: "k", baseUrl: "https://example.test" }), "another-image-model", "bone marrow, brighter", ["data:image/png;base64,VISIBLE"], undefined);
   });
 
   it("SessionView 給家教的 host：產圖模型照當下的設定讀，不再用這一輪開始時記下的", () => {
@@ -534,9 +546,12 @@ describe("[P3] 沒有金鑰時，圖案視窗的微調說明原因", () => {
     const src = readFileSync("src/figure/FigureEditor.tsx", "utf8");
     const run = src.match(/const runRefine = async[\s\S]*?\n  \};/)![0];
     expect(run).toMatch(/if \(!props\.ai\) \{\s+setError\("請先在「設定」輸入 API 金鑰，才能使用 AI 微調。"\);\s+return;\s+\}/);
-    expect(run).toMatch(/if \(!props\.ai\.canGenerate\) \{\s+setError\("目前沒有產圖模型/);
+    // 原因照 FigureAi 給的說（產圖服務還沒同意、沒有產圖模型；複查 P3）
+    expect(run).toMatch(/if \(!props\.ai\.canGenerate\) \{\s+setError\(`不能 AI 微調。\$\{props\.ai\.cannotGenerate \?\? NO_IMAGE_TEXT\}`\);/);
     // 原本沒有金鑰時直接 return，沒有任何說明
     expect(run).not.toContain("if (!props.ai || !canvas");
+    // AI 產圖類按鈕停用時的提示也照 FigureAi 給的原因（複查 P3）
+    expect(src).toContain("const noGenTip = noGen ? (props.ai?.cannotGenerate ?? NO_IMAGE_TEXT) : undefined;");
   });
 });
 

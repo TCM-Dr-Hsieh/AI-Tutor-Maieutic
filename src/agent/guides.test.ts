@@ -67,7 +67,8 @@ describe("做動畫要先讀指引", () => {
     expect(first.ok).toBe(false);
     expect(first.content).toMatch(/這一輪還沒有讀「動畫製作技巧指引」，這次沒有畫、不算次數/);
     expect(first.content).toContain(GUIDES.animation.marker);
-    expect(first.content).toMatch(/## 目前的狀態\n- 朗讀：系統語音/);
+    // 次數上限寫在「目前的狀態」（不寫在指引原文裡：原文用來比對指引有沒有載入；2026-11-26）
+    expect(first.content).toMatch(/## 目前的狀態\n- 這一輪最多 10 次動畫（含重畫；不算進畫圖的 4 次；設定可以調）。\n- 朗讀：系統語音/);
     expect([turn.drawCalls, turn.animCalls, h.saved.length]).toEqual([undefined, undefined, 0]);
     inContext = true;
     const second = await executeTool("draw_figure", { spec: SPEC, caption: "動畫" }, h, turn);

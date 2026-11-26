@@ -39,7 +39,7 @@ const setNumber = (label: string, v: string) => {
 };
 
 describe("設定頁的標籤", () => {
-  it("6 個標籤；第一次打開是 AI 服務；每個標籤只顯示自己的內容", () => {
+  it("7 個標籤；第一次打開是 AI 服務；每個標籤只顯示自己的內容", () => {
     open();
     expect([...document.querySelectorAll('[role="tab"]')].map((b) => b.textContent)).toEqual(SETTINGS_TABS.map((x) => x.label));
     expect(tab("AI 服務").getAttribute("aria-selected")).toBe("true");
@@ -48,17 +48,21 @@ describe("設定頁的標籤", () => {
     expect(panelText()).not.toContain("語音輸入");
     const want: Record<string, string[]> = {
       "AI 行為": ["嚴格模式", "工具呼叫協定", "每輪最多步驟", "AI 每次讀取的字數上限", "上下文壓縮門檻", "PubChem"],
+      // 2026-11-26：產圖模型從「AI 服務」搬過來，加上每一輪的次數上限與產圖服務
+      圖片與動畫: ["每一輪的次數上限", "畫圖（1～50）", "AI 產圖（1～50）", "動畫（1～50）", "產圖模型", "讀取模型清單"],
       語意搜尋: ["開啟語意搜尋"],
       語音與影片: ["語音輸入", "AI 看影片"],
       Python: ["Python 資料分析"],
       外觀與休息: ["外觀", "休息提醒"],
-      "AI 服務": ["API 金鑰", "API 網址", "家教 agent 模型", "產圖模型", "使用免費模型", "各角色模型"],
+      "AI 服務": ["API 金鑰", "API 網址", "家教 agent 模型", "使用免費模型", "各角色模型"],
     };
     for (const [label, texts] of Object.entries(want)) {
       act(() => tab(label).click());
       expect(tab(label).getAttribute("aria-selected")).toBe("true");
       for (const t of texts) expect(panelText(), `${label}：${t}`).toContain(t);
     }
+    // 產圖模型不在「AI 服務」了
+    expect(panelText()).not.toContain("產圖模型");
   });
 
   it("記住上次看的標籤（這台裝置）；方向鍵、Home、End 切換", () => {
@@ -82,16 +86,22 @@ describe("設定頁的標籤", () => {
 
   it("每一項原本的設定都還在某個標籤裡（只搬位置）", () => {
     const src = readFileSync("src/components/SettingsDialog.tsx", "utf8");
-    for (const key of ["apiKey", "agentModel", "imageModel", "redPenModel", "mentorModel", "protocol", "maxSteps", "readLimit", "contextLimit", "aiConsent", "pubchem", "videoInput", "videoAsr", "breakEnabled", "strictMode"])
+    for (const key of ["apiKey", "agentModel", "redPenModel", "mentorModel", "protocol", "maxSteps", "readLimit", "contextLimit", "aiConsent", "pubchem", "videoInput", "videoAsr", "breakEnabled", "strictMode"])
       expect(src, key).toMatch(new RegExp(`up\\("${key}"`));
     expect(src).toContain("setBaseUrl(e.target.value.trim())");
     expect(src).toContain("<SemanticSettings s={s} up={up} />");
     // 語音的設定搬到 VoiceSettings（2026-11-24：語音辨識服務、LLM 校稿）
     expect(src).toContain("<VoiceSettings s={s} up={up} />");
     const voice = readFileSync("src/components/VoiceSettings.tsx", "utf8");
-    for (const key of ["speechMode", "asrUrl", "asrModel", "asrKey", "asrContext", "proofEnabled"]) expect(voice, key).toMatch(new RegExp(`up\\("${key}"`));
+    // 網址欄改用 changeServiceUrl（換網址清掉金鑰，2026-11-26）
+    const sets = (key: string) => new RegExp(`(up\\(|changeServiceUrl\\(s, up, )"${key}"`);
+    for (const key of ["speechMode", "asrUrl", "asrModel", "asrKey", "asrContext", "proofEnabled"]) expect(voice, key).toMatch(sets(key));
     expect(src).toContain("<PythonSettings");
     expect(src).toContain("<AppearanceSettings");
+    // 產圖模型搬到「🖼 圖片與動畫」（2026-11-26）
+    expect(src).toContain("<ImageSettings s={s} up={up} />");
+    const image = readFileSync("src/components/ImageSettings.tsx", "utf8");
+    for (const key of ["imageModel", "imageUrl", "imageFormat", "imageKey", "imageConsentUrl"]) expect(image, key).toMatch(sets(key));
   });
 
   it("勾選框在說明的左邊：.form 裡的 inline-check 改回橫排；沒選到的標籤藏起來", () => {
@@ -103,7 +113,7 @@ describe("設定頁的標籤", () => {
   it("第一輪複查：切標籤不卸載內容（Python 的預先下載不會被中止）；只有目前的標籤顯示", () => {
     open();
     const panels = () => [...document.querySelectorAll('[role="tabpanel"]')];
-    expect(panels()).toHaveLength(6);
+    expect(panels()).toHaveLength(7);
     expect(panels().filter((p) => !(p as HTMLElement).hidden)).toHaveLength(1);
     const python = document.getElementById("settings-panel-python")!;
     act(() => tab("Python").click());

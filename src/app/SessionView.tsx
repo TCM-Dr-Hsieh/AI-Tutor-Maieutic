@@ -74,9 +74,9 @@ import { changedLines, reviewContent, verdictText, type ReviewFigure } from "../
 import { FIGURE_LINE_RE, readFigureMeta } from "../figure/svgFile";
 import { cachedModelCapabilities, modelCapabilities } from "../agent/openrouter";
 import { describeFigure, figureKind } from "../figure/figureSummary";
-import { agentImageGenerator, makeFigureAi, type ImageSetting } from "./figureAi";
+import { agentImageGenerator, imageSettingOf, makeFigureAi, type ImageSetting } from "./figureAi";
 import type { LectureImageSource } from "../components/ImageFlows";
-import { maxSteps, pythonMaxRuns, pythonTimeout, roleModel, semanticConfig } from "../lib/settings";
+import { imageReady, imageTarget, maxSteps, roundLimits, pythonMaxRuns, pythonTimeout, roleModel, semanticConfig } from "../lib/settings";
 import { createPythonAccess, outputsMount } from "../python/access";
 import { documentsMount } from "../pdf/documents";
 import { boardPdf } from "../pdf/boardPdf";
@@ -235,13 +235,15 @@ export default function SessionView(props: SessionViewProps) {
   const propsRef = useRef(props);
   propsRef.current = props;
   /**
-   * 產圖模型的設定：當下的值和它改過幾次（換成別的、停用、改回原本的都加一；figureAi.ts 的 ImageSetting）。
+   * 產圖的設定：當下的服務與模型，和它改過幾次（換成別的、停用、改回原本的都加一；figureAi.ts 的 ImageSetting）。
+   * 2026-11-26 起送資料的對象（imageTarget：產圖服務的網址、金鑰、格式、模型、同意）任何一個改了都算。
    * 在畫面更新的同一步記（layout effect）；等著的產圖請求看它，中間改過就不再送、不用（第 66 輪後第 5 次複查）
    */
-  const imageSetting = useRef<ImageSetting>({ model: props.ai.settings.imageModel, rev: 0 });
+  const target = imageTarget(props.ai.settings);
+  const imageSetting = useRef<ImageSetting & { target: string }>({ ...imageSettingOf(props.ai.settings), target, rev: 0 });
   useLayoutEffect(() => {
-    if (imageSetting.current.model !== props.ai.settings.imageModel) imageSetting.current = { model: props.ai.settings.imageModel, rev: imageSetting.current.rev + 1 };
-  }, [props.ai.settings.imageModel]);
+    if (imageSetting.current.target !== target) imageSetting.current = { ...imageSettingOf(propsRef.current.ai.settings), target, rev: imageSetting.current.rev + 1 };
+  }, [target]);
   const currentImage = () => imageSetting.current;
   /** 這一刷（筆記）的資料夾（附件存在 attachments/） */
   const dir = placeDir(place);
@@ -1232,13 +1234,14 @@ export default function SessionView(props: SessionViewProps) {
         model: conn.settings.agentModel,
         protocol: conn.settings.protocol,
         maxSteps: maxSteps(conn.settings),
+        limits: roundLimits(conn.settings),
         context: { system: buildSystemPrompt(input), text: ctx.text, ack: ctx.ack, images },
         history,
         mode,
         userText: text,
         timeline: formatTimelineForAI(board.checkpoints),
         redPen: redPen || undefined,
-        imageGen: !!conn.settings.imageModel.trim(),
+        imageGen: imageReady(conn.settings),
         coverage: coverageText,
         quiz: lastQuiz ? quizForPrompt(lastQuiz, m.lecture.objectives) : undefined,
         attachments: att?.text || undefined,

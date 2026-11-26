@@ -21,7 +21,7 @@ import { prepareRaster, svgToPngDataUrl } from "../figure/browser";
 // 動畫圖轉成四格並排的靜態圖（SPEC §11.3），其他圖只拿掉 metadata
 import { stillFigureSvg } from "../figure/animate";
 import { t } from "../i18n";
-import { maxSteps, pythonMaxRuns, pythonTimeout, roleModel, semanticConfig, type Settings } from "../lib/settings";
+import { maxSteps, roundLimits, pythonMaxRuns, pythonTimeout, roleModel, semanticConfig, type Settings } from "../lib/settings";
 import { createPythonAccess, outputsMount } from "../python/access";
 import { documentsMount } from "../pdf/documents";
 import { boardPdf } from "../pdf/boardPdf";
@@ -578,6 +578,7 @@ export default function MentorView(props: MentorViewProps) {
         model: roleModel(conn.settings, "mentor"),
         protocol: conn.settings.protocol,
         maxSteps: Math.max(maxSteps(conn.settings), MENTOR_STEPS),
+        limits: roundLimits(conn.settings),
         context: { system: mentorSystemPrompt(), text: ctx.text, ack: ctx.ack, images: [] },
         history,
         mode: "chat",

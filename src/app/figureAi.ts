@@ -9,6 +9,7 @@ import { directEditPrompt, refinePrompt, refinePromptFromImage } from "../figure
 import { relabelImage } from "../figure/relabel";
 import { NoVisionError, transcribePage } from "../pdf/transcribe";
 import type { AiAccess } from "./ai";
+import { imageReady, imageService, type ImageService, type Settings } from "../lib/settings";
 
 /** 產圖途中改了產圖模型的設定（換成別的、停用又開回、改回原本的都算） */
 export const IMAGE_MODEL_CHANGED_MESSAGE = "產圖模型的設定在等待時改過了，這次沒有產圖（原本的圖不變），請再試一次。";
@@ -20,10 +21,29 @@ export const IMAGE_MODEL_CHANGED_MESSAGE = "產圖模型的設定在等待時改
 export interface ImageSetting {
   model: string;
   rev: number;
+  /**
+   * 產圖送到哪裡（設定「🖼 圖片與動畫」：上面的 AI 服務或另外的服務、格式；2026-11-26）。
+   * 沒有給時：用這一輪的連線、OpenRouter 格式（舊的呼叫與測試）
+   */
+  service?: ImageService;
+}
+
+/** 當下設定的產圖服務（rev 由呼叫的人記：SessionView 在送資料的對象 imageTarget 改了時加一） */
+export function imageSettingOf(s: Settings): Omit<ImageSetting, "rev"> {
+  const service = imageService(s);
+  return { model: service.model, service };
+}
+
+/**
+ * 產圖請求的連線：另外的服務換成它的網址與金鑰（可以不用金鑰）；按了停止、撤回同意等原本的檢查照舊。
+ * 寫 prompt、看圖改 prompt 不走這裡，照舊用上面的 AI 服務與家教模型（2026-11-26 使用者定案）
+ */
+function imageConnection(llm: LlmConfig, svc: ImageService | undefined): LlmConfig {
+  return svc?.custom ? { baseUrl: svc.baseUrl, apiKey: svc.apiKey, keyless: true, bareHeaders: true, signal: llm.signal, guard: llm.guard } : llm;
 }
 
 /** 沒有產圖模型時（免費模式、在設定拿掉了）的說明 */
-export const NO_IMAGE_MODEL_MESSAGE = "目前沒有產圖模型（免費模式不能產圖）；到「設定」換成付費的產圖模型就能用。";
+export const NO_IMAGE_MODEL_MESSAGE = "目前沒有產圖模型（免費模式不能用上面 AI 服務的產圖）；到「設定」的「🖼 圖片與動畫」填產圖模型就能用。";
 
 /**
  * 家教 AI 的產圖（generate_image、edit_image 用的 host.generateImage）：送圖之前照當下的設定讀產圖模型
@@ -34,12 +54,14 @@ export function agentImageGenerator(llm: LlmConfig, currentImage: () => ImageSet
   const message = "產圖模型已經在設定裡停用，這次沒有產圖，白板沒有改變。";
   return async (prompt: string, referencePng?: string) => {
     const start = currentImage();
+    // 另外的產圖服務不是本機、沒有同意：什麼都不送
+    if (start.service?.problem) throw new Error(start.service.problem);
     const model = start.model.trim();
     if (!model) throw new Error(message);
     // 每一次送出（包括服務暫時失敗後的自動重試）、收到結果要用之前都再看一次（第 66 輪後第 3 次複查）；
-    // 產圖模型的設定改過（換了、改回、停用又開回）也停（重試會照舊送給原本的模型：第 4、5 次複查）
-    const g = whileImagesAllowed(llm, currentImage, message, { model, rev: start.rev });
-    const url = await generateImage(g, model, prompt, referencePng ? [referencePng] : []);
+    // 產圖模型的設定改過（換了、改回、停用又開回；2026-11-26 起也包括產圖服務的網址、金鑰、格式、同意）也停
+    const g = whileImagesAllowed(imageConnection(llm, start.service), currentImage, message, { model, rev: start.rev });
+    const url = await generateImage(g, model, prompt, referencePng ? [referencePng] : [], start.service?.format);
     const png = await compressImage(url);
     ensureActive(g);
     return png;
@@ -57,6 +79,7 @@ export function whileImagesAllowed(llm: LlmConfig, currentImage: () => ImageSett
     guard: () => {
       llm.guard?.();
       const now = currentImage();
+      if (now.service?.problem) throw new LlmError(now.service.problem);
       if (!now.model.trim()) throw new LlmError(message);
       // 產圖請求：開始之後產圖模型的設定改過（換了、改回原本的、停用又開回），舊的請求（含自動重試）不再送、結果不用，
       // 請使用者再試一次（第 66 輪後第 4、5 次複查）
@@ -69,7 +92,7 @@ export function whileImagesAllowed(llm: LlmConfig, currentImage: () => ImageSett
  * 沒有金鑰時是 null（按鈕照舊顯示，按了說明要先設定金鑰）。
  * currentImageModel：當下設定裡的產圖模型（SessionView 給的是跟著設定更新的那一份；送出每個請求前都看它）
  */
-export function makeFigureAi(ai: AiAccess, purpose: string, currentImage: () => ImageSetting = () => ({ model: ai.settings.imageModel, rev: 0 })): FigureAi | null {
+export function makeFigureAi(ai: AiAccess, purpose: string, currentImage: () => ImageSetting = () => ({ ...imageSettingOf(ai.settings), rev: 0 })): FigureAi | null {
   if (!ai.hasKey) return null;
   const conn = (signal?: AbortSignal) => ai.connect(signal ?? new AbortController().signal, purpose);
   /**
@@ -79,13 +102,26 @@ export function makeFigureAi(ai: AiAccess, purpose: string, currentImage: () => 
   const genConn = async (signal?: AbortSignal, imageRequest = false) => {
     const rev = currentImage().rev;
     const c = await conn(signal);
-    const model = c.settings.imageModel.trim();
+    const svc = imageService(c.settings);
+    if (svc.problem) throw new Error(svc.problem);
+    const model = svc.model;
     if (!model) throw new Error(NO_IMAGE_MODEL_MESSAGE);
-    // 之後每一個請求（包括自動重試）送出前、結果要用之前都再看一次；產圖請求還要是開始時的那一份設定（中間沒改過）
-    return { settings: c.settings, model, llm: whileImagesAllowed(c.llm, currentImage, NO_IMAGE_MODEL_MESSAGE, imageRequest ? { model, rev } : undefined) };
+    // 之後每一個請求（包括自動重試）送出前、結果要用之前都再看一次；產圖請求還要是開始時的那一份設定（中間沒改過）。
+    // llm：寫 prompt、看圖（上面的 AI 服務）；imageLlm：產圖本身（另外的服務時換成它的網址與金鑰）
+    const request = imageRequest ? { model, rev } : undefined;
+    return {
+      settings: c.settings,
+      model,
+      format: svc.format,
+      llm: whileImagesAllowed(c.llm, currentImage, NO_IMAGE_MODEL_MESSAGE, request),
+      imageLlm: whileImagesAllowed(imageConnection(c.llm, svc), currentImage, NO_IMAGE_MODEL_MESSAGE, request),
+    };
   };
+  const ready = imageReady(ai.settings);
   return {
-    canGenerate: !!ai.settings.imageModel.trim(),
+    canGenerate: ready,
+    // 不能產圖的原因（產圖服務還沒同意、沒有產圖模型）：圖案視窗、白板微調照這個說明（複查 P3）
+    cannotGenerate: ready ? undefined : (imageService(ai.settings).problem ?? NO_IMAGE_MODEL_MESSAGE),
     async expandPrompt(description, subject, signal) {
       const { settings, llm } = await genConn(signal);
       const res = await chatCompletion(llm, {
@@ -106,10 +142,10 @@ export function makeFigureAi(ai: AiAccess, purpose: string, currentImage: () => 
       return text || `${description}. Clean educational textbook illustration, white background, no text, no labels.`;
     },
     async generate(prompt, referencePng, signal) {
-      const { model, llm } = await genConn(signal, true);
-      const url = await generateImage(llm, model, prompt, referencePng ? [referencePng] : []);
+      const { model, imageLlm, format } = await genConn(signal, true);
+      const url = await generateImage(imageLlm, model, prompt, referencePng ? [referencePng] : [], format);
       const png = await compressImage(url);
-      ensureActive(llm);
+      ensureActive(imageLlm);
       return png;
     },
     async refinePrompt(original, caption, request, subject, signal) {

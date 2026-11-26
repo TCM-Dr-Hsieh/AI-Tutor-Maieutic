@@ -10,6 +10,21 @@ import { DEFAULT_SETTINGS, rerankConcurrency, rerankCount, SEMANTIC_RANGE, seman
 export type Up = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 export type Msg = { ok: boolean; text: string } | null;
 
+/** 另外的服務的網址欄位與它的金鑰欄位 */
+type ServiceUrl = "imageUrl" | "asrUrl" | "ttsUrl" | "proofUrl" | "semanticUrl" | "rerankUrl";
+type ServiceKey = "imageKey" | "asrKey" | "ttsKey" | "proofKey" | "semanticKey" | "rerankKey";
+
+/**
+ * 改服務的網址。金鑰跟著網址：網址真的變了（去掉前後空白與結尾的斜線後不同）就清掉這個服務的金鑰，
+ * 不把原本服務的金鑰帶到新的服務（讀模型清單、之後的請求；2026-11-26 產圖服務複查 P2，其他服務一起改）
+ */
+export function changeServiceUrl(s: Settings, up: Up, urlKey: ServiceUrl, keyKey: ServiceKey, raw: string): void {
+  const next = raw.trim();
+  // 只差結尾的斜線算同一個服務（第六次複查：和上面的 AI 服務的網址一樣）
+  if (next.replace(/\/+$/, "") !== (s[urlKey] ?? "").trim().replace(/\/+$/, "") && s[keyKey]) up(keyKey, "");
+  up(urlKey, next);
+}
+
 /**
  * 服務上的模型清單（讀取按鈕＋ListPick 選單；語音辨識、校稿、朗讀、對齊服務也用；朗讀的聲音清單 what＝「聲音」）。
  * source：清單從哪裡讀的（網址、金鑰；聲音清單再加上模型）。換了來源，舊的清單與說明就不顯示，要重新讀；
@@ -102,7 +117,7 @@ export default function SemanticSettings(props: { s: Settings; up: Up }) {
             <legend>向量模型</legend>
             <label>
               向量服務網址（OpenAI 相容的 /embeddings）
-              <input value={s.semanticUrl} placeholder={DEFAULT_SETTINGS.semanticUrl} onChange={(e) => up("semanticUrl", e.target.value.trim())} />
+              <input value={s.semanticUrl} placeholder={DEFAULT_SETTINGS.semanticUrl} onChange={(e) => changeServiceUrl(s, up, "semanticUrl", "semanticKey", e.target.value)} />
             </label>
             <label>
               模型
@@ -116,7 +131,7 @@ export default function SemanticSettings(props: { s: Settings; up: Up }) {
               {embedModels.msg && <span className="warn small">{embedModels.msg.text}</span>}
             </label>
             <label>
-              金鑰（選填；本機的服務通常不用）
+              金鑰（選填；本機的服務通常不用；換網址會清掉）
               <input type="password" value={s.semanticKey} autoComplete="off" onChange={(e) => up("semanticKey", e.target.value.trim())} />
             </label>
             <label title="有些向量模型（例如 Qwen3）建議在問題前面加一句檢索指令，找得比較準。">
@@ -217,7 +232,7 @@ function RerankSettings(props: { s: Settings; up: Up }) {
         <>
           <label>
             Rerank 服務網址（OpenAI 相容的 /chat/completions）
-            <input value={s.rerankUrl} placeholder={DEFAULT_SETTINGS.rerankUrl} onChange={(e) => up("rerankUrl", e.target.value.trim())} />
+            <input value={s.rerankUrl} placeholder={DEFAULT_SETTINGS.rerankUrl} onChange={(e) => changeServiceUrl(s, up, "rerankUrl", "rerankKey", e.target.value)} />
           </label>
           <label>
             模型（建議用 instruct 的模型，不要用 thinking 的）
@@ -231,7 +246,7 @@ function RerankSettings(props: { s: Settings; up: Up }) {
             {models.msg && <span className="warn small">{models.msg.text}</span>}
           </label>
           <label>
-            金鑰（選填；本機的服務通常不用）
+            金鑰（選填；本機的服務通常不用；換網址會清掉）
             <input type="password" value={s.rerankKey} autoComplete="off" onChange={(e) => up("rerankKey", e.target.value.trim())} />
           </label>
           <div className="row">

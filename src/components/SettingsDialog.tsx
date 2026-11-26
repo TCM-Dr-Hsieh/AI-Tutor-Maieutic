@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import SemanticSettings from "./SemanticSettings";
 import VoiceSettings from "./VoiceSettings";
+import ImageSettings from "./ImageSettings";
 import Modal from "./Modal";
-import { aiAccessChanged, BREAK_RANGE, breakConfig, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, hasAiConsent, isDefaultEndpoint, isFreeSetup, MAX_STEPS_RANGE, maxSteps, PYTHON_RUNS_RANGE, PYTHON_TIMEOUT_RANGE, pythonMaxRuns, pythonTimeout, READ_LIMIT_RANGE, readLimit, rerankConcurrency, rerankCount, semanticTopK, type Settings } from "../lib/settings";
+import { aiAccessChanged, BREAK_RANGE, breakConfig, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, asrUsesAiService, hasAiConsent, imageUsesAiService, isDefaultEndpoint, isFreeSetup, ttsUsesAiService, MAX_STEPS_RANGE, maxSteps, PYTHON_RUNS_RANGE, PYTHON_TIMEOUT_RANGE, pythonMaxRuns, pythonTimeout, READ_LIMIT_RANGE, readLimit, rerankConcurrency, rerankCount, semanticTopK, type Settings } from "../lib/settings";
 import PythonSettings from "../python/PythonSettings";
 import ConfirmDialog from "../app/ConfirmDialog";
 import { t } from "../i18n";
@@ -13,15 +14,93 @@ import AppearanceSettings from "./AppearanceSettings";
 import { applyAppearance } from "../lib/theme";
 
 /** 設定頁的標籤（SPEC §16.1） */
-export type SettingsTab = "service" | "behavior" | "semantic" | "media" | "python" | "look";
+export type SettingsTab = "service" | "behavior" | "image" | "semantic" | "media" | "python" | "look";
 export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: "service", label: "🤖 AI 服務" },
   { id: "behavior", label: "🧠 AI 行為" },
+  { id: "image", label: "🖼 圖片與動畫" },
   { id: "semantic", label: "🔎 語意搜尋" },
   { id: "media", label: "🎤 語音與影片" },
   { id: "python", label: "🐍 Python" },
   { id: "look", label: "🎨 外觀與休息" },
 ];
+/**
+ * 套用一組免費模型（「🆓 使用免費模型」）：家教與各角色換成免費的。用上面的 AI 服務產圖時，沒有免費的產圖模型，
+ * 產圖模型留空（產圖停用）；另外填網址的產圖服務（用自己的金鑰）照舊（2026-11-26）
+ */
+export function withFreePreset(x: Settings, p: FreePreset): Settings {
+  return {
+    ...x,
+    agentModel: p.agentModel,
+    redPenModel: p.roles.redPen ?? "",
+    assessModel: p.roles.assess ?? "",
+    coverageModel: p.roles.coverage ?? "",
+    quizModel: p.roles.quiz ?? "",
+    reviewModel: p.roles.review ?? "",
+    mentorModel: p.roles.mentor ?? "",
+    imageModel: imageUsesAiService(x) ? "" : x.imageModel,
+  };
+}
+
+/**
+ * 「還原預設模型」：只換模型——家教與各角色換回預設，上面的 AI 服務的網址換回預設（預設的模型在 OpenRouter）；
+ * 產圖用上面的 AI 服務時，產圖模型也換回預設。其他設定（各服務的網址與金鑰、上限、語音、語意搜尋、Python、外觀、
+ * 休息提醒）都不動（第四次複查 P2：原本整份設定換回預設，自己架的服務的網址、金鑰、上限都被清掉，儲存時還刪掉那些金鑰）。
+ * 金鑰跟著網址：原本是別家的網址時清掉金鑰（subagent 第三輪 P2）；同意只有原本就是預設網址（不管結尾斜線）才保留
+ */
+export function withDefaultModels(x: Settings): Settings {
+  // 產圖原本是不是用上面的 AI 服務：換網址之前判斷（自己架在 OpenRouter 的產圖服務，換了之後會像是「用上面的」）
+  const imageFollowed = imageUsesAiService(x);
+  const next: Settings = {
+    ...withBaseUrl(x, DEFAULT_SETTINGS.baseUrl),
+    apiKey: isDefaultEndpoint(x.baseUrl) ? x.apiKey : "",
+    // 只差結尾的斜線也是同一個服務：同意和金鑰一樣保留（第五次複查 P3）
+    aiConsent: x.aiConsent && isDefaultEndpoint(x.baseUrl),
+    agentModel: DEFAULT_SETTINGS.agentModel,
+    redPenModel: DEFAULT_SETTINGS.redPenModel,
+    assessModel: DEFAULT_SETTINGS.assessModel,
+    coverageModel: DEFAULT_SETTINGS.coverageModel,
+    quizModel: DEFAULT_SETTINGS.quizModel,
+    reviewModel: DEFAULT_SETTINGS.reviewModel,
+    mentorModel: DEFAULT_SETTINGS.mentorModel,
+  };
+  // 產圖原本用上面的 AI 服務：產圖模型與格式換回預設（預設的產圖模型在 OpenRouter，要用 OpenRouter 的格式；第五次複查 P2）。
+  // 自己架的（包括剛好架在 OpenRouter 的）照舊
+  return imageFollowed ? { ...next, imageModel: DEFAULT_SETTINGS.imageModel, imageFormat: DEFAULT_SETTINGS.imageFormat } : next;
+}
+
+/** 比對網址：去掉前後空白與結尾的斜線 */
+const normUrl = (u: string | undefined) => (u ?? "").trim().replace(/\/+$/, "");
+
+/**
+ * 換上面的 AI 服務的網址（手動改網址、一鍵連結 OpenRouter、還原預設模型共用；第五、六次複查 P2）：
+ * 語音辨識、朗讀、產圖原本跟著上面的服務的（網址空白，或填成和上面一樣），網址留空，照樣跟著新的網址；金鑰跟著網址一起清。
+ * 不這樣做的話，填成和舊網址一樣的欄位會被當成「另外的服務」（沒有自己的金鑰與同意而停用），
+ * 自己架在新網址的服務反而會被當成「用上面的」。自己架的（網址和上面不一樣）不動；只差結尾的斜線不算換網址
+ */
+export function withBaseUrl(x: Settings, url: string): Settings {
+  if (normUrl(url) === normUrl(x.baseUrl)) return { ...x, baseUrl: url };
+  const follow = <U extends "asrUrl" | "ttsUrl" | "imageUrl", K extends "asrKey" | "ttsKey" | "imageKey">(on: boolean, u: U, k: K) =>
+    on && (x[u] ?? "").trim() ? { [u]: "", [k]: "" } : {};
+  return {
+    ...x,
+    ...follow(asrUsesAiService(x), "asrUrl", "asrKey"),
+    ...follow(ttsUsesAiService(x), "ttsUrl", "ttsKey"),
+    ...follow(imageUsesAiService(x), "imageUrl", "imageKey"),
+    baseUrl: url,
+  };
+}
+
+/**
+ * 瀏覽器開發模式的一鍵連結（從 OpenRouter 授權頁回來，App.tsx）：金鑰一定是 OpenRouter 的，網址換回預設（withBaseUrl：
+ * 跟著上面的服務照樣跟著）。原本就是 OpenRouter（只差結尾斜線也算）而且有同意：同意改綁新網址，不再問一次
+ * （第八次複查 P3：原本同意紀錄還綁著 …/v1/，網址換成 …/v1，下次用 AI 又問）；原本是別家：同意要重來
+ */
+export function withOpenRouterKey(cur: Settings, key: string): Settings {
+  const keep = isDefaultEndpoint(cur.baseUrl) && hasAiConsent(cur);
+  return { ...withBaseUrl(cur, DEFAULT_SETTINGS.baseUrl), apiKey: key, aiConsent: keep, consentBaseUrl: keep ? DEFAULT_SETTINGS.baseUrl : undefined };
+}
+
 /** 上次看的標籤（記在這台裝置） */
 const TAB_KEY = "wb.settingsTab.v1";
 export function loadSettingsTab(): SettingsTab {
@@ -100,18 +179,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
     }
   };
   const applyFree = (p: FreePreset) => {
-    setS((x) => ({
-      ...x,
-      agentModel: p.agentModel,
-      redPenModel: p.roles.redPen ?? "",
-      assessModel: p.roles.assess ?? "",
-      coverageModel: p.roles.coverage ?? "",
-      quizModel: p.roles.quiz ?? "",
-      reviewModel: p.roles.review ?? "",
-      mentorModel: p.roles.mentor ?? "",
-      // 沒有免費的產圖模型：留空，產圖功能停用
-      imageModel: "",
-    }));
+    setS((x) => withFreePreset(x, p));
     setFreeAsk(null);
     setFreeMsg("已套用免費模型，按「儲存」後生效。");
   };
@@ -124,7 +192,8 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
       const key = await connectOpenRouter();
       if (key) {
         // 一鍵連結的金鑰一定是 OpenRouter：網址改回預設
-        setS((x) => ({ ...x, apiKey: key, baseUrl: DEFAULT_SETTINGS.baseUrl, aiConsent: x.baseUrl === DEFAULT_SETTINGS.baseUrl ? x.aiConsent : false }));
+        // 跟著上面的語音辨識、朗讀、產圖照樣跟著（withBaseUrl；第六次複查 P2）
+        setS((x) => ({ ...withBaseUrl(x, DEFAULT_SETTINGS.baseUrl), apiKey: key, aiConsent: isDefaultEndpoint(x.baseUrl) ? x.aiConsent : false }));
         setConnectMsg({ ok: true, text: "已取得你的 OpenRouter 金鑰。按「儲存」後生效。" });
       }
     } catch (e) {
@@ -138,8 +207,24 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
     await cancelDesktop();
   };
   const up = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((x) => ({ ...x, [k]: v }));
-  // 換了 API 網址（資料會送到別的服務）就要重新同意
-  const setBaseUrl = (url: string) => setS((x) => ({ ...x, baseUrl: url, aiConsent: url === props.settings.baseUrl ? hasAiConsent(props.settings) : false }));
+  // 換了 API 網址（資料會送到別的服務）就要重新同意；金鑰跟著網址：網址真的變了就清掉金鑰，不把原本服務的金鑰
+  // 帶到新的服務（讀模型清單、之後的 AI 請求；2026-11-26 複查 P2，和其他服務的 changeServiceUrl 一樣）
+  /**
+   * 這次開始編輯 API 網址欄時的網址（游標進入欄位時記下，離開時清掉）：誰跟著上面的服務照它判斷。
+   * 一個字一個字打，打到一半剛好和某個自己架的服務一樣，不會把它當成跟著上面而清掉（subagent P3）；
+   * 同一個視窗裡之前改過網址、之後剛設好的服務，照最新的設定判斷，不拿打開視窗時的網址（第七次複查 P2）
+   */
+  const baseAnchor = useRef<string | null>(null);
+  const setBaseUrl = (url: string) =>
+    setS((x) => ({
+      // 跟著上面的語音辨識、朗讀、產圖照樣跟著新的網址（withBaseUrl；第六次複查 P2）
+      ...withBaseUrl({ ...x, baseUrl: baseAnchor.current ?? x.baseUrl }, url),
+      // 只差結尾的斜線算同一個服務：金鑰、同意都照草稿裡的（和 withBaseUrl、還原預設模型一樣）。網址真的變了才清：
+      // 同意保留使用者在草稿裡的選擇（第七次複查 P2：原本讀回打開視窗前的同意，剛取消的勾選又被恢復）；
+      // 換回原本的網址也不自動恢復同意，要自己再勾
+      apiKey: normUrl(url) !== normUrl(x.baseUrl) ? "" : x.apiKey,
+      aiConsent: normUrl(url) === normUrl(x.baseUrl) ? x.aiConsent : false,
+    }));
   // 免費模式：家教 agent 用的是免費模型（對話視窗顯示「🆓 免費模式」）
   const save = () => {
     // 匯入片段數量、Rerank 數量（至少匯入片段數量 + 1）、並行數調回範圍內（SPEC §12.8）
@@ -171,9 +256,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
             type="button"
             className="btn small"
             onClick={() => {
-              const keepConsent = s.aiConsent && s.baseUrl === DEFAULT_SETTINGS.baseUrl;
-              // 外觀不算模型，保留目前選的
-              setS({ ...DEFAULT_SETTINGS, apiKey: s.apiKey, aiConsent: keepConsent, theme: s.theme, fontSize: s.fontSize });
+              setS(withDefaultModels(s));
             }}
           >
             還原預設模型
@@ -215,7 +298,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
             <li>次數限制：{FREE_LIMIT_TEXT}。家教每一輪約呼叫 3～10 次，所以一天大約可以問 5～15 輪；開啟嚴格模式會用得更快。</li>
             <li>隱私：部分免費模型的供應商會保留你送出的內容，甚至拿去訓練模型。請不要在白板或對話中寫姓名、學校、電話等個人資料。</li>
             <li>速度：免費模型通常比較慢，家教回一輪可能要半分鐘到一分鐘以上。</li>
-            <li>不能用的功能：AI 產圖、AI 美化、AI 微調（沒有免費的產圖模型）；用上面的 AI 服務的朗讀 API（改用系統語音；自己架的朗讀服務照常）。請 AI 重新標註、紅筆、口試等其他功能照常可用。</li>
+            <li>不能用的功能：用上面的 AI 服務的 AI 產圖、AI 美化、AI 微調（沒有免費的產圖模型；另外填網址的產圖服務照常）；用上面的 AI 服務的朗讀 API（改用系統語音；自己架的朗讀服務照常）。請 AI 重新標註、紅筆、口試等其他功能照常可用。</li>
           </ul>
           <p className="muted small">之後可以按「還原預設模型」換回付費模型。</p>
         </Modal>
@@ -273,8 +356,13 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
             </label>
             <label>
               API 網址
-              <input value={s.baseUrl} onChange={(e) => setBaseUrl(e.target.value.trim())} />
-              <span className="muted small">換成別的服務時，需要重新同意把內容送過去。</span>
+              <input
+                value={s.baseUrl}
+                onFocus={() => (baseAnchor.current = s.baseUrl)}
+                onBlur={() => (baseAnchor.current = null)}
+                onChange={(e) => setBaseUrl(e.target.value.trim())}
+              />
+              <span className="muted small">換成別的服務時，金鑰會清掉（要填那個服務的金鑰），也要重新同意把內容送過去。</span>
             </label>
             <label className="inline-check">
               <input type="checkbox" checked={s.aiConsent} onChange={(e) => up("aiConsent", e.target.checked)} /> 我同意把題目、白板內容與對話送到上面的 AI 服務處理
@@ -283,15 +371,11 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
               家教 agent 模型（需要能讀圖，最好支援 tools）
               <input value={s.agentModel} onChange={(e) => up("agentModel", e.target.value.trim())} />
             </label>
-            <label>
-              產圖模型
-              <input value={s.imageModel} placeholder="（空白：不使用 AI 產圖）" onChange={(e) => up("imageModel", e.target.value.trim())} />
-            </label>
             <div className="free-row">
               <button type="button" className="btn small" disabled={freeBusy || !isDefaultEndpoint(s.baseUrl)} onClick={() => void askFree()} title={isDefaultEndpoint(s.baseUrl) ? "一次套用整組免費模型" : "只有 OpenRouter 有免費模型"}>
                 {freeBusy ? "查詢免費模型中…" : "🆓 使用免費模型"}
               </button>
-              <span className="muted small">不用儲值也能用，但有次數限制（{FREE_LIMIT_TEXT}），而且不能用 AI 產圖。</span>
+              <span className="muted small">不用儲值也能用，但有次數限制（{FREE_LIMIT_TEXT}），而且不能用上面 AI 服務的產圖（自己架的產圖服務照常）。</span>
               {freeMsg && <span className="ok-text small">{freeMsg}</span>}
             </div>
             <details className="role-models" open={!!(s.redPenModel || s.assessModel || s.coverageModel || s.quizModel || s.reviewModel || s.mentorModel)}>
@@ -375,6 +459,9 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
             <label className="inline-check">
               <input type="checkbox" checked={s.pubchem !== false} onChange={(e) => up("pubchem", e.target.checked)} /> 允許用化合物名稱查詢結構（PubChem，只送出化合物名稱）
             </label>
+          </div>
+          <div className="form" role="tabpanel" id="settings-panel-image" aria-labelledby="settings-tab-image" hidden={tab !== "image"}>
+            <ImageSettings s={s} up={up} />
           </div>
           <div className="form" role="tabpanel" id="settings-panel-semantic" aria-labelledby="settings-tab-semantic" hidden={tab !== "semantic"}>
             <SemanticSettings s={s} up={up} />
