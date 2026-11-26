@@ -215,8 +215,11 @@ const MAX_REVIEW_REJECTS = 3;
 const MAX_STEP_EDITS = 2;
 /** 每一輪最多呼叫幾次畫圖類工具（避免 agent 為了完美一直重畫，學生等太久） */
 const MAX_DRAW_CALLS = 4;
-/** 每一輪最多做幾次動畫（含重畫；做動畫比較花時間，SPEC §11.3） */
-export const MAX_ANIM_CALLS = 2;
+/**
+ * 每一輪最多做幾次動畫（含重畫；做動畫比較花時間，SPEC §11.3）。不算進 MAX_DRAW_CALLS
+ * （2026-11-26 使用者：2 次太少，跑一下就卡住 → 10 次；動畫原本也算進 4 次的畫圖，只改這裡會在第 5 次被擋）
+ */
+export const MAX_ANIM_CALLS = 10;
 
 // ---------------------------------------------------------------------------
 // 工具定義
@@ -830,7 +833,8 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
       if (errors.length) return { ok: false, content: `錯誤：旁白（narration）的格式不對，這次沒有畫、不算次數：\n- ${errors.join("\n- ")}`, summary: "畫圖失敗：旁白格式" };
     }
   }
-  if (name === "draw_figure" || name === "draw_chem" || name === "generate_image" || name === "annotate_image" || name === "edit_image") {
+  const animated = name === "draw_figure" && isAnimatedSpec(specArg(args.spec));
+  if (!animated && (name === "draw_figure" || name === "draw_chem" || name === "generate_image" || name === "annotate_image" || name === "edit_image")) {
     turn.drawCalls = (turn.drawCalls ?? 0) + 1;
     if (turn.drawCalls > MAX_DRAW_CALLS) {
       return {
@@ -840,7 +844,7 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
       };
     }
   }
-  if (name === "draw_figure" && isAnimatedSpec(specArg(args.spec))) {
+  if (animated) {
     turn.animCalls = (turn.animCalls ?? 0) + 1;
     if (turn.animCalls > MAX_ANIM_CALLS) {
       return {

@@ -721,8 +721,14 @@ code,
   white-space: nowrap;
   font-size: calc(14px * var(--font-scale));
 }
-.tb:hover:not(:disabled) {
+.tb:hover:not(:disabled):not(.disabled) {
   background: var(--accent-soft);
+}
+/* 用 <label> 做的工具列按鈕（🖼 插入圖片：包住選檔的 <input>）停用時，和 button:disabled 一樣變淡
+   （2026-11-26 使用者回報：AI 工作中左右的按鈕都變淡，只有它照舊） */
+.tb.disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 .tb.bold {
   font-weight: 800;
@@ -1787,6 +1793,17 @@ input.big {
 }
 .form .row input {
   flex: 1;
+}
+/* 讀取聲音、模型清單後的選單（SemanticSettings.tsx 的 ListPick）：名稱很長時不要把欄位擠掉 */
+.form .row .list-pick {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+}
+/* 「清單上沒有這個聲音／模型」：自己一行，排在那一行的最後（不把讀取按鈕擠到下一行） */
+.form .row .list-missing {
+  flex-basis: 100%;
+  order: 1;
 }
 .free-row {
   display: flex;

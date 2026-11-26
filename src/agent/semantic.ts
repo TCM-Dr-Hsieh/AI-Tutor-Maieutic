@@ -184,6 +184,8 @@ export function httpEmbed(cfg: Pick<SemanticConfig, "baseUrl" | "model" | "apiKe
 /** 服務上的模型清單（設定頁用） */
 export async function listEmbeddingModels(baseUrl: string, apiKey?: string): Promise<string[]> {
   const res = await fetch(`${baseUrl.replace(/\/$/, "")}/models`, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}, redirect: "error" });
+  // 錯誤的回應不當成空清單（2026-11-26 第一次複查 P3）
+  if (!res.ok) throw new Error(`服務回應 ${res.status}`);
   const json = (await res.json()) as { data?: Array<{ id?: string }> };
   return (json.data ?? []).map((m) => String(m.id ?? "")).filter(Boolean);
 }

@@ -9,9 +9,9 @@ import { listRerankModels } from "../agent/rerank";
 import { httpProofread, PROOF_SAMPLE, PROOF_TIMEOUT_MS, VOICE_CONTEXT } from "../agent/voiceServices";
 import { isFreeModel } from "../lib/freeModels";
 import { asrUsesAiService, DEFAULT_ALIGN_MODEL, DEFAULT_SETTINGS, ttsFreeBlocked, ttsRate, ttsUsesAiService, type Settings } from "../lib/settings";
-import { httpSpeech, listSpeechVoices, pickSystemVoice, systemVoices } from "../lib/tts";
+import { httpSpeech, listSpeechModels, listSpeechVoices, pickSystemVoice, systemVoices } from "../lib/tts";
 import { describeTtsTest, parseTtsTest, runTtsTest, TTS_FREE_MODE, TTS_NOT_TESTED, ttsReady } from "../lib/ttsTest";
-import { useModelList, type Msg, type Up } from "./SemanticSettings";
+import { ListPick, useModelList, type Msg, type Up } from "./SemanticSettings";
 import { stopSound } from "../lib/soundGate";
 
 export default function VoiceSettings(props: { s: Settings; up: Up }) {
@@ -61,7 +61,11 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[] | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
   const [busy, setBusy] = useState(false);
-  const apiVoices = useModelList(() => listSpeechVoices(aiService ? s.baseUrl : url, s.ttsModel.trim(), aiService ? s.apiKey || undefined : s.ttsKey || undefined));
+  /** 讀清單用的網址與金鑰：網址空白時用上面的 AI 服務與它的金鑰；換了任何一個，讀到的清單就不顯示（要重新讀） */
+  const listBase = aiService ? s.baseUrl : url;
+  const listKey = aiService ? s.apiKey || undefined : s.ttsKey || undefined;
+  const apiVoices = useModelList(() => listSpeechVoices(listBase, s.ttsModel.trim(), listKey), JSON.stringify([listBase, listKey ?? "", s.ttsModel.trim()]), "聲音");
+  const apiModels = useModelList(() => listSpeechModels(listBase, listKey), JSON.stringify([listBase, listKey ?? ""]));
   useEffect(() => {
     let alive = true;
     void systemVoices().then((v) => alive && setVoices(v));
@@ -212,23 +216,24 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
           </label>
           <label>
             模型
-            <input value={s.ttsModel} placeholder={DEFAULT_SETTINGS.ttsModel} onChange={(e) => up("ttsModel", e.target.value.trim())} />
+            <span className="row">
+              <input value={s.ttsModel} placeholder={DEFAULT_SETTINGS.ttsModel} onChange={(e) => up("ttsModel", e.target.value.trim())} />
+              <ListPick list={apiModels.models} value={s.ttsModel} onPick={(v) => up("ttsModel", v)} label="從清單選朗讀模型" />
+              <button type="button" className="btn small" onClick={() => void apiModels.read()} disabled={!aiService && !url}>
+                讀取模型清單
+              </button>
+            </span>
+            {apiModels.msg && <span className="warn small">{apiModels.msg.text}</span>}
           </label>
           <label>
             聲音
             <span className="row">
-              <input list="tts-voices" value={s.ttsVoice} placeholder={DEFAULT_SETTINGS.ttsVoice} onChange={(e) => up("ttsVoice", e.target.value.trim())} />
+              <input value={s.ttsVoice} placeholder={DEFAULT_SETTINGS.ttsVoice} onChange={(e) => up("ttsVoice", e.target.value.trim())} />
+              <ListPick list={apiVoices.models} value={s.ttsVoice} onPick={(v) => up("ttsVoice", v)} label="從清單選聲音" what="聲音" />
               <button type="button" className="btn small" onClick={() => void apiVoices.read()} disabled={!aiService && !url}>
                 讀取聲音清單
               </button>
             </span>
-            {apiVoices.models && (
-              <datalist id="tts-voices">
-                {apiVoices.models.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            )}
             {apiVoices.msg && <span className="warn small">{apiVoices.msg.text}</span>}
           </label>
           <label>
@@ -244,7 +249,8 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
               ] as const
             ).map(([voiceKey, noteKey], i) => (
               <span className="row" key={voiceKey}>
-                <input list="tts-voices" value={s[voiceKey]} placeholder={`第 ${i + 2} 個聲音（空白＝不用）`} onChange={(e) => up(voiceKey, e.target.value.trim())} />
+                <input value={s[voiceKey]} placeholder={`第 ${i + 2} 個聲音（空白＝不用）`} onChange={(e) => up(voiceKey, e.target.value.trim())} />
+                <ListPick list={apiVoices.models} value={s[voiceKey]} onPick={(v) => up(voiceKey, v)} label={`從清單選第 ${i + 2} 個聲音`} what="聲音" />
                 <input value={s[noteKey]} placeholder="描述，例如：成熟男聲" onChange={(e) => up(noteKey, e.target.value)} />
               </span>
             ))}
@@ -298,6 +304,7 @@ function AlignSettings(props: { s: Settings; up: Up }) {
   const { s, up } = props;
   const url = (s.alignUrl ?? "").trim();
   const external = !!url && !isLocalUrl(url);
+  const models = useModelList(() => listRerankModels(url), url);
   return (
     <fieldset className="speech-subgroup">
       <legend>動畫旁白的逐字時間：對齊服務（選填）</legend>
@@ -308,7 +315,14 @@ function AlignSettings(props: { s: Settings; up: Up }) {
       {url && (
         <label>
           模型
-          <input value={s.alignModel} placeholder={DEFAULT_ALIGN_MODEL} onChange={(e) => up("alignModel", e.target.value.trim())} />
+          <span className="row">
+            <input value={s.alignModel} placeholder={DEFAULT_ALIGN_MODEL} onChange={(e) => up("alignModel", e.target.value.trim())} />
+            <ListPick list={models.models} value={s.alignModel} onPick={(v) => up("alignModel", v)} label="從清單選對齊模型" />
+            <button type="button" className="btn small" onClick={() => void models.read()}>
+              讀取模型清單
+            </button>
+          </span>
+          {models.msg && <span className="warn small">{models.msg.text}</span>}
         </label>
       )}
       {external && (
@@ -331,7 +345,10 @@ function AsrServiceSettings(props: { s: Settings; up: Up }) {
   const url = (s.asrUrl ?? "").trim();
   const aiService = asrUsesAiService(s);
   const external = !aiService && !isLocalUrl(url);
-  const models = useModelList(() => (aiService ? listRerankModels(s.baseUrl, s.apiKey || undefined) : listRerankModels(url, s.asrKey || undefined)));
+  const models = useModelList(
+    () => (aiService ? listRerankModels(s.baseUrl, s.apiKey || undefined) : listRerankModels(url, s.asrKey || undefined)),
+    JSON.stringify(aiService ? [s.baseUrl, s.apiKey ?? ""] : [url, s.asrKey ?? ""]),
+  );
   return (
     <fieldset className="speech-group">
       <legend>語音辨識服務（語音輸入、AI 看影片共用）</legend>
@@ -342,18 +359,12 @@ function AsrServiceSettings(props: { s: Settings; up: Up }) {
       <label>
         模型
         <span className="row">
-          <input list="asr-models" value={s.asrModel} placeholder={`空白＝${DEFAULT_SETTINGS.asrModel}`} onChange={(e) => up("asrModel", e.target.value.trim())} />
+          <input value={s.asrModel} placeholder={`空白＝${DEFAULT_SETTINGS.asrModel}`} onChange={(e) => up("asrModel", e.target.value.trim())} />
+          <ListPick list={models.models} value={s.asrModel} onPick={(v) => up("asrModel", v)} label="從清單選語音辨識模型" />
           <button type="button" className="btn small" onClick={() => void models.read()}>
             讀取模型清單
           </button>
         </span>
-        {models.models && (
-          <datalist id="asr-models">
-            {models.models.map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
-        )}
         {models.msg && <span className="warn small">{models.msg.text}</span>}
       </label>
       {aiService ? (
@@ -385,7 +396,7 @@ function ProofSettings(props: { s: Settings; up: Up }) {
   const { s, up } = props;
   const url = (s.proofUrl ?? "").trim();
   const external = !!url && !isLocalUrl(url);
-  const models = useModelList(() => listRerankModels(url, s.proofKey || undefined));
+  const models = useModelList(() => listRerankModels(url, s.proofKey || undefined), JSON.stringify([url, s.proofKey ?? ""]));
   const [msg, setMsg] = useState<Msg>(null);
   const [busy, setBusy] = useState(false);
 
@@ -426,18 +437,12 @@ function ProofSettings(props: { s: Settings; up: Up }) {
           <label>
             模型（建議用 instruct 的模型；大一點的模型改得比較準）
             <span className="row">
-              <input list="proof-models" value={s.proofModel} placeholder="例如 qwen_qwen3-4b-instruct-2507" onChange={(e) => up("proofModel", e.target.value.trim())} />
+              <input value={s.proofModel} placeholder="例如 qwen_qwen3-4b-instruct-2507" onChange={(e) => up("proofModel", e.target.value.trim())} />
+              <ListPick list={models.models} value={s.proofModel} onPick={(v) => up("proofModel", v)} label="從清單選校稿模型" />
               <button type="button" className="btn small" onClick={() => void models.read()} disabled={!url}>
                 讀取模型清單
               </button>
             </span>
-            {models.models && (
-              <datalist id="proof-models">
-                {models.models.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            )}
             {models.msg && <span className="warn small">{models.msg.text}</span>}
           </label>
           <label>

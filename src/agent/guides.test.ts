@@ -72,7 +72,8 @@ describe("做動畫要先讀指引", () => {
     inContext = true;
     const second = await executeTool("draw_figure", { spec: SPEC, caption: "動畫" }, h, turn);
     expect(second.ok).toBe(true);
-    expect([turn.drawCalls, turn.animCalls, h.saved.length]).toEqual([1, 1, 1]);
+    // 動畫只算動畫的次數，不算進每輪 4 次的畫圖（2026-11-26）
+    expect([turn.drawCalls, turn.animCalls, h.saved.length]).toEqual([undefined, 1, 1]);
   });
 
   it("靜態圖不用讀指引", async () => {

@@ -375,11 +375,24 @@ export async function listSpeechVoices(baseUrl: string, model: string, apiKey?: 
   const headers = apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined;
   const openrouter = /openrouter\.ai/i.test(base);
   const res = await fetch(openrouter ? `${base}/audio/speech/models/${model.split("/").map(encodeURIComponent).join("/")}` : `${base}/audio/voices`, { headers, redirect: "error" });
-  if (!res.ok) throw new Error(`讀不到聲音清單（${res.status}）`);
+  if (!res.ok) throw new Error(`服務回應 ${res.status}`);
   const json = (await res.json()) as Record<string, unknown>;
   const data = (json.data ?? json) as Record<string, unknown>;
   const raw = (data.supported_voices ?? data.voices ?? json.voices ?? (Array.isArray(json.data) ? json.data : [])) as unknown[];
   return raw.map((v) => (typeof v === "string" ? v : String((v as Record<string, unknown>)?.id ?? (v as Record<string, unknown>)?.name ?? (v as Record<string, unknown>)?.voice_id ?? ""))).filter(Boolean);
+}
+
+/**
+ * 朗讀服務的模型清單（設定頁用，2026-11-26 使用者）：OpenRouter 讀朗讀模型的清單（/audio/speech/models，只列朗讀的模型；
+ * /models 有幾百個聊天模型）；其他服務讀 /models（自己架的 Qwen3-TTS 也有）
+ */
+export async function listSpeechModels(baseUrl: string, apiKey?: string): Promise<string[]> {
+  const base = baseUrl.replace(/\/+$/, "");
+  const openrouter = /openrouter\.ai/i.test(base);
+  const res = await fetch(openrouter ? `${base}/audio/speech/models` : `${base}/models`, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined, redirect: "error" });
+  if (!res.ok) throw new Error(`服務回應 ${res.status}`);
+  const json = (await res.json()) as { data?: unknown };
+  return (Array.isArray(json.data) ? json.data : []).map((m) => String((m as Record<string, unknown> | null)?.id ?? "")).filter(Boolean);
 }
 
 /** 系統語音：照名字找；沒有指定（或找不到）時挑中文（台灣）的，微軟的線上自然語音優先 */

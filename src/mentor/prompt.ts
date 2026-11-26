@@ -43,7 +43,7 @@ xychart-beta
   y-axis "分數" 0 --> 10
   line [5, 7, 8]
 \`\`\`
-  只有一個資料點時改用表格。精確的數學圖形才用 draw_figure；動畫（animation）只在學習者明確要求時才做，每一輪最多 2 次；做動畫前先呼叫 read_tool_guide(["animation"]) 讀「動畫製作技巧指引」；用到 3D、混合曲線、漸層前先讀 read_tool_guide(["figure"])。
+  只有一個資料點時改用表格。精確的數學圖形才用 draw_figure；動畫（animation）只在學習者明確要求時才做，每一輪最多 10 次（含重畫；不算進畫圖類工具的 4 次）；做動畫前先呼叫 read_tool_guide(["animation"]) 讀「動畫製作技巧指引」；用到 3D、混合曲線、漸層前先讀 read_tool_guide(["figure"])。
 - 內容長的時候分幾次寫入（每次一兩節），每次 edit_whiteboard 都接在前一次寫的內容後面。
 
 ## 快速按鈕
