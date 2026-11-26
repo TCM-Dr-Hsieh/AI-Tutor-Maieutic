@@ -25,7 +25,16 @@
 ```
 
 - **沒有自己的伺服器**：所有 AI 請求從使用者的裝置直接送到 OpenRouter（或使用者填的服務），資料存在本機。
-- **瀏覽器開發模式**（`npm run dev`）與桌面版共用同一套程式，差別只在儲存（OPFS 或實際檔案）與金鑰（localStorage 或認證管理員）。
+- **瀏覽器開發模式**（`npm run dev`）與桌面版共用同一套前端程式，但下面幾件事走不同的路。實機驗收時要用桌面版測：
+
+| 項目 | 桌面版 | 瀏覽器開發模式 |
+|---|---|---|
+| 儲存 | 實際檔案（`storage/tauri.ts`） | OPFS（`storage/opfs.ts`），目錄結構相同 |
+| 金鑰 | Windows 認證管理員（`lib/secrets.ts` → Rust `secrets.rs`） | 跟著設定存在 localStorage |
+| 一鍵連結 OpenRouter | 本機回呼網址 `http://localhost:<隨機埠>/callback`，由 Rust 的 `oauth_*` 指令接住（`lib/openrouterConnect.ts` 的 `connectDesktop`） | 授權頁導回這一頁，`App.tsx` 啟動時呼叫 `finishBrowserConnect` 完成 |
+| PDF 匯出 | WebView2 PrintToPdf 直接存檔（Rust 的 `print_to_pdf`），失敗時改開系統列印視窗（`export/print.ts`） | 系統列印視窗（`window.print()`） |
+| 關窗存檔 | 攔住關窗，等補存完成才關（`app/closeGuard.ts` 的 `guardClose`）；存檔失敗或逾時，問使用者要不要直接關閉 | 頁面隱藏或離開時存（`visibilitychange`、`pagehide`；`SessionView`、`MentorView`、`ChapterHome` 各自掛） |
+| 自我測試 | 環境變數 `AI_TUTOR_SELFTEST`（§7） | 沒有 |
 
 ## 2. 資料夾
 
@@ -59,9 +68,9 @@
 
 ### 3.2 一刷（白板＋AI 家教）：`src/app/SessionView.tsx`
 
-- **打開**：`session/attempts.ts` 的 `openAttempt` 讀 `note.md`、`chat.json`、`history.json` 等；壞掉的檔案先備份再救（`writeBackup`）。
+- **打開**：`session/attempts.ts` 的 `openAttemptAt`（照這一刷的資料夾路徑；學習包的一刷、快速學習的筆記、總導師都用）讀 `note.md`、`chat.json`、`history.json` 等；壞掉的檔案先備份再救（`writeBackup`）。
 - **白板**：`editor/board.ts` 的 `BoardController` 包 CodeMirror。每一行記是誰寫的；每次 AI 的修改是一個 diff 點，可以復原。
-- **存檔**：`saveAttempt`，排進 `storage/saveQueue.ts` 的 `enqueueSave`，同一個資料夾的寫入依序進行。關窗前 `app/saveEverything.ts` 等所有存檔完成。
+- **存檔**：`saveAttemptAt`，排進 `storage/saveQueue.ts` 的 `enqueueSave`，同一個資料夾的寫入依序進行。關窗前 `app/saveEverything.ts` 等所有存檔完成。
 - **送出訊息** → `agent/loop.ts` 的 `runAgentTurn(opts)`：
   - 系統提示：`agent/sessionPrompt.ts` 的 `buildSystemPrompt`（教學筆記、經典題目、快速學習各有模組），送出前用 `systemFor` 把佔位符（例如每輪上限）換成設定的數字。
   - 工具清單：`agent/tools.ts` 的 `toolsForMode(mode, opts)`。
@@ -69,15 +78,26 @@
   - 上下文太大時：`agent/context.ts` 修剪舊的工具結果，`agent/summarize.ts` 把舊對話摘要。
   - 模型支援原生工具呼叫時用原生的，不支援時用 JSON 協定（`runNative`／`runJson`）。
 
-### 3.3 AI 請求：`src/agent/openrouter.ts`
+### 3.3 AI 請求：各服務的送出入口與取消方式
 
-- `postJson`：所有 POST 都經過它。不跟隨重新導向；429、5xx 自動重試；送出前呼叫 `guard()`（撤回同意、換了設定就不送）。
-- `chatCompletion`（對話）、`generateImage`（產圖；OpenRouter 或 OpenAI 格式）、`transcribeAudio`（語音辨識）。
-- 「設定改了就停」的保護在幾個地方：
-  - 主要的 AI 服務：`App.tsx` 的 `connect` 給的 `guard`；
-  - 語音辨識、校稿、朗讀、對齊：`attach/voiceGuard.ts`；
-  - 向量服務、Rerank：`session/indexJobs.ts`；
-  - 產圖：`app/figureAi.ts` 的 `whileImagesAllowed`（看 `imageTarget` 的 rev）。
+各服務有各自的送出入口，不是全部經過同一個函式。共同的規則：
+- 送出內容的請求一律不跟隨重新導向（`redirect: "error"`）。
+- 正式送出學習資料、對話、錄音的請求：外部服務要先同意。
+  - 例外：設定頁的「測試連線」「測試校稿」「測試 Rerank」只送內建的範例句（不是學習資料），直接呼叫同一個送出函式，不檢查同意。
+- 撤回同意或換了服務：之後的請求不送，送到一半的不採用（能中止的就中止）。
+
+| 服務 | 送出入口 | 取消、停止的方式 |
+|---|---|---|
+| 主要的 AI 服務：家教、各角色、總導師、走主服務的語音辨識、走主服務的產圖 | `agent/openrouter.ts` 的 `postJson`：`chatCompletion`、`generateImage`、`transcribeAudio`。429、5xx 自動重試 | `LlmConfig.signal`：按停止時中止。`guard`：送出前（每次重試也是）、結果要用之前（`ensureActive`）檢查；撤回同意、換網址或金鑰就丟出錯誤。由 `App.tsx` 的 `connect` 給。<br>**走主服務的語音辨識**另外接 `voiceGuard` 的語音辨識版本與中止訊號：撤回同意時，送到一半的請求立刻中止（`attach/browser.ts` 的 `transcribeWav`） |
+| 產圖（主服務或另外填網址的服務都一樣） | 走 `postJson`；另外的服務把連線換成它的網址與金鑰（`app/figureAi.ts` 的 `imageConnection`） | 主連線的 `guard`，**一律**再加 `whileImagesAllowed`：產圖設定（`imageTarget`：網址、金鑰、格式、模型、同意）改過就不送、不用 |
+| 自訂語音辨識、LLM 校稿 | `agent/voiceServices.ts` 的 `httpTranscribe`、`httpProofread` | `attach/voiceGuard.ts`：每種服務一個「設定版本」，給 `allowed()`（送出前檢查）與 `signal`（設定改了立刻中止送到一半的請求） |
+| 朗讀 | `lib/tts.ts` 的 `fetchSpeech` | 同上（`voiceGuard` 的朗讀版本） |
+| 動畫旁白的逐字時間（對齊、語音辨識） | `narration/words.ts` 的 `requestAlignment`、`requestAsrWords` | 同上（對齊、語音辨識版本） |
+| 向量服務 | `agent/semantic.ts` 的 `httpEmbed` | `session/indexJobs.ts`：設定版本，`allowed()` 加上 `AbortSignal.any` 合併的中止訊號 |
+| LLM Rerank | `agent/rerank.ts` 的 `httpRerankScore` | 同上（Rerank 另外一個版本） |
+| 讀模型清單、聲音清單（不帶內容的 GET） | 各模組的 `listXxx`（例如 `listImageModels`、`listSpeechModels`、`listRerankModels`） | 不用同意；換了網址或金鑰，畫面上的清單就不顯示（`useModelList` 的 source） |
+
+新增一個會送資料出去的服務：比照這張表，選一種「設定版本」機制接上（語音類放 `voiceGuard`，其他可以參考 `indexJobs`），並寫測試確認撤回同意時送到一半的請求會停。
 
 ### 3.4 AI 讀資料：虛擬檔案系統
 
@@ -111,7 +131,7 @@
 | 要做的事 | 改哪裡 |
 |---|---|
 | **加一個設定** | `lib/settings.ts`：`Settings` 加欄位、`DEFAULT_SETTINGS` 給預設，需要的話加一個取值函式收進範圍。<br>設定頁：對應的元件。<br>SPEC §16.1 的設定頁說明。<br>是**金鑰**的話另外：`secrets.ts` 的 `KEY_PAIRS`、`secrets.rs` 的 `ALLOWED`，以及 `saveSettings` 不寫進設定的那一行。 |
-| **加一個 AI 工具** | `agent/tools.ts`：`TOOL_DEFS` 加定義；`toolsForMode` 決定哪些模式提供；`runTool` 裡的 `case` 實作。<br>要改白板或存檔的，透過 `WhiteboardHost` 加方法，再在 `SessionView` 的 `makeHost` 實作。<br>要寫進白板的工具，記得加到嚴格模式的審查清單 `REVIEW_TOOLS`。 |
+| **加一個 AI 工具** | `agent/tools.ts`：`TOOL_DEFS` 加定義；`toolsForMode` 決定哪些模式提供；`runTool` 裡的 `case` 實作。<br>要改白板或存檔的，透過 `WhiteboardHost` 加方法，再在 `SessionView` 的 `makeHost` 實作。<br>**會改白板的工具要做兩個判斷**：<br>**一、要不要計次**（會改白板就要）：兩端都要接，漏掉一端，「一步一步」「教我下一段」每輪最多改白板 2 次（`MAX_STEP_EDITS`）的限制就會失效：<br>　① `executeTool` 裡的 `modifies`：事前檢查；<br>　② `runTool` 裡用 `countEdit(...)` 包住結果：成功、而且真的改了白板（`modified`）才計數。<br>　**例外：同一輪重裁剛放上的那張圖**（`insert_image_region` 帶 `replace_path`，`recropThisTurn`）兩端都不算：用滿兩次之後還能重裁，另有自己的上限（同一張最多 2 次，`MAX_RECROPS`；SPEC §11.5）。不要把這個例外拿掉。<br>**二、內容要不要審查**（嚴格模式，`REVIEW_TOOLS`）：AI 產生的內容要審（寫字、畫圖、產圖、標註、Python 結果、裁切）。原始教材或學生自己的東西不審（從講義插入的原圖、對話附件的圖、影片），但照樣計次（SPEC §12.4）。<br>會畫圖、產圖的工具，另外決定要算進哪一個每輪上限（`DRAW_TOOLS`、`IMAGE_TOOLS`，或是動畫）。要先讀指引的，在 `agent/guides.ts` 的 `requiredGuides` 登記。 |
 | **加一篇工具指引** | `agent/guides/xxx.md` 加內容，`agent/guides.ts` 的 `GUIDES` 登記，`requiredGuides` 決定哪個工具要先讀。<br>指引原文不要寫會變的數字：有沒有載入是拿原文比對的。即時的狀態寫在 `tools.ts` 的 `guideStatus`。 |
 | **改系統提示** | 家教：`agent/sessionPrompt.ts`（教學筆記、經典題目、快速學習）。<br>題目模式的舊 prompt：`agent/prompt.ts`。<br>總導師：`mentor/prompt.ts`。<br>要用設定的數字時寫佔位符（`{{畫圖上限}}` 等，`agent/roundLimits.ts`）。 |
 | **改學習包格式** | SPEC §5 → `pack/types.ts`、`pack/validate.ts` → `skills/ai-tutor-skill/`（`scripts/validate_pack.py` 要同步）→ `tests/skill/`（pytest）。 |
@@ -134,7 +154,10 @@
 
 - **不要跑 Prettier**：專案沒有 Prettier 設定，格式化工具會改寫整個檔案。
 - **用 Python 改檔會變 CRLF**：Windows 上 `open(..., "w")` 會把換行轉成 CRLF，要加 `newline=""`。在 bash 的 heredoc 裡寫 `\n`，到檔案裡常會變成真的換行；有反斜線的內容用 Edit 工具或另寫腳本檔。
-- **瀏覽器開發模式的資料會不見**：內建瀏覽器的 OPFS 會被清空。用主控台的 `__aiTutorDev.importZipFromUrl(url)` 重新匯入 `playground/` 的測試學習包。
+- **瀏覽器開發模式的資料會不見**：內建瀏覽器的 OPFS 會被清空。用主控台的 `__aiTutorDev.importZipFromUrl(url)` 重新匯入測試學習包。
+  - `playground/` 不進版本控制，剛複製下來的專案沒有測試包：先準備一份學習包 ZIP（用 `skills/ai-tutor-skill/` 做一份，或從別的電腦複製），放在 `playground/` 底下。
+  - 開發伺服器會直接提供專案資料夾裡的檔案，例如 `__aiTutorDev.importZipFromUrl("/playground/test-pack/dist/xxx.zip")`。
+  - 執行後會開匯入視窗、先檢查格式，還要按確認才會寫入（和手動選檔匯入一樣）。
 - **CodeMirror 量不到 margin**：白板上的區塊（圖、公式、紅筆旁註）間距要用外層的 padding，不能用 margin，不然下面的字會點不準（`editor/livePreview.ts` 的 `outerBlock`、`editor/remeasure.ts`）。
 - **金鑰、同意都綁網址**：任何會改網址的地方，都要想到金鑰（`changeServiceUrl`／`withBaseUrl`）和同意（`aiConsent`＋`consentBaseUrl`）。
 - **設定改了要能停**：新增一個會送資料出去的服務，要比照第 3.3 節，給它一個「設定版本」：撤回同意或換了服務時，送到一半的請求要停，晚回來的結果不用。
