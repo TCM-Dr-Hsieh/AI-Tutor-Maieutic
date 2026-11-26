@@ -189,11 +189,12 @@ describe("App 的產圖走哪個服務", () => {
     expect(fa.canGenerate).toBe(true);
     const prompt = await fa.expandPrompt("心臟", "生物");
     await fa.generate(prompt, PNG);
-    expect(sent.map((x) => [x.url, auth(x)])).toEqual([
+    // 送出對話前會先查一次上面的 AI 服務的模型清單（GET，不帶內容）：這裡只看送出內容的請求
+    expect(sent.filter((x) => !x.url.endsWith("/models")).map((x) => [x.url, auth(x)])).toEqual([
       ["https://openrouter.ai/api/v1/chat/completions", "Bearer main-key"],
       ["http://127.0.0.1:7860/v1/images/edits", undefined],
     ]);
-    expect(json(sent[0]).model).toBe("tutor");
+    expect(json(sent.find((x) => x.url.endsWith("/chat/completions"))!).model).toBe("tutor");
   });
 
   it("用上面的 AI 服務（網址空白）：產圖照舊送到主 API、OpenRouter 格式", async () => {

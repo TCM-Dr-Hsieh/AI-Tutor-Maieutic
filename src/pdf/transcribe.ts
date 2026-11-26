@@ -79,7 +79,7 @@ export function transcribeMessages(imageDataUrl: string, ctx: TranscribeContext)
 }
 
 export async function transcribePage(llm: LlmConfig, model: string, imageDataUrl: string, ctx: TranscribeContext): Promise<string> {
-  const res = await chatCompletion(llm, { model, temperature: 0.1, max_tokens: 8000, messages: transcribeMessages(imageDataUrl, ctx) });
+  const res = await chatCompletion(llm, { model, temperature: 0.1, messages: transcribeMessages(imageDataUrl, ctx) });
   ensureActive(llm);
   const out = cleanTranscript(res.message.content ?? "");
   if (!out) throw new Error("AI 沒有轉出文字");

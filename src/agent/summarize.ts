@@ -39,7 +39,6 @@ export function makeSummarizer(llm: LlmConfig, model: string) {
         },
       ],
       temperature: 0.2,
-      max_tokens: 2500,
     });
     ensureActive(llm);
     const text = (res.message.content ?? "").trim();

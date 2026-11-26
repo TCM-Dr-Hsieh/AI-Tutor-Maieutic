@@ -3,7 +3,7 @@ import SemanticSettings from "./SemanticSettings";
 import VoiceSettings from "./VoiceSettings";
 import ImageSettings from "./ImageSettings";
 import Modal from "./Modal";
-import { aiAccessChanged, BREAK_RANGE, breakConfig, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, asrUsesAiService, hasAiConsent, imageUsesAiService, isDefaultEndpoint, isFreeSetup, ttsUsesAiService, MAX_STEPS_RANGE, maxSteps, PYTHON_RUNS_RANGE, PYTHON_TIMEOUT_RANGE, pythonMaxRuns, pythonTimeout, READ_LIMIT_RANGE, readLimit, rerankConcurrency, rerankCount, semanticTopK, type Settings } from "../lib/settings";
+import { aiAccessChanged, BREAK_RANGE, breakConfig, CONTEXT_LIMIT_RANGE, contextLimit, DEFAULT_SETTINGS, asrUsesAiService, hasAiConsent, imageUsesAiService, isDefaultEndpoint, isFreeSetup, ttsUsesAiService, MAX_STEPS_RANGE, MAX_TOKENS_RANGE, maxSteps, maxTokens, PYTHON_RUNS_RANGE, PYTHON_TIMEOUT_RANGE, pythonMaxRuns, pythonTimeout, READ_LIMIT_RANGE, readLimit, rerankConcurrency, rerankCount, semanticTopK, type Settings } from "../lib/settings";
 import PythonSettings from "../python/PythonSettings";
 import ConfirmDialog from "../app/ConfirmDialog";
 import { t } from "../i18n";
@@ -233,6 +233,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
       freeMode: isFreeSetup(s),
       readLimit: readLimit(s),
       contextLimit: contextLimit(s),
+      maxTokens: maxTokens(s),
       maxSteps: maxSteps(s),
       pythonTimeout: pythonTimeout(s),
       pythonMaxRuns: pythonMaxRuns(s),
@@ -453,6 +454,18 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
                   value={s.contextLimit}
                   onChange={(e) => up("contextLimit", Number(e.target.value) || DEFAULT_SETTINGS.contextLimit)}
                   onBlur={() => up("contextLimit", contextLimit(s))}
+                />
+              </label>
+              <label title="所有語言模型（家教、總導師、各角色、摘要、PDF 轉錄…）每次回應最多寫幾個 token（另外填網址的 LLM 校稿、LLM Rerank 用那個服務的預設）；會思考的模型連思考的部分一起算。這是上限，模型沒寫那麼多就不會多花錢；但 OpenRouter 會先保留最多可能用到的費用，餘額不多時可以調低。模型清單查得到時，實際上限不超過「模型上下文 − 上下文壓縮門檻」與模型每次最多能輸出的量。回應被截斷時會提示怎麼調。">
+                每次回應最多幾個 token
+                <input
+                  type="number"
+                  min={MAX_TOKENS_RANGE.min}
+                  max={MAX_TOKENS_RANGE.max}
+                  step={1000}
+                  value={s.maxTokens}
+                  onChange={(e) => up("maxTokens", Number(e.target.value) || DEFAULT_SETTINGS.maxTokens)}
+                  onBlur={() => up("maxTokens", maxTokens(s))}
                 />
               </label>
             </div>

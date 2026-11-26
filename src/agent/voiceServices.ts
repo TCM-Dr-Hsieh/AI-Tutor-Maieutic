@@ -288,6 +288,8 @@ export async function httpProofread(
     res = await fetch(`${cfg.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeader(cfg.apiKey) },
+      // 不送 max_tokens：用服務的預設（剩下的上下文）。送設定的 25,000 時，vLLM 這類服務遇到上下文小的校稿模型
+      // （輸入 + max_tokens 超過模型的最大長度）會直接拒絕（subagent P2）；截斷看 finish_reason 就偵測得到
       body: JSON.stringify({ model: cfg.model, messages: proofMessages(context, asr) }),
       signal: opts.signal,
       redirect: "error",
@@ -301,8 +303,10 @@ export async function httpProofread(
     const msg = errorText(json);
     throw new VoiceServiceError(`校稿服務回傳錯誤 ${res.status}${msg ? `：${msg}` : ""}`);
   }
-  const content = (json.choices as Array<{ message?: { content?: string } }> | undefined)?.[0]?.message?.content ?? "";
-  const out = parseProofread(content);
+  const choice = (json.choices as Array<{ message?: { content?: string }; finish_reason?: string }> | undefined)?.[0];
+  // 寫到上限被截斷：只有前半段，不能拿來取代辨識結果（呼叫的人改用原本的辨識結果；複查 P2）
+  if (choice?.finish_reason === "length") throw new VoiceServiceError("校稿模型的回應被截斷了（寫到服務的上限）");
+  const out = parseProofread(choice?.message?.content ?? "");
   if (!out) throw new VoiceServiceError("校稿模型沒有回傳文字");
   const n = chars(asr).length;
   if (chars(out).length > Math.max(n * 3, n + 60)) throw new VoiceServiceError("校稿模型回的內容比辨識結果長太多");

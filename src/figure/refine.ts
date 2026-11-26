@@ -11,7 +11,6 @@ export async function refinePrompt(llm: LlmConfig, model: string, original: stri
   const res = await chatCompletion(llm, {
     model,
     temperature: 0.5,
-    max_tokens: 1500,
     messages: [
       { role: "system", content: SYSTEM },
       { role: "user", content: `科目：${subject}\n原始 prompt：${original || "（沒有記錄）"}\n圖說：${caption}\n要修改：${request}` },
@@ -51,7 +50,6 @@ export async function refinePromptFromImage(llm: LlmConfig, model: string, image
   const res = await chatCompletion(llm, {
     model,
     temperature: 0.4,
-    max_tokens: 1500,
     messages: [
       { role: "system", content: IMAGE_SYSTEM },
       {

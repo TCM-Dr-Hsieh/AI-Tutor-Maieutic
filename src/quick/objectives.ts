@@ -69,7 +69,6 @@ export async function draftObjectives(llm: LlmConfig, model: string, input: Draf
     const res = await chatCompletion(llm, {
       model,
       temperature: 0.3,
-      max_tokens: 2000,
       messages: [
         { role: "system", content: system },
         { role: "user", content: user },

@@ -1468,7 +1468,7 @@ export default function SessionView(props: SessionViewProps) {
   // 對話框最下面的上下文用量（SPEC §12.8）：下一輪一開始就會送出的量（估算）
   const histNow = historyFrom(chat);
   const usage = historyUsage(histNow, summary);
-  const caps = cachedModelCapabilities(ai.settings.baseUrl, ai.settings.agentModel);
+  const caps = cachedModelCapabilities(ai.settings.baseUrl, ai.settings.agentModel, ai.apiKey ?? ai.settings.apiKey);
   const boardNow = boardTokens || estimateTokens(attRef.current?.markdown ?? "");
   const contextStatus: ContextStatus = {
     used: ctxBase ? ctxBase.fixed + ctxBase.scratchpad + usage.summary + usage.history + boardNow : null,

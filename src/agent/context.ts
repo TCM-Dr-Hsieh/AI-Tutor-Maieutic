@@ -8,7 +8,7 @@
  * - 要另外標記才快取的模型（Claude 等），在固定內容與對話歷史的結尾加快取標記。
  */
 import type { ChatMsg, ContentPart } from "./openrouter";
-import { READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
+import { clampMaxTokens, READ_LIMIT_RANGE, readLimit, type Settings } from "../lib/settings";
 
 /** 對話歷史至少保留幾輪、一次移掉幾輪 */
 export const HISTORY_MIN = 8;
@@ -28,6 +28,31 @@ export const CONTEXT_LIMIT_RANGE = { min: 16000, max: 2000000 } as const;
 export function effectiveLimit(setting: number | undefined, modelContext?: number): number {
   const s = Number.isFinite(setting) && setting! > 0 ? setting! : CONTEXT_LIMIT_DEFAULT;
   return modelContext ? Math.min(s, Math.floor(modelContext * 0.8)) : s;
+}
+
+/**
+ * 每次回應實際送出的上限（max_tokens；2026-11-27）：設定的「每次回應最多幾個 token」；模型的上下文長度查得到時，
+ * 不超過「模型上下文 − 有效門檻」（輸入最多到門檻，輸入加輸出才不會超過模型的上下文；有些服務超過就直接回錯誤）；
+ * 模型每次最多能輸出的量（maxOutput）查得到時也不超過它（很多 128k 的模型只能輸出 8k、16k；subagent P2）。
+ * 家教安排對話歷史時預留給回答的空間也是這個數字
+ */
+/** 送出前估算請求大小時留的餘裕（模型上下文的比例）：估算是用字數算的，不是模型真正的 token */
+export const OUTPUT_MARGIN = 0.05;
+
+/**
+ * 這次組好的請求之外，模型的上下文還剩多少給回答（複查 P2）：模型上下文 − 訊息與工具定義的估算 − 餘裕。
+ * 白板一改，同一步會附改前、改後兩份白板，輸入可能超過壓縮門檻，只照門檻算的上限會讓輸入加輸出超過模型的上下文
+ */
+export function roomForOutput(modelContext: number, messages: ChatMsg[], tools?: unknown): number {
+  const prompt = estimateMessages(messages) + (tools ? estimateTokens(JSON.stringify(tools)) : 0);
+  return modelContext - prompt - Math.ceil(modelContext * OUTPUT_MARGIN);
+}
+
+export function outputTokens(setting: number | undefined, contextSetting: number | undefined, modelContext?: number, maxOutput?: number): number {
+  const s = clampMaxTokens(setting);
+  // 有效門檻最多是模型上下文的 80%，所以至少留兩成給輸出
+  const room = modelContext ? Math.min(s, modelContext - effectiveLimit(contextSetting, modelContext)) : s;
+  return maxOutput ? Math.min(room, maxOutput) : room;
 }
 
 /** 每次讀取最多佔有效門檻的幾成（字數照 token 算：中文一字約一 token） */

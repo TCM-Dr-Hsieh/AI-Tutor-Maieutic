@@ -82,7 +82,9 @@ describe("HTTP 打分（OpenAI 相容的 /chat/completions）", () => {
 
   it("第二輪複查：家教、總導師等主要的 AI 請求（共用的 postJson）也不跟隨重新導向；連不上時說明要填最終網址並重新同意", async () => {
     const calls: RequestInit[] = [];
-    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      // 送出對話前會先查一次模型清單：不算進來
+      if (url.endsWith("/models")) return Response.json({ data: [] });
       calls.push(init);
       if (init.redirect === "error") throw new TypeError("Failed to fetch");
       return new Response(JSON.stringify({ choices: [{ message: { content: "送到轉址後的網址了" } }] }));

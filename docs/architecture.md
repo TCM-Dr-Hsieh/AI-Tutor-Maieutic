@@ -99,6 +99,8 @@
 
 新增一個會送資料出去的服務：比照這張表，選一種「設定版本」機制接上（語音類放 `voiceGuard`，其他可以參考 `indexJobs`），並寫測試確認撤回同意時送到一半的請求會停。
 
+**回應長度**：`chatCompletion` 不要自己寫 `max_tokens`。沒寫的話，它照連線設定裡的「每次回應最多幾個 token」送（`LlmConfig.maxTokens`，由 `connect` 給；照模型清單的上下文長度與輸出上限收小，見 `context.ts` 的 `outputTokens`；沒查過的模型先查一次 `GET /models`，同時送出的等同一次查詢，連不上時下一次再查），回應被截斷時丟出說明。只有設定頁的「測試連線」指定 1。送出前也照這次請求的大小收小（`roomForOutput`）。另外填網址的 LLM 校稿（`httpProofread`）、LLM Rerank 不送 `max_tokens`（用服務的預設；校稿送大的上限，vLLM 遇到上下文小的模型會拒絕）；校稿被截斷時不採用。測試的假 API 要回應 `GET /models`（回空的清單就好），不然它會用掉排好的第一個回應。
+
 ### 3.4 AI 讀資料：虛擬檔案系統
 
 - `agent/vfs.ts`：AI 用 `list`、`read`、`search` 讀東西，路徑像 `/course/...`、`/this/attachments/...`。

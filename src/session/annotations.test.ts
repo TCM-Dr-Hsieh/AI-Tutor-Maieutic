@@ -170,7 +170,8 @@ describe("紅筆批改員（AI 呼叫以假的 API 代替）", () => {
       .fn()
       .mockResolvedValueOnce(reply(JSON.stringify({ marks: [{ type: "cross", severity: "major", line: 1, quote: "負負得負啦", comment: "再想想" }, { type: "check", line: 2, quote: "例子", comment: "" }] })))
       .mockResolvedValueOnce(reply('```json\n{"marks":[{"type":"cross","severity":"major","line":1,"quote":"負負得負","comment":"再想想"}]}\n```'));
-    vi.stubGlobal("fetch", fetch);
+    // 送出對話前會先查一次模型清單（每次回應的上限要看模型能輸出多少）：回空的清單，不佔用排好的回應、不算次數
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => (String(url).endsWith("/models") ? Promise.resolve(Response.json({ data: [] })) : fetch(url, init as never)));
     const out = await runRedPenReview(llm, "m", input(blame([["負負得負", "typing"], ["舉個例子", "typing"]])), { runId: "r", now: "t", newId });
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(out.marks.map((m) => `${m.type}:${m.quote}`)).toEqual(["check:例子", "cross:負負得負"]);

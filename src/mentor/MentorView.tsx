@@ -651,7 +651,7 @@ export default function MentorView(props: MentorViewProps) {
   const aiNow = props.ai;
   const histNow = historyOf(chat);
   const usage = historyUsage(histNow, summary);
-  const caps = cachedModelCapabilities(aiNow.settings.baseUrl, roleModel(aiNow.settings, "mentor"));
+  const caps = cachedModelCapabilities(aiNow.settings.baseUrl, roleModel(aiNow.settings, "mentor"), aiNow.apiKey ?? aiNow.settings.apiKey);
   const ctxNow = mentorContext({ guideToc: guideToc(GUIDE) });
   const fixed = estimateTokens(`${mentorSystemPrompt()}\n${ctxNow.text}\n${ctxNow.ack}`);
   const boardNow = boardTokens || estimateTokens(attRef.current?.markdown ?? "");

@@ -42,6 +42,8 @@ export interface Settings {
   readLimit: number;
   /** 上下文壓縮門檻（token，SPEC §12.8）：有效門檻 = min(這個值, 模型上下文長度 × 80%) */
   contextLimit: number;
+  /** 每次回應最多幾個 token（SPEC §12.8）：所有語言模型的呼叫共用；實際送出的見 agent/context.ts 的 outputTokens */
+  maxTokens: number;
   /** Python 資料分析（SPEC §12.9）：每次執行的時間上限（秒） */
   pythonTimeout: number;
   /** Python 資料分析：每輪對話最多執行幾次 */
@@ -175,6 +177,7 @@ export const DEFAULT_SETTINGS: Settings = {
   mentorModel: "",
   readLimit: 12000,
   contextLimit: 128000,
+  maxTokens: 25000,
   pythonTimeout: 60,
   pythonMaxRuns: 8,
   speechMode: "browser",
@@ -546,6 +549,16 @@ export const CONTEXT_LIMIT_RANGE = { min: 16000, max: 2000000 } as const;
 export function contextLimit(s: Settings): number {
   const n = Number(s.contextLimit);
   return Number.isFinite(n) && n > 0 ? Math.min(CONTEXT_LIMIT_RANGE.max, Math.max(CONTEXT_LIMIT_RANGE.min, Math.round(n))) : DEFAULT_SETTINGS.contextLimit;
+}
+
+/** 每次回應最多幾個 token：範圍 1000～100000；打錯、空白、0 用預設（SPEC §12.8） */
+export const MAX_TOKENS_RANGE = { min: 1000, max: 100000 } as const;
+export function clampMaxTokens(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.min(MAX_TOKENS_RANGE.max, Math.max(MAX_TOKENS_RANGE.min, Math.round(n))) : DEFAULT_SETTINGS.maxTokens;
+}
+export function maxTokens(s: Settings): number {
+  return clampMaxTokens(s.maxTokens);
 }
 
 /** 舊版的設定欄位改名：mentorToolLimit → readLimit */

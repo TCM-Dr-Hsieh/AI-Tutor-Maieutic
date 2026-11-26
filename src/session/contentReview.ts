@@ -134,7 +134,6 @@ export async function reviewContent(llm: LlmConfig, model: string, req: ReviewRe
     const res = await chatCompletion(llm, {
       model,
       temperature: 0.1,
-      max_tokens: 4000,
       messages: [
         { role: "system", content: systemPrompt(req) },
         { role: "user", content: userContent(req) },

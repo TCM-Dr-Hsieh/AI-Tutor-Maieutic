@@ -68,7 +68,8 @@ describe("涵蓋度", () => {
       .fn()
       .mockResolvedValueOnce(reply('{"objectives":[{"objective":1,"level":"full","lines":[1]}]}'))
       .mockResolvedValueOnce(reply(JSON.stringify({ objectives: objectives.map((_, i) => ({ objective: i + 1, level: "none", aiTaught: i === 2, lines: [], missing: "缺" })) })));
-    vi.stubGlobal("fetch", fetch);
+    // 送出對話前會先查一次模型清單（每次回應的上限要看模型能輸出多少）：回空的清單，不佔用排好的回應、不算次數
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => (String(url).endsWith("/models") ? Promise.resolve(Response.json({ data: [] })) : fetch(url, init as never)));
     const items = await runCoverageCheck(llm, "m", { language: "zh-TW", lectureTitle: "講", objectives, lectureBody: "講義", blame: blame([["我寫的", "typing"], ["AI 舉的例子", "agent"]]) });
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(items[2].aiTaught).toBe(true);

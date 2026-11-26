@@ -144,7 +144,8 @@ describe("快速學習的筆記（白板頁）", () => {
       expect(model).toBe("coverage");
       return Response.json({ error: { message: "涵蓋度服務出錯" } }, { status: 400 });
     });
-    vi.stubGlobal("fetch", fetch);
+    // 送出對話前會先查一次模型清單（每次回應的上限要看模型能輸出多少）：回空的清單，不佔用排好的回應、不算次數
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => (String(url).endsWith("/models") ? Promise.resolve(Response.json({ data: [] })) : fetch(url, init as never)));
     const settings = { ...DEFAULT_SETTINGS, redPenModel: "red", coverageModel: "coverage" };
     const { handle } = mount(store, chapter, note, {
       hasKey: true,

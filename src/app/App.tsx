@@ -12,7 +12,7 @@ import ConsentDialog from "../components/ConsentDialog";
 import SettingsDialog, { withOpenRouterKey } from "../components/SettingsDialog";
 import { LlmError } from "../agent/openrouter";
 import { t } from "../i18n";
-import { aiAccessChanged, effectiveApiKey, hasAiConsent, loadDevKey, loadSettings, saveSettings, semanticConfig, type Settings } from "../lib/settings";
+import { aiAccessChanged, contextLimit, effectiveApiKey, hasAiConsent, loadDevKey, loadSettings, maxTokens, saveSettings, semanticConfig, type Settings } from "../lib/settings";
 import { cancelPackIndex, restartPackIndex, setCurrentSemantic } from "../session/indexJobs";
 import { applyAppearance } from "../lib/theme";
 import { keysToStore, loadSettingsWithKey, storeKey } from "../lib/secrets";
@@ -981,15 +981,16 @@ export default function App() {
           throw new LlmError("AI 設定已變更或已撤回同意，已停止送出。");
         }
       };
-      return { settings: s, llm: { apiKey, baseUrl: s.baseUrl, signal, guard } };
+      // 每次回應最多幾個 token：所有角色都從這裡拿連線（chatCompletion 照這個送；2026-11-27）
+      return { settings: s, llm: { apiKey, baseUrl: s.baseUrl, signal, guard, maxTokens: maxTokens(s), contextLimit: contextLimit(s) } };
     },
     [ensureConsent],
   );
 
   const hasKey = !!effectiveApiKey(settings, devKey);
   const ai: AiAccess = useMemo(
-    () => ({ hasKey, settings, connect, openSettings: () => setDialog({ kind: "settings" }) }),
-    [hasKey, settings, connect],
+    () => ({ hasKey, apiKey: effectiveApiKey(settings, devKey), settings, connect, openSettings: () => setDialog({ kind: "settings" }) }),
+    [hasKey, settings, devKey, connect],
   );
 
   const sessionSupport = {

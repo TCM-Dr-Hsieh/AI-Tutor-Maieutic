@@ -127,7 +127,6 @@ export function makeFigureAi(ai: AiAccess, purpose: string, currentImage: () => 
       const res = await chatCompletion(llm, {
         model: settings.agentModel,
         temperature: 0.6,
-        max_tokens: 800,
         messages: [
           {
             role: "system",

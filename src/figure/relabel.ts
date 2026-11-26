@@ -36,7 +36,6 @@ export async function relabelImage(llm: LlmConfig, model: string, imageDataUrl: 
     const res = await chatCompletion(llm, {
       model,
       temperature: 0.2,
-      max_tokens: 6000,
       messages: [
         { role: "system", content: SYSTEM },
         {

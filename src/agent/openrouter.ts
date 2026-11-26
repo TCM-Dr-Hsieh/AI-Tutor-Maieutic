@@ -3,6 +3,8 @@
  * 玩家自備金鑰，請求直接從玩家裝置送出。
  */
 import { DATA_POLICY_MESSAGE, FREE_QUOTA_MESSAGE, isFreeModel } from "../lib/freeModels";
+import { clampMaxTokens } from "../lib/settings";
+import { outputTokens, roomForOutput } from "./context";
 
 /** cache_control：要另外標記才快取的模型（例如 Claude）用，標在固定內容的結尾（SPEC §12.8） */
 export type ContentPart =
@@ -42,6 +44,10 @@ export interface LlmConfig {
    * 多一個標頭瀏覽器就擋下；X-Title 是給 OpenRouter 看的。複查 P2）
    */
   bareHeaders?: boolean;
+  /** 設定的「每次回應最多幾個 token」（沒有帶用預設）：chatCompletion 沒有指定 max_tokens 時照這個送（2026-11-27） */
+  maxTokens?: number;
+  /** 設定的上下文壓縮門檻：模型的上下文長度查得到時，用來收小送出的上限（outputTokens） */
+  contextLimit?: number;
 }
 
 /**
@@ -134,17 +140,65 @@ async function postJson(cfg: LlmConfig, path: string, body: unknown, attempt = 0
       const model = String((payload as { model?: unknown })?.model ?? "");
       throw new LlmError(isFreeModel(model) ? FREE_QUOTA_MESSAGE : "請求太頻繁或額度用完了（429），請稍後再試。", status);
     }
+    // 餘額不夠（OpenRouter 會先保留這次最多可能用到的費用，max_tokens 越大越多；2026-11-27）
+    if (status === 402) {
+      // 有送 max_tokens 的才提調低（OpenRouter 格式的產圖也送到 /chat/completions，但不送 max_tokens；subagent P3）
+      const sent = (payload as { max_tokens?: unknown } | null)?.max_tokens !== undefined;
+      const lower = sent ? "，或到「設定 → AI 行為」調低「每次回應最多幾個 token」" : "";
+      throw new LlmError(`餘額不夠（402）：請到服務的網站儲值${lower}。（服務的說明：${err?.message ?? text.slice(0, 300)}）`, status);
+    }
     throw new LlmError(`API 錯誤 ${status}：${err?.message ?? text.slice(0, 300)}`, status);
   }
   return json;
 }
 
+/** 正在查的模型清單：同時送出的請求（例如評分時紅筆與涵蓋度一起跑）等同一次查詢（subagent P2） */
+const capsPending = new Map<string, Promise<ModelCaps | undefined>>();
+
+/**
+ * 模型能力：查過的直接用；清單拿到了、但裡面沒有這個模型的，不再重查；其他的查一次（只送 GET /models，不帶內容）。
+ * 連不上、被中止時不記，下一次再查（subagent P2：原本先記成查過，第一次失敗之後整個 App 開著期間都不收小）
+ */
+async function capsOnce(cfg: LlmConfig, model: string): Promise<ModelCaps | undefined> {
+  const key = capsKey(cfg, model);
+  if (capsCache.has(key) || capsMissing.has(key)) return capsCache.get(key);
+  let pending = capsPending.get(key);
+  if (!pending) {
+    pending = modelCapabilities(cfg, model).finally(() => capsPending.delete(key));
+    capsPending.set(key, pending);
+  }
+  return pending;
+}
+
+/**
+ * 對話。沒有指定 max_tokens 時照設定的「每次回應最多幾個 token」送：模型清單查得到的話，不超過「模型上下文 − 壓縮門檻」
+ * 與模型每次最多能輸出的量（outputTokens；沒查過的模型先查一次），也不超過這次組好的請求之外剩下的上下文（roomForOutput：
+ * 白板一改，同一步會附改前、改後兩份白板，輸入可能超過壓縮門檻；複查 P2）。這樣送出的回應寫到上限被截斷（finish_reason: length）時
+ * 丟出說明。指定了 max_tokens 的（測試連線的 1）照指定、不查、不檢查截斷
+ */
 export async function chatCompletion(cfg: LlmConfig, body: Record<string, unknown>): Promise<CompletionResult> {
-  const json = await postJson(cfg, "/chat/completions", body);
+  const auto = body.max_tokens === undefined;
+  const caps = auto ? await capsOnce(cfg, String(body.model ?? "")) : undefined;
+  let max = auto ? outputTokens(cfg.maxTokens, cfg.contextLimit, caps?.contextLength, caps?.maxOutput) : Number(body.max_tokens);
+  if (auto && caps?.contextLength) max = Math.max(1, Math.min(max, roomForOutput(caps.contextLength, (body.messages ?? []) as ChatMsg[], body.tools)));
+  const json = await postJson(cfg, "/chat/completions", auto ? { ...body, max_tokens: max } : body);
   const choice = (json.choices as Array<Record<string, unknown>> | undefined)?.[0];
   if (!choice) throw new LlmError("API 回傳沒有任何結果");
   const message = (choice.message ?? {}) as CompletionResult["message"];
-  return { message, finishReason: (choice.finish_reason as string) ?? null, usage: json.usage as CompletionResult["usage"] };
+  const finishReason = (choice.finish_reason as string) ?? null;
+  if (auto && finishReason === "length") throw new LlmError(truncatedMessage(max, clampMaxTokens(cfg.maxTokens), caps?.maxOutput));
+  return { message, finishReason, usage: json.usage as CompletionResult["usage"] };
+}
+
+/**
+ * 回應到上限被截斷的說明（max：實際送出的上限；setting：設定值；maxOutput：模型每次最多能輸出的量）。
+ * 到了模型的輸出上限（設定剛好等於它也算；複查）調高設定沒有用，建議換模型；照設定送的建議調高；其他是上下文不夠
+ */
+function truncatedMessage(max: number, setting: number, maxOutput?: number): string {
+  const n = max.toLocaleString("en-US");
+  if (maxOutput && max >= maxOutput) return `AI 的回應寫到上限（${n} 個 token）被截斷了。這個模型每次最多只能寫這麼多：可以請 AI 分段寫，或換輸出上限更大的模型。`;
+  if (max >= setting) return `AI 的回應寫到上限（每次最多 ${n} 個 token）被截斷了。可以到「設定 → AI 行為」調高「每次回應最多幾個 token」。`;
+  return `AI 的回應寫到上限（${n} 個 token）被截斷了。這次送出的內容加上回答，只有這麼多空間在模型的上下文裡：可以到「設定 → AI 行為」調低「上下文壓縮門檻」騰出空間，或換上下文更長的模型。`;
 }
 
 /**
@@ -250,36 +304,75 @@ function toBase64(bytes: Uint8Array): string {
 }
 
 export interface ModelCaps {
-  tools: boolean;
-  images: boolean;
+  /**
+   * 能不能用原生工具呼叫。清單沒寫 supported_parameters（vLLM、LM Studio）時 undefined＝不知道，「自動」協定先用原生的；
+   * 服務用 4xx 拒絕、還沒執行任何工具時原本就會改用 JSON 協定重來（第二次複查 P2：原本缺欄位就當成不支援）
+   */
+  tools?: boolean;
+  /**
+   * 能不能看圖。模型列在清單上、但清單沒寫輸入類型時當成不能（不附圖）：猜錯「不能」只是 AI 看不到圖，
+   * 猜錯「能」會讓純文字模型的請求直接失敗（畫了圖的下一步、學生附了圖），而且沒有退路（subagent P2）
+   */
+  images?: boolean;
   /** 能直接看影片（模型清單的 input_modalities 有 video） */
   video?: boolean;
   /** 模型的上下文長度（token）；模型清單沒寫時是 undefined */
   contextLength?: number;
+  /** 模型每次最多能輸出幾個 token（OpenRouter 的 top_provider.max_completion_tokens）；沒寫時是 undefined */
+  maxOutput?: number;
 }
 
+/**
+ * 查詢結果照「網址、模型、金鑰」分（複查 P2：查清單會帶金鑰，同一個網址換了金鑰，看得到的模型可能不一樣，
+ * 例如每把金鑰能用的模型不同的代理服務）。只在記憶體裡
+ */
+const capsKey = (cfg: Pick<LlmConfig, "baseUrl" | "apiKey">, model: string) => `${cfg.baseUrl}|${model}|${cfg.apiKey ?? ""}`;
 const capsCache = new Map<string, ModelCaps>();
-
-/** 已經查過的模型能力（不送請求；還沒查過時 undefined）：對話框顯示上下文上限用 */
-export function cachedModelCapabilities(baseUrl: string, model: string): ModelCaps | undefined {
-  return capsCache.get(`${baseUrl}|${model}`);
+/** 模型清單拿到了、但裡面沒有這個模型（例如自己架的服務）：送出對話前不再重查（capsOnce） */
+const capsMissing = new Set<string>();
+/**
+ * 已經查過的模型能力（不送請求；還沒查過時 undefined）：對話框的用量列顯示上下文門檻用。
+ * 照現在的網址、模型、金鑰取（和請求用的同一份；第四次複查 P3：原本另外記一份不分金鑰的，換金鑰後、
+ * 送出下一輪之前顯示另一把金鑰的門檻，被取消的請求也會改到顯示）
+ */
+export function cachedModelCapabilities(baseUrl: string, model: string, apiKey: string | undefined): ModelCaps | undefined {
+  return capsCache.get(capsKey({ baseUrl, apiKey: apiKey ?? "" }, model));
 }
 
 /** 查詢模型能力（是否支援 tools、是否能讀圖、上下文長度）。查不到時回傳 undefined。 */
 export async function modelCapabilities(cfg: LlmConfig, model: string): Promise<ModelCaps | undefined> {
-  const key = `${cfg.baseUrl}|${model}`;
+  const key = capsKey(cfg, model);
   if (capsCache.has(key)) return capsCache.get(key);
+  // 清單裡沒有的模型（例如自己架的服務）：不再每一輪重抓整份清單（subagent P3；原本是 vfs-list-depth 記下的已知取捨）
+  if (capsMissing.has(key)) return undefined;
   cfg.guard?.();
   try {
-    const res = await fetch(`${cfg.baseUrl.replace(/\/$/, "")}/models`, { signal: cfg.signal });
-    const json = (await res.json()) as { data?: Array<{ id: string; context_length?: number; supported_parameters?: string[]; architecture?: { input_modalities?: string[] } }> };
+    // 有金鑰就帶上（開了金鑰驗證的服務，例如 vLLM，查模型清單也要；複查 P2）；GET，不帶內容。
+    // 不跟隨重新導向：帶著金鑰，和其他模型清單一樣（第二次複查 P2）
+    const res = await fetch(`${cfg.baseUrl.replace(/\/$/, "")}/models`, { signal: cfg.signal, redirect: "error", ...(cfg.apiKey ? { headers: { Authorization: `Bearer ${cfg.apiKey}` } } : {}) });
+    // 服務回錯誤：不讀內容、不記，下一次再查（第三次複查 P3：503 剛好帶了這個模型的資料，原本照用還快取起來）
+    if (!res.ok) return undefined;
+    const json = (await res.json()) as { data?: Array<{ id: string; context_length?: number; max_model_len?: number; supported_parameters?: string[]; architecture?: { input_modalities?: string[] }; top_provider?: { max_completion_tokens?: number | null } }> };
+    // 讀清單時按了停止、撤回同意、換了網址或金鑰：不採用、不記（丟出的錯誤由下面接住；第五次複查 P3：
+    // 原本照樣寫進快取，用量列改了，晚到的空清單還會記成「找不到模型」，下一輪跳過查詢）
+    ensureActive(cfg);
     const m = json.data?.find((d) => d.id === model);
-    if (!m) return undefined;
+    if (!m) {
+      // 清單真的拿到了才記（不是清單的不記，下一次再查）
+      if (Array.isArray(json.data)) capsMissing.add(key);
+      return undefined;
+    }
+    const out = m.top_provider?.max_completion_tokens;
+    // 上下文長度：OpenRouter 寫 context_length；vLLM 寫 max_model_len（自己架的 vLLM 也算得出剩下的空間，不會送超過被拒）
+    const ctx = m.context_length ?? m.max_model_len;
+    const params = m.supported_parameters;
+    const inputs = m.architecture?.input_modalities;
     const caps: ModelCaps = {
-      tools: (m.supported_parameters ?? []).includes("tools"),
-      images: (m.architecture?.input_modalities ?? []).includes("image"),
-      video: (m.architecture?.input_modalities ?? []).includes("video"),
-      contextLength: typeof m.context_length === "number" && m.context_length > 0 ? m.context_length : undefined,
+      tools: Array.isArray(params) ? params.includes("tools") : undefined,
+      images: Array.isArray(inputs) ? inputs.includes("image") : false,
+      video: Array.isArray(inputs) ? inputs.includes("video") : undefined,
+      contextLength: typeof ctx === "number" && ctx > 0 ? ctx : undefined,
+      maxOutput: typeof out === "number" && out > 0 ? out : undefined,
     };
     capsCache.set(key, caps);
     return caps;

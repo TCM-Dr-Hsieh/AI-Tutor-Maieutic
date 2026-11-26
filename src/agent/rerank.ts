@@ -88,13 +88,15 @@ export function httpRerankScore(cfg: Pick<RerankConfig, "baseUrl" | "model" | "a
     const json = (await res.json().catch((e: unknown) => {
       if ((e as Error).name === "AbortError") throw e;
       return {};
-    })) as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } | string };
+    })) as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; error?: { message?: string } | string };
     if (!res.ok) {
       const msg = typeof json.error === "string" ? json.error : json.error?.message;
       const text = `Rerank 服務回傳錯誤 ${res.status}${msg ? `：${msg}` : ""}`;
       if ([400, 401, 403, 404].includes(res.status)) throw new RerankUnavailable(text);
       return null;
     }
+    // 寫到服務的上限被截斷：分數可能只寫了一半（0.95 截成 0.9），這一段算沒有分數（第二次複查 P3）
+    if (json.choices?.[0]?.finish_reason === "length") return null;
     return parseScore(json.choices?.[0]?.message?.content ?? "");
   };
 }

@@ -7,8 +7,8 @@
  * - native：OpenAI 相容的原生 tool calling（模型支援 tools 時）。
  * - json：TCM 風格，模型每一步輸出 {thinking, action, action_input, next_step}（給不支援 tools 的模型）。
  */
-import { LlmError, chatCompletion, ensureActive, modelCapabilities, type ChatMsg, type CompletionResult, type ContentPart, type LlmConfig, type ToolCall } from "./openrouter";
-import { charsWithinTokens, effectiveLimit, estimateMessages, estimateTokens, historyKeep, needsCacheMarkers, trimToolResults, withCacheMarkers, type StepRecord } from "./context";
+import { LlmError, chatCompletion, ensureActive, modelCapabilities, type ChatMsg, type CompletionResult, type ContentPart, type LlmConfig, type ModelCaps, type ToolCall } from "./openrouter";
+import { charsWithinTokens, effectiveLimit, estimateMessages, estimateTokens, historyKeep, needsCacheMarkers, outputTokens, trimToolResults, withCacheMarkers, type StepRecord } from "./context";
 import { jsonProtocolAddendum, problemContextText, systemPrompt, turnMessageText, type ProblemContext } from "./prompt";
 import { executeTool, toolsForMode, type AgentMode, type ToolOptions, type ToolOutcome, type TurnState, type WhiteboardHost } from "./tools";
 import { fillLimits, type RoundLimits } from "./roundLimits";
@@ -199,8 +199,6 @@ function olderNoteOf(opts: RunOptions, plan: HistoryPlan): string | undefined {
 
 /** 對話歷史至少保留幾輪原文 */
 export const MIN_KEPT_TURNS = 4;
-/** 預留給模型輸出的 token */
-const OUTPUT_RESERVE = 6000;
 /** 對話歷史的預算至少這麼多（固定部分很大時也留一點） */
 const MIN_HISTORY_BUDGET = 4000;
 /**
@@ -244,7 +242,7 @@ const sizeOf = (turns: HistoryTurn[]) => turns.reduce((n, t) => n + turnTokens(t
  * - 有 memory：依預算放；超過時一次把最舊的幾輪併進摘要，降到預算的 60% 以下（最近 4 輪一定保留原文）。
  *   預算 = 有效門檻的一半 − 固定部分 − 預留的輸出。摘要失敗時只帶放得下的最近幾輪，步驟紀錄註明。
  */
-async function planHistory(opts: RunOptions, limit: number, fixed: number, push: Push): Promise<HistoryPlan> {
+async function planHistory(opts: RunOptions, limit: number, fixed: number, push: Push, caps?: ModelCaps): Promise<HistoryPlan> {
   const all = opts.history;
   if (!opts.memory) {
     const keep = historyKeep(all.length);
@@ -253,7 +251,9 @@ async function planHistory(opts: RunOptions, limit: number, fixed: number, push:
   const { start, summary: current } = summaryStart(all, opts.memory.summary);
   let summary = current;
   const kept = all.slice(start);
-  const budget = Math.max(MIN_HISTORY_BUDGET, Math.floor(limit / 2) - fixed - OUTPUT_RESERVE);
+  // 預留給回答的：和每一步實際送出的上限一樣（設定的「每次回應最多幾個 token」；2026-11-27，原本固定 6000）
+  const reserve = outputTokens(opts.llm.maxTokens, opts.llm.contextLimit, caps?.contextLength, caps?.maxOutput);
+  const budget = Math.max(MIN_HISTORY_BUDGET, Math.floor(limit / 2) - fixed - reserve);
   if (sizeOf(kept) <= budget) return { summary, kept, omitted: 0 };
   let fold = 0;
   while (kept.length - fold > MIN_KEPT_TURNS && sizeOf(kept.slice(fold)) > budget * 0.6) fold++;
@@ -461,7 +461,7 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
   const turn: TurnState = { mode: opts.mode, boardEdits: 0, ...toolOptions(opts), modelVideo: caps?.video === true };
   const limit = effectiveLimit(opts.contextLimit, caps?.contextLength);
   const startBoard = opts.host.getMarkdown();
-  const plan = await planHistory(opts, limit, fixedTokens(opts, startBoard), push);
+  const plan = await planHistory(opts, limit, fixedTokens(opts, startBoard), push, caps);
   const ctx: Ctx = { supportsImages, push, actions, limit, cache: needsCacheMarkers(opts.model), startBoard, plan };
   if (protocol === "json") {
     const reply = await runJson(opts, turn, ctx);
@@ -538,7 +538,6 @@ async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<T
       tool_choice: last ? { type: "function", function: { name: "reply" } } : "auto",
       parallel_tool_calls: false,
       temperature: 0.4,
-      max_tokens: 6000,
     });
     // 撤回同意、換了網址或金鑰、按了 ⏹：這次的回應不採用（SPEC §16.4）
     ensureActive(opts.llm);
@@ -636,7 +635,6 @@ async function runJson(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<Tur
       messages: prepared.messages,
       response_format: { type: "json_object" },
       temperature: 0.4,
-      max_tokens: 6000,
     });
     ensureActive(opts.llm);
     const usage = win.received(res.usage);
