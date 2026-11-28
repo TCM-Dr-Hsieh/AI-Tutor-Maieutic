@@ -14,6 +14,7 @@
  */
 
 import { diffArrays } from "diff";
+import { hasBlockMarkers, parseBlocks } from "./markdown";
 
 export type LineOp =
   | { op: "insert"; line: number; content: string }
@@ -211,25 +212,57 @@ function normalizeOp(raw: unknown, index: number, errors: string[]): LineOp | nu
 /** 檢查 Markdown 結構，回傳問題清單（空陣列代表沒問題）。 */
 export function checkMarkdownStructure(text: string): string[] {
   const problems: string[] = [];
-  const lines = splitLines(text);
-  let fenceOpen: { line: number; marker: string } | null = null;
-  let mathOpen: number | null = null;
-  lines.forEach((raw, i) => {
-    const line = raw.trim();
-    const fence = /^(`{3,}|~{3,})/.exec(line);
-    if (fence) {
-      if (!fenceOpen) fenceOpen = { line: i + 1, marker: fence[1][0] };
-      else if (fence[1][0] === fenceOpen.marker && /^(`{3,}|~{3,})\s*$/.test(line)) fenceOpen = null;
-      return;
-    }
-    if (fenceOpen) return;
-    if (line === "$$") {
-      mathOpen = mathOpen === null ? i + 1 : null;
-    }
-  });
-  if (fenceOpen) problems.push(`第 ${(fenceOpen as { line: number }).line} 行開始的 \`\`\` 程式碼區塊沒有結束`);
-  if (mathOpen !== null) problems.push(`第 ${mathOpen} 行開始的 $$ 數學區塊沒有結束`);
+  const { fence, math } = openBlocks(text);
+  if (fence) problems.push(`第 ${fence.line} 行開始的 \`\`\` 程式碼區塊沒有結束`);
+  if (math) problems.push(`第 ${math.line} 行開始的 $$ 數學區塊沒有結束`);
   return problems;
+}
+
+/** 接在最後面的探測文字：被吞進程式碼或公式，就表示前面有沒收尾、會吞掉後面內容的區塊 */
+const PROBE = "WB-PROBE-7F3Q";
+
+/**
+ * 到最後還開著、會吞掉後面內容的區塊（第幾行、開頭那一行的縮排與記號）。照閱讀模式的解析器判斷
+ * （lib/markdown.ts：markdown-it，和白板顯示、匯出同一套；公式開頭的規則和即時預覽共用 lib/mathBlock.ts）：
+ * - 程式碼區塊：後面接一段文字，被吞進程式碼就是沒收尾。
+ * - $$ 公式：後面接一行以 $$ 結尾的文字，被吞進公式就是沒收尾（找不到結尾的 $$ 在閱讀模式只是一般文字，
+ *   但後面只要有一行以 $$ 結尾就會被配成一對，例如下一頁的公式）。
+ * 引文、清單裡沒收尾的程式碼區塊在容器結束時就結束，不會吞掉後面，不算；清單裡的 $$ 會一路往後找結尾（閱讀模式的
+ * 公式規則不看縮排），會吞掉後面，算。
+ * 2026-11-28 另一個 AI 複查 P2：原本照行掃描，不懂清單、縮排四格這些規則：清單項目同一行開頭的 ``` 認不出來，
+ * 把它的結尾當成新的開頭；縮排四格的 ``` 被當成結尾（CommonMark 不算）
+ */
+function openBlocks(raw: string): { fence: { line: number; indent: string; open: string } | null; math: { line: number; indent: string } | null } {
+  // 沒有 ```、~~~、$$ 就不會有沒收尾的區塊：不用解析
+  if (!hasBlockMarkers(raw)) return { fence: null, math: null };
+  // 先統一換行（\r\n、單獨的 \r 都換成 \n，和 markdown-it 一樣），行號和解析用同一份文字
+  // （另一個 AI 第 3 次複查 P3：原文以單獨的 \r 結尾時，接上探測文字的 \n 合成 \r\n，算出來的探測行號多一行，漏掉沒收尾的區塊）
+  const text = raw.replace(/\r\n?/g, "\n");
+  const lines = text.split("\n");
+  const at = (i: number) => ({ line: i + 1, indent: /^[ \t]*/.exec(lines[i] ?? "")![0] });
+  // 探測文字在第幾行（0 起算）：區塊的範圍（token.map）涵蓋這一行才算吞掉。不看內容有沒有探測字串：
+  // 正文剛好有這串字時會誤判（另一個 AI 第 2 次複查 P3）
+  const probeLine = lines.length + 1;
+  const covers = (t: { map: [number, number] | null }) => !!t.map && t.map[0] <= probeLine && t.map[1] > probeLine;
+  // 先看公式（公式裡的 ``` 不算程式碼；公式開頭的那一行在程式碼區塊裡時，程式碼區塊會先吞掉探測文字，這裡就不算）
+  const math = parseBlocks(`${text}\n\n${PROBE} $$`).find((t) => t.type === "math_block" && covers(t));
+  if (math?.map) return { fence: null, math: at(math.map[0]) };
+  const fence = parseBlocks(`${text}\n\n${PROBE}`).find((t) => t.type === "fence" && covers(t));
+  if (fence?.map) return { fence: { ...at(fence.map[0]), open: fence.markup }, math: null };
+  return { fence: null, math: null };
+}
+
+/**
+ * 沒收尾的 ``` 與 $$ 在最後補上結尾（PDF 轉成文字的每一頁，SPEC §11.5）：一頁轉寫出問題，
+ * 不會讓後面的內容全部變成程式碼或公式，也不會讓整批放不上白板（2026-11-28 子 agent 複查 P2）。
+ * 結尾照開頭那一行的縮排與記號（```` 包住 ``` 的照 ````）。補一個就夠：先看公式，公式沒收尾時後面全部都在公式裡
+ * （裡面的 ``` 不算）；程式碼區塊沒收尾時，裡面的 $$ 也不算
+ */
+export function closeOpenBlocks(text: string): string {
+  const { fence, math } = openBlocks(text);
+  if (math) return `${text}\n${math.indent}$$`;
+  if (fence) return `${text}\n${fence.indent}${fence.open}`;
+  return text;
 }
 
 export function applyLineOps(text: string, rawOps: unknown[]): ApplyResult {

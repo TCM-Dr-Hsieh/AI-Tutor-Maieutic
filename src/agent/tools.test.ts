@@ -43,6 +43,49 @@ describe("latexWarnings", () => {
     expect(w).toHaveLength(1);
     expect(w[0]).toContain("第 2 行");
   });
+
+  // $$ 公式區塊的開頭、結尾和白板顯示一樣（lib/mathBlock.ts；2026-11-28 子 agent 第四次複查 P2）：
+  // 原本只認整行剛好是 $$，下面兩種寫法最後那行被當成新的開頭，把後面的段落吞進去檢查，回報假的錯誤
+  it("$$\\begin{aligned} … 單獨 $$、單獨 $$ … \\end{cases}$$：顯示正常就不警告", () => {
+    for (const block of [
+      ["$$\\begin{aligned}", "a &= b \\\\", "c &= d", "\\end{aligned}", "$$"],
+      ["$$", "f = \\begin{cases}", "1 & x>0 \\\\", "0 & x\\le 0", "\\end{cases}$$"],
+    ]) {
+      const after = ["前言", ...block, "", "後面的段落 $y$", "", "$$", "z^2", "$$"].join("\n");
+      expect(latexWarnings("", after)).toEqual([]);
+    }
+  });
+
+  it("這種寫法裡真的寫錯：照樣報出來（第一行、最後一行 $$ 前面的內容也檢查）", () => {
+    const wrongInside = ["$$\\begin{aligned}", "a &= \\frac{1", "\\end{aligned}", "$$", "", "後面的段落 $y$"].join("\n");
+    const w = latexWarnings("", wrongInside);
+    expect(w).toHaveLength(1);
+    expect(w[0]).toContain("第 1 行");
+    // 錯字只在開頭那一行（$$ 後面）、只在結尾那一行（$$ 前面）：漏看那一行就抓不到
+    expect(latexWarnings("", ["$$\\frac{1{2", "x", "$$"].join("\n"))).toHaveLength(1);
+    expect(latexWarnings("", ["$$", "x", "\\frac{1$$"].join("\n"))).toHaveLength(1);
+  });
+
+  // 程式碼、公式區塊的範圍照閱讀模式的解析器（和白板顯示、結構檢查同一套；另一個 AI 第 2 次複查記下的既有差異）
+  it("清單裡、縮排四格的程式碼範例裡的 $ 不當成公式檢查", () => {
+    expect(latexWarnings("", ["- 範例：", "", "  ```js", "  const s = `$x^{2$`;", "  ```", "", "- ```sh", "  echo $x^{2$", "  ```"].join("\n"))).toEqual([]);
+    expect(latexWarnings("", ["文字", "", "    price = $x^{2$", "", "$y$"].join("\n"))).toEqual([]);
+  });
+
+  it("清單項目同一行開頭的 $$ 公式（閱讀模式是公式）照樣檢查；警告照行號排", () => {
+    const w = latexWarnings("", ["文字 $x^{2$", "", "- $$", "  \\frac{1", "  $$"].join("\n"));
+    expect(w).toHaveLength(2);
+    expect(w[0]).toContain("第 1 行");
+    expect(w[1]).toContain("第 3 行");
+    // 沒改到的公式區塊（本來就寫錯）不重複警告
+    const broken = ["$$", "\\frac{1", "$$"].join("\n");
+    expect(latexWarnings(broken, `${broken}\n新的一行`)).toEqual([]);
+  });
+
+  it("程式碼區塊照 CommonMark 結束：```` 包住 ``` 的範例裡的公式不檢查", () => {
+    const after = ["````md", "```", "$x^{2$", "```", "````", "$y$"].join("\n");
+    expect(latexWarnings("", after)).toEqual([]);
+  });
 });
 
 describe("executeTool", () => {

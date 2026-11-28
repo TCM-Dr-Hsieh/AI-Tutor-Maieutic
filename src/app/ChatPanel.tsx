@@ -40,6 +40,8 @@ export interface ChatPanelProps {
   busy: boolean;
   /** 進行中的工作（例如評分）沒有 trace 時顯示的文字 */
   busyLabel?: string;
+  /** 工具正在做的事（例如「插入 PDF（5／20）第 12 頁：轉成文字…」）：有的時候取代最後一步的標題 */
+  toolProgress?: string;
   liveTrace: AgentTraceItem[];
   hasKey: boolean;
   actions: QuickAction[];
@@ -486,7 +488,7 @@ export default function ChatPanel(p: ChatPanelProps) {
                 <i />
                 <i />
               </span>{" "}
-              {stopping ? t("chat.stopping") : p.liveTrace.length ? p.liveTrace[p.liveTrace.length - 1].title : (p.busyLabel ?? t("chat.thinking"))}
+              {stopping ? t("chat.stopping") : (p.toolProgress ?? (p.liveTrace.length ? p.liveTrace[p.liveTrace.length - 1].title : (p.busyLabel ?? t("chat.thinking"))))}
               <Trace items={p.liveTrace} />
             </div>
           </div>

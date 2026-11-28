@@ -14,15 +14,13 @@ import Modal from "../components/Modal";
 import type { SourceImage } from "../components/ImageFlows";
 import type { BoardController } from "../editor/board";
 import type { FigureAi } from "../figure/FigureEditor";
-import { photoFigure } from "../figure/imageFigure";
-import { figureMarkdown, newFigurePath, type FigureFrom } from "../figure/svgFile";
+import type { FigureFrom } from "../figure/svgFile";
 import type { WhiteboardPdf } from "./boardPdf";
-import { pdfHref, type PdfSource } from "./documents";
-import { pageCaption, pageFigure } from "./pageFigure";
-import { cropDataUrl, openPdfDoc, PAGE_MAX_SIDE, THUMB_MAX_SIDE, type PageImage, type PdfDoc } from "./pdfDoc";
-import { NoVisionError, parseTranscript, snapToImage, usableTextLayer } from "./transcribe";
-import { markdownTable } from "../python/table";
-import type { PdfPageInfo } from "../python/appTasks";
+import type { PdfSource } from "./documents";
+import { buildPageBlocks, pdfLinkMarkdown } from "./pageBlocks";
+import { MANY_PAGES, type PdfMode } from "./pageList";
+import { pageCaption } from "./pageFigure";
+import { openPdfDoc, PAGE_MAX_SIDE, THUMB_MAX_SIDE, type PageImage, type PdfDoc } from "./pdfDoc";
 
 export interface PdfFlowsHandle {
   /** 工具列的「📄 插入 PDF」：先選哪一份 */
@@ -44,17 +42,12 @@ export interface PdfFlowsProps {
   locked(): boolean;
 }
 
-export type PdfMode = "page" | "page-text" | "text" | "link";
-
 const MODE_LABEL: Record<PdfMode, { title: string; note: string }> = {
   page: { title: "頁面圖片", note: "每頁一張圖，可以在上面手寫（按圖上的 ✎ 編輯圖）、✂ 裁切。" },
   "page-text": { title: "頁面＋轉成文字", note: "頁面圖片下面接著轉好的文字（方便對照、修改）。" },
   text: { title: "只轉成文字", note: "轉成可以編輯的文字（公式、表格照原樣），頁面裡的圖裁下來放在對應的位置。" },
   link: { title: "只放原檔連結", note: "白板上放一個連到這份 PDF 的連結，點了可以打開看。" },
 };
-
-/** 一次選太多頁時提醒（白板很長、檔案變大） */
-export const MANY_PAGES = 20;
 
 type Picker = { kind: "picker"; sources: PdfSource[] | "loading" };
 type Pages = {
@@ -229,7 +222,7 @@ const PdfFlows = forwardRef<PdfFlowsHandle, PdfFlowsProps>(function PdfFlows(p, 
     }
     const { src, doc, mode } = s;
     if (mode === "link") {
-      board.insertBlock(`[📄 ${linkText(src.name)}](${pdfHref(src.path)})`, "import", `PDF 連結：${src.name}`);
+      board.insertBlock(pdfLinkMarkdown(src), "import", `PDF 連結：${src.name}`);
       close();
       return;
     }
@@ -261,127 +254,42 @@ const PdfFlows = forwardRef<PdfFlowsHandle, PdfFlowsProps>(function PdfFlows(p, 
     const controller = new AbortController();
     abort.current = controller;
     const { signal } = controller;
-    const figures: Array<{ path: string; svg: string }> = [];
-    const blocks: string[] = [];
-    const notes: string[] = [];
     const progress = (done: number, label: string) => setState((cur) => (cur?.kind === "pages" && cur.doc === doc ? { ...cur, error: undefined, running: { done, total: pages.length, label } } : cur));
     // Python 的輔助（SPEC §11.5）：下載、啟動的進度也顯示出來；不能用時照沒有 Python 的做法
     let step = 0;
     let stepLabel = "";
     const tasks = propsRef.current.pdf.tasks?.((st) => st && progress(step, `${stepLabel}（${st}）`));
-    const blank = (n: number) => !!src.blankPages?.includes(n);
-    let pdfBytes: Uint8Array | null = null;
     try {
-      for (const [i, n] of pages.entries()) {
-        if (signal.aborted) return;
-        step = i;
-        stepLabel = `第 ${n} 頁：畫成圖片`;
-        progress(i, `${stepLabel}…`);
-        let img = await doc.render(n, PAGE_MAX_SIDE);
-        /** 整理過：記下拉直的角度（裁下的圖的範圍是相對於整理過的頁，重新裁切時要重做同一個版本） */
-        let clean: { angle: number } | undefined;
-        if (s.clean && blank(n) && tasks) {
-          stepLabel = `第 ${n} 頁：整理掃描頁`;
-          progress(i, `${stepLabel}…`);
-          try {
-            const r = await tasks.cleanScan(dataUrlBytes(img.dataUrl), signal);
-            img = r;
-            clean = { angle: r.angle };
-          } catch (e) {
-            if (signal.aborted) return;
-            notes.push(`第 ${n} 頁沒有整理（${(e as Error).message}），用原本的頁面。`);
-          }
-        }
-        const from: FigureFrom = { kind: "pdf", path: src.path, page: n, name: src.name, ...(clean ? { clean } : {}) };
-        const caption = pageCaption(src.name, n);
-        const out: string[] = [];
-        if (mode === "page" || mode === "page-text") {
-          const path = newFigurePath("img");
-          figures.push({ path, svg: pageFigure({ href: img.dataUrl, width: img.width, height: img.height }, { caption, from, createdBy: "student" }) });
-          out.push(figureMarkdown(path, caption));
-        }
-        if (mode === "text" || mode === "page-text") {
-          // 數位頁：pdfplumber 讀表格與圖片的確切位置（給 AI 參考、裁圖用）
-          let info: PdfPageInfo | null = null;
-          if (tasks && !blank(n)) {
-            stepLabel = `第 ${n} 頁：讀 PDF 的表格`;
-            progress(i, `${stepLabel}…`);
-            try {
-              pdfBytes ??= await propsRef.current.pdf.bytes(src.path);
-              info = await tasks.pdfPage(pdfBytes, n, signal);
-            } catch (e) {
-              if (signal.aborted) return;
-              notes.push(`第 ${n} 頁：沒有讀到 PDF 裡的表格（${(e as Error).message}），轉寫照常。`);
-            }
-          }
-          stepLabel = `第 ${n} 頁：轉成文字`;
-          progress(i, `${stepLabel}…`);
-          const text = await pageToMarkdown(src, from, img, signal, figures, notes, info);
-          if (signal.aborted) return;
-          out.push(`[📄 ${linkText(src.name)} 第 ${n} 頁](${pdfHref(src.path, n)})\n\n${text}`);
-        }
-        blocks.push(out.join("\n\n"));
-      }
+      const out = await buildPageBlocks({
+        src,
+        doc,
+        pages,
+        mode,
+        clean: s.clean,
+        createdBy: "student",
+        pageText: (path, n) => propsRef.current.pdf.pageText(path, n),
+        bytes: (path) => propsRef.current.pdf.bytes(path),
+        tasks,
+        // 每一頁照當下的 props：中途撤回同意、設定好 AI 都照新的（和原本一樣）
+        transcriber: () => {
+          const ai = propsRef.current.figureAi;
+          return ai?.transcribe ? (img, ctx, sig) => ai.transcribe!(img, ctx, sig) : undefined;
+        },
+        signal,
+        progress: (done, label) => {
+          step = done;
+          stepLabel = label;
+          progress(done, `${label}…`);
+        },
+      });
       if (signal.aborted) return;
-      place(figures, blocks, notes);
+      place(out.figures, out.blocks, out.notes);
     } catch (e) {
       if (signal.aborted) return;
       setState((cur) => (cur?.kind === "pages" ? { ...cur, running: undefined, error: `插入失敗：${(e as Error).message}。白板沒有改變。` } : cur));
     } finally {
       if (abort.current === controller) abort.current = null;
     }
-  };
-
-  /**
-   * 一頁轉成 Markdown：有 AI 時 AI 轉寫（文字層可以用就一起給 AI 參考），頁面裡的圖裁下來；
-   * 沒有 AI、模型看不到圖、AI 失敗時用文字層；掃描頁又沒有 AI 時說明
-   */
-  const pageToMarkdown = async (
-    src: PdfSource,
-    page: FigureFrom,
-    img: PageImage,
-    signal: AbortSignal,
-    figures: Array<{ path: string; svg: string }>,
-    notes: string[],
-    info: PdfPageInfo | null,
-  ): Promise<string> => {
-    const n = page.page ?? 1;
-    const layer = await propsRef.current.pdf.pageText(src.path, n).catch(() => null);
-    const ai = propsRef.current.figureAi;
-    const tables = (info?.tables ?? []).map((t) => markdownTable(t.rows[0], t.rows.slice(1)));
-    let failure = "";
-    if (ai?.transcribe) {
-      try {
-        const md = await ai.transcribe(img.dataUrl, { name: src.name, page: n, textLayer: layer, tables, images: info?.images }, signal);
-        const parts: string[] = [];
-        for (const part of parseTranscript(md)) {
-          if (part.type === "text") {
-            parts.push(part.text);
-            continue;
-          }
-          // PDF 記錄的圖片位置比 AI 估的準：重疊時用確切的範圍
-          const box = snapToImage(part.box, info?.images);
-          const cut = await cropDataUrl(img.dataUrl, img, box, 1600);
-          const path = newFigurePath("img");
-          const from: FigureFrom = { ...page, box };
-          figures.push({ path, svg: photoFigure(cut.dataUrl, { width: cut.width, height: cut.height }, { origin: "import", caption: part.caption, from, createdBy: "student" }) });
-          parts.push(figureMarkdown(path, part.caption));
-        }
-        return parts.join("\n\n");
-      } catch (e) {
-        if (signal.aborted) throw e;
-        failure = e instanceof NoVisionError ? e.message : `AI 轉寫失敗（${(e as Error).message}）`;
-      }
-    }
-    const text = usableTextLayer(layer) ?? layer?.trim();
-    if (text) {
-      if (failure) notes.push(`第 ${n} 頁：${failure}，改用 PDF 的文字層（公式、表格可能要自己整理）。`);
-      // pdfplumber 讀出的表格接在後面（文字層的表格順序常常亂掉）
-      return tables.length ? `${text}\n\n${tables.map((t, k) => `**表 ${k + 1}**\n\n${t}`).join("\n\n")}` : text;
-    }
-    const why = failure || "沒有 AI 可以轉寫（請先設定 AI 的金鑰並同意使用）";
-    notes.push(`第 ${n} 頁沒有文字層（可能是掃描頁），${why}，沒有轉成文字。`);
-    return `（第 ${n} 頁沒有轉成文字：${why}）`;
   };
 
   const frameRegion = async (s: Pages | Viewer, page: number) => {
@@ -572,17 +480,3 @@ const PdfFlows = forwardRef<PdfFlowsHandle, PdfFlowsProps>(function PdfFlows(p, 
 });
 
 export default PdfFlows;
-
-/** 連結文字：會改變格式的字元加反斜線（檔名照原樣顯示） */
-export function linkText(name: string): string {
-  return name.replace(/[\\`*_~[\]!<>&$|]/g, (c) => `\\${c}`);
-}
-
-/** data URL（base64）→ 位元組 */
-export function dataUrlBytes(dataUrl: string): Uint8Array {
-  const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}

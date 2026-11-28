@@ -604,6 +604,8 @@ function toolOptions(opts: RunOptions): ToolOptions {
     python: !!opts.host.python,
     // 裁切放上白板：要讀得到檔案（虛擬檔案系統）才有東西可以裁
     imageRegion: !!opts.host.imageRegion && !!opts.host.vfs,
+    // 一次放好幾頁 PDF（SPEC §11.5）：PDF 從虛擬檔案系統找
+    pdfPages: !!opts.host.pdfPages && !!opts.host.vfs,
     video: !!opts.host.videoFile,
     viewVideo: !!opts.host.viewVideo,
     vfs: !!opts.host.vfs,

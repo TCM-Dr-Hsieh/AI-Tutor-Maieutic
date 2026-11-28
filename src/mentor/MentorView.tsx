@@ -26,6 +26,8 @@ import { createPythonAccess, outputsMount } from "../python/access";
 import { documentsMount } from "../pdf/documents";
 import { boardPdf } from "../pdf/boardPdf";
 import { imageRegionAccess } from "../pdf/imageRegion";
+import { agentPdfPages } from "../pdf/agentPdf";
+import { pageTranscriber } from "../pdf/transcribe";
 import { renderPdfPage } from "../attach/extract";
 import { heicConverter } from "../pdf/boardPdf";
 import { cacheAvailable as pythonAvailable } from "../python/cache";
@@ -106,6 +108,8 @@ export default function MentorView(props: MentorViewProps) {
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [liveTrace, setLiveTrace] = useState<AgentTraceItem[]>([]);
+  /** 工具正在做的事（insert_pdf_pages 的進度）；沒有時是 null */
+  const [toolProgress, setToolProgress] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [picking, setPicking] = useState(false);
 
@@ -532,6 +536,14 @@ export default function MentorView(props: MentorViewProps) {
       host.vfs = vfs;
       // 從檔案裁出一塊放上白板（SPEC §11.5）
       host.imageRegion = imageRegionAccess(store);
+      // 一次放好幾頁 PDF（SPEC §11.5）：和「📄 插入 PDF」同一套；轉寫用這一輪的連線與總導師的模型，進度顯示在對話裡
+      host.pdfPages = agentPdfPages({
+        pdf: boardPdfAccess,
+        vfs,
+        transcribe: pageTranscriber(conn.llm, roleModel(conn.settings, "mentor")),
+        signal: controller.signal,
+        progress: (label) => setToolProgress(label),
+      });
       // Python 資料分析（SPEC §12.9）：檔案從虛擬檔案系統帶入，產生的檔案存在這個對話的 outputs/（這一輪的列在回覆下面，可以下載）
       if (pythonAvailable())
         host.python = createPythonAccess({
@@ -609,6 +621,7 @@ export default function MentorView(props: MentorViewProps) {
     } finally {
       setBusyState(false);
       setLiveTrace([]);
+      setToolProgress(null);
       abortRef.current = null;
     }
   };
@@ -721,6 +734,7 @@ export default function MentorView(props: MentorViewProps) {
         speech={speech}
         busy={busy}
         busyLabel={busyLabel}
+        toolProgress={toolProgress ?? undefined}
         onDownloadOutput={(rel) => void downloadOutput(store, dir, rel).catch(() => undefined)}
         liveTrace={liveTrace}
         hasKey={props.ai.hasKey}

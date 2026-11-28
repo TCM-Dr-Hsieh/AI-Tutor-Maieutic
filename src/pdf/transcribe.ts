@@ -7,7 +7,7 @@
  * 數位 PDF 另外用 Python 的 pdfplumber 讀出表格（照字的位置切好格子）與圖片的確切位置（SPEC §11.5）：
  * 表格給模型參考（格子與數字照這份），模型標的圖和 PDF 記錄的圖片重疊時，改用確切的範圍裁。
  */
-import { chatCompletion, ensureActive, type LlmConfig } from "../agent/openrouter";
+import { chatCompletion, ensureActive, modelCapabilities, type LlmConfig } from "../agent/openrouter";
 
 /** 文字層能不能給模型參考：要有一定的字數，而且不是亂碼（字型沒有對照表時會變成私用區、替代字元） */
 export function usableTextLayer(text: string | null | undefined): string | null {
@@ -21,7 +21,7 @@ export function usableTextLayer(text: string | null | undefined): string | null 
 /** 家教的模型看不到圖：只能用文字層 */
 export class NoVisionError extends Error {
   constructor() {
-    super("目前家教用的模型看不到圖片，不能 AI 轉寫");
+    super("目前用的模型看不到圖片，不能 AI 轉寫");
     this.name = "NoVisionError";
   }
 }
@@ -84,6 +84,19 @@ export async function transcribePage(llm: LlmConfig, model: string, imageDataUrl
   const out = cleanTranscript(res.message.content ?? "");
   if (!out) throw new Error("AI 沒有轉出文字");
   return out;
+}
+
+/**
+ * 家教的 insert_pdf_pages 轉寫用這一輪的連線與模型（按停止、撤回同意照這一輪的檢查）。
+ * 模型確定看不到圖時丟出 NoVisionError（改用文字層）；讀不到模型資料時照樣送
+ */
+export function pageTranscriber(llm: LlmConfig, model: string) {
+  return async (imageDataUrl: string, ctx: TranscribeContext): Promise<string> => {
+    const caps = await modelCapabilities(llm, model).catch(() => undefined);
+    ensureActive(llm);
+    if (caps?.images === false) throw new NoVisionError();
+    return transcribePage(llm, model, imageDataUrl, ctx);
+  };
 }
 
 /** 模型常把整份包在 ```markdown … ``` 裡：拿掉外層 */

@@ -11,6 +11,7 @@
 import { CHEM_PROMPT } from "../chem/guide";
 import { LONG_LECTURE_CHARS, lectureDocText, lectureOutline } from "../session/lectureDoc";
 import type { SessionKind } from "../session/types";
+import { MANY_PAGES } from "../pdf/pageList";
 
 export interface PromptPack {
   title: string;
@@ -208,6 +209,7 @@ const BOARD_MODULE = `
 ═══ 白板上的 PDF 與裁切 ═══
 - 學生插入白板的 PDF（老師的講義等）在 /this/documents/<檔名>：read 讀每一頁的文字、view（加 page）看某一頁。白板上的頁面圖片可能有學生的手寫筆記，用 view_figure 看。
 - 要把檔案裡的一塊（講義的某張圖、某個表格、影片的某個畫面）放上白板講解時，用 insert_image_region：先用 view、view_video、view_figure 看（加 grid: true 有格線好讀座標），再給 box。裁好的圖會附給你，切到了就用 replace_path 重裁。學生自己附上的檔案要學生要求才放；講義、學習包的內容可以主動裁。
+- 學生要把 PDF（或其中好幾頁）放上白板時，用 insert_pdf_pages 一次放（和學生按「📄 插入 PDF」一樣：頁面圖片、頁面＋轉成文字、只轉成文字或只放連結；一次最多 ${MANY_PAGES} 頁），不要一頁一頁裁。只有學生要求才用；自己講解時照上面裁一小塊。
 - PDF 裡的表格要放上白板時，有 run_python 就帶入 PDF，用 pdfplumber 抽出表格（數字照 PDF），再 wb.table、insert_result，不要看圖抄。
 
 ═══ 查資料（唯讀的虛擬檔案系統）═══

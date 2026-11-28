@@ -11,6 +11,8 @@ import { FIGURE_LINE_RE, figureMarkdown, newFigurePath, readFigureMeta, stripFig
 import type { PythonAccess } from "../python/types";
 import { markdownTable } from "../python/table";
 import { clampBox } from "../pdf/transcribe";
+import { formatPages, MANY_PAGES, parsePages, PDF_MODE_TITLE, PDF_MODES, type PdfMode } from "../pdf/pageList";
+import { parseBlocks } from "../lib/markdown";
 import { RESULT_ID_RE } from "../python/types";
 import { animationSettings, animationStrip, isAnimatedSpec, renderAnimatedFigure, stillFigureSvg } from "../figure/animate";
 import { hasNarration, liftNarration, parseNarration } from "../narration/spec";
@@ -104,6 +106,8 @@ export interface WhiteboardHost {
   python?: PythonAccess;
   /** 裁切圖片（SPEC §11.5）：insert_image_region、view 的格線（瀏覽器畫圖） */
   imageRegion?: ImageRegionAccess;
+  /** 一次放好幾頁 PDF（SPEC §11.5）：insert_pdf_pages，和人用的「📄 插入 PDF」同一套 */
+  pdfPages?: PdfPagesAccess;
   /** 動畫的旁白（SPEC §11.6）：合成、對齊、存進這一刷的 voice/。沒有時旁白照系統語音估時間（播放時現唸） */
   narration?: NarrationAccess;
 }
@@ -126,6 +130,23 @@ export interface ImageRegionAccess {
   pdfPage(bytes: Uint8Array, page: number): Promise<RegionImage>;
   /** 影片（App 的檔案路徑）某個時間點的截圖；截不到回傳 null */
   frame(storePath: string, time: number): Promise<RegionImage | null>;
+}
+
+/** insert_pdf_pages 的 PDF 存取（src/pdf/agentPdf.ts） */
+export interface PdfPagesAccess {
+  /** 打開 AI 讀得到的 PDF（虛擬檔案系統的路徑）；找不到、不是 PDF 時丟出錯誤（訊息給 AI 看） */
+  open(source: string): Promise<PdfPagesDoc>;
+}
+
+export interface PdfPagesDoc {
+  /** 原本的檔名 */
+  name: string;
+  pages: number;
+  /** 只放原檔連結時白板上的那一行 */
+  link: string;
+  /** 選好的頁做成白板的內容；停止時丟出 AbortError */
+  build(pages: number[], mode: Exclude<PdfMode, "link">, clean: boolean): Promise<{ figures: Array<{ path: string; svg: string }>; blocks: string[]; notes: string[] }>;
+  close(): Promise<void>;
 }
 
 export interface ToolOutcome {
@@ -176,6 +197,8 @@ export interface ToolOptions {
   python?: boolean;
   /** 從檔案裁出一塊放上白板（insert_image_region，寫入模式；SPEC §11.5） */
   imageRegion?: boolean;
+  /** 一次放好幾頁 PDF（insert_pdf_pages，寫入模式；SPEC §11.5） */
+  pdfPages?: boolean;
   /** 每一輪畫圖、AI 產圖、動畫的次數上限（設定「🖼 圖片與動畫」；沒給時用預設 4、4、10） */
   limits?: RoundLimits;
 }
@@ -506,6 +529,28 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
       },
     },
   },
+  insert_pdf_pages: {
+    type: "function",
+    function: {
+      name: "insert_pdf_pages",
+      description:
+        "把 PDF 的好幾頁一次放上白板，和學生按「📄 插入 PDF」一樣：page＝頁面圖片（學生可以在上面手寫、✂ 裁切）；page-text＝頁面圖片下面接著轉好的文字；" +
+        "text＝只轉成可以編輯的文字（公式、表格照原樣，頁面裡的圖裁下來放在對應的位置）；link＝只放原檔連結。" +
+        `只有學生要求把 PDF（或其中幾頁）放上白板時才用；自己講解時用 insert_image_region 裁一小塊。一次最多 ${MANY_PAGES} 頁（更多就分幾次），整批算一次白板修改。` +
+        "轉成文字（page-text、text）時每一頁要另外請 AI 轉寫，一頁約十幾秒。回報只寫放了哪幾頁、在白板第幾行，不附頁面圖片；要講解時再用 view 看某一頁或讀白板。",
+      parameters: {
+        type: "object",
+        properties: {
+          source: { type: "string", description: "PDF 的路徑（虛擬檔案系統）：/this/attachments/x.pdf、/this/documents/講義.pdf、/chapter/resources/x.pdf 等" },
+          pages: { type: "string", description: `哪幾頁，例如 "3-8, 12"（1 起算）；整份寫 "all"（${MANY_PAGES} 頁以內）。link 不用給` },
+          mode: { type: "string", enum: [...PDF_MODES], description: "放進白板的方式（預設 page）" },
+          insert_before_line: { type: "integer", description: "插在原始第幾行之前（文末用 總行數+1）" },
+          clean: { type: "boolean", description: "整理掃描頁：拉直、背景變白（只處理沒有文字層的頁；預設 false）" },
+        },
+        required: ["source", "insert_before_line"],
+      },
+    },
+  },
   insert_chat_image: {
     type: "function",
     function: {
@@ -688,6 +733,7 @@ function toolDefsForMode(mode: AgentMode, opts: ToolOptions): ToolDef[] {
   const attach = [
     ...(opts.attachments && !readOnly ? [TOOL_DEFS.insert_chat_image] : []),
     ...(opts.imageRegion && !readOnly ? [TOOL_DEFS.insert_image_region] : []),
+    ...(opts.pdfPages && !readOnly ? [TOOL_DEFS.insert_pdf_pages] : []),
     ...(opts.video && !readOnly ? [TOOL_DEFS.insert_video] : []),
     // Python：分析資料所有模式都能用；把結果放上白板要能寫白板（SPEC §12.9）
     ...(opts.python ? [TOOL_DEFS.run_python, ...(readOnly ? [] : [TOOL_DEFS.insert_result])] : []),
@@ -777,37 +823,25 @@ export function latexWarnings(before: string, after: string): string[] {
       warnings.push(`第 ${lineNo} 行的公式無法顯示：${String((e as Error).message).replace(/^KaTeX parse error:\s*/, "").slice(0, 120)}（請檢查反斜線是否寫成 \\\\）`);
     }
   };
-  let inFence = false;
-  let mathStart = -1;
-  let mathBuf: string[] = [];
+  // 程式碼區塊（```、~~~、縮排四格，清單、引文裡的也算）、$$ 公式區塊的範圍照閱讀模式的解析器（和白板顯示、結構檢查同一套）：
+  // 公式區塊有改到就檢查整段（開頭那一行 $$ 後面、結尾那一行 $$ 前面的內容也在裡面），程式碼裡的 $ 不檢查
+  // （2026-11-28 子 agent 第四次複查 P2：原本只認整行剛好是 $$；另一個 AI 第 2 次複查：清單裡的程式碼範例被當成公式檢查）
+  const inBlock = new Uint8Array(lines.length);
+  for (const t of parseBlocks(after)) {
+    if (!t.map || (t.type !== "fence" && t.type !== "code_block" && t.type !== "math_block")) continue;
+    inBlock.fill(1, t.map[0], t.map[1]);
+    if (t.type === "math_block" && lines.slice(t.map[0], t.map[1]).some((l) => !old.has(l))) check(t.content, t.map[0] + 1, true);
+  }
   lines.forEach((line, i) => {
-    const t = line.trim();
-    if (/^(`{3,}|~{3,})/.test(t)) {
-      inFence = !inFence;
-      return;
-    }
-    if (inFence) return;
-    if (t === "$$") {
-      if (mathStart < 0) {
-        mathStart = i;
-        mathBuf = [];
-      } else {
-        const changed = lines.slice(mathStart, i + 1).some((l) => !old.has(l));
-        if (changed) check(mathBuf.join("\n"), mathStart + 1, true);
-        mathStart = -1;
-      }
-      return;
-    }
-    if (mathStart >= 0) {
-      mathBuf.push(line);
-      return;
-    }
-    if (old.has(line)) return;
-    const disp = /^\$\$(.+)\$\$$/.exec(t);
-    if (disp) return check(disp[1], i + 1, true);
+    if (inBlock[i] || old.has(line)) return;
     for (const m of line.matchAll(/(?<![\\$])\$(?!\$)([^$]+?)(?<!\\)\$(?!\$)/g)) check(m[1], i + 1, false);
   });
-  return warnings.slice(0, 4);
+  // 照行號排（公式區塊先檢查）
+  return warnings
+    .map((w, k) => ({ w, k, line: Number(/第 (\d+) 行/.exec(w)?.[1] ?? 0) }))
+    .sort((a, b) => a.line - b.line || a.k - b.k)
+    .map((x) => x.w)
+    .slice(0, 4);
 }
 
 export async function executeTool(name: string, rawArgs: Record<string, unknown>, host: WhiteboardHost, turn: TurnState): Promise<ToolOutcome> {
@@ -825,6 +859,8 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
               ? "只有教學筆記的自由對話中、學生要求時才能開始口試；學生可以自己按「🙋 考考我」。"
               : name === "insert_chat_image" && READ_ONLY_MODES.includes(turn.mode)
                 ? "這個模式不能修改白板，不能把圖片放上白板。"
+                : name === "insert_pdf_pages" && READ_ONLY_MODES.includes(turn.mode)
+                ? "這個模式不能修改白板，不能把 PDF 放上白板。"
                 : name === "insert_video" && READ_ONLY_MODES.includes(turn.mode)
                 ? "這個模式不能修改白板，不能插入影片；可以在 reply 裡告訴學生影片的哪一講、第幾支、幾分幾秒。"
                 : name === "insert_result" && READ_ONLY_MODES.includes(turn.mode)
@@ -899,6 +935,7 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
     name === "insert_chat_image" ||
     name === "insert_video" ||
     name === "insert_image_region" || // 2026-11-25 程式複查：原本漏了，「一步一步」「教我下一段」第三次裁圖照樣插入
+    name === "insert_pdf_pages" || // 整批算一次
     ((name === "draw_figure" || name === "draw_chem" || name === "generate_image") && (args.insert_before_line != null || args.replace_path != null)));
   if (modifies && STEPWISE_MODES.includes(turn.mode) && turn.boardEdits >= MAX_STEP_EDITS) {
     return {
@@ -1027,6 +1064,8 @@ async function runTool(name: string, args: Record<string, unknown>, host: Whiteb
         const out = await insertImageRegion(args, host, turn);
         return recrop ? out : countEdit(out, turn);
       }
+      case "insert_pdf_pages":
+        return countEdit(await insertPdfPages(args, host), turn);
       case "list":
       case "read":
       case "search":
@@ -1466,17 +1505,28 @@ async function insertResult(args: Record<string, unknown>, host: WhiteboardHost,
 }
 
 /** 插入獨立一行（圖、影片）：前後留空行，Markdown 才會把它當成獨立段落 */
-function insertBlockLine(host: WhiteboardHost, mdLine: string, insertBefore: unknown, noteVerb: string): { ok: true; placed: string } | { ok: false; error: string } {
+function insertBlockLine(
+  host: WhiteboardHost,
+  mdLine: string,
+  insertBefore: unknown,
+  noteVerb: string,
+  /** 確定寫得進去、寫進白板之前（例如存圖檔：寫不進去就不存） */
+  beforeApply?: () => void,
+): { ok: true; placed: string; first: number; last: number } | { ok: false; error: string } {
   const board = host.getMarkdown();
   const lines = splitLines(board);
   const at = Number(insertBefore);
   const prev = lines[at - 2];
   const next = lines[at - 1];
-  const content = `${prev && prev.trim() ? "\n" : ""}${mdLine}${next && next.trim() ? "\n" : ""}`;
+  const gapBefore = !!(prev && prev.trim());
+  const content = `${gapBefore ? "\n" : ""}${mdLine}${next && next.trim() ? "\n" : ""}`;
   const r = applyLineOps(board, [{ op: "insert", line: at, content }]);
   if (!r.ok) return { ok: false, error: r.errors.join("；") };
+  beforeApply?.();
   host.applyAgentEdit(r.text, noteVerb, { base: board, kept: r.kept });
-  return { ok: true, placed: `已插入白板（原第 ${String(insertBefore)} 行之前）。` };
+  // 插入後在第幾行到第幾行（前面空的那一行不算）
+  const first = at + (gapBefore ? 1 : 0);
+  return { ok: true, placed: `已插入白板（原第 ${String(insertBefore)} 行之前）。`, first, last: first + splitLines(mdLine).length - 1 };
 }
 
 /** 工具參數的時間：秒數或 分:秒；省略 → undefined；寫錯 → null */
@@ -1730,6 +1780,65 @@ async function insertImageRegion(args: Record<string, unknown>, host: Whiteboard
     }`,
     images: [{ label: `裁好的圖（${path}）`, dataUrl: cut.dataUrl }],
     summary: modified ? `裁切放上白板：${caption}` : "裁切圖片失敗",
+  };
+}
+
+/**
+ * insert_pdf_pages（SPEC §11.5；2026-11-28 使用者定案）：PDF 的好幾頁一次放上白板，和人用的「📄 插入 PDF」同一套。
+ * 先檢查參數與插入的位置（不對就不打開、不轉寫），做完整批一次寫進白板（一個復原步驟）；停止、失敗時白板不變。
+ * 回報只寫放了哪幾頁、在第幾行，不附頁面圖片（20 張會塞滿上下文）
+ */
+async function insertPdfPages(args: Record<string, unknown>, host: WhiteboardHost): Promise<ToolOutcome> {
+  const fail = (content: string): ToolOutcome => ({ ok: false, content: `錯誤：${content}`, summary: "插入 PDF 失敗" });
+  const P = host.pdfPages;
+  if (!P) return fail("這裡不能插入 PDF。");
+  const source = String(args.source ?? "").trim();
+  if (!source) return fail("source 不可為空：PDF 在虛擬檔案系統的路徑，例如 /this/attachments/講義.pdf。");
+  const mode = (args.mode == null || args.mode === "" ? "page" : String(args.mode)) as PdfMode;
+  if (!PDF_MODES.includes(mode)) return fail(`mode 只能是 ${PDF_MODES.join("、")}。`);
+  // 插入的位置先用同樣的規則試一次：不對就不打開 PDF、不轉寫（不花 AI 的費用）
+  const at = Number(args.insert_before_line);
+  const probe = args.insert_before_line == null || args.insert_before_line === "" ? null : applyLineOps(host.getMarkdown(), [{ op: "insert", line: at, content: "x" }]);
+  if (!probe || !probe.ok) return fail(`insert_before_line 不對${probe && !probe.ok ? `：${probe.errors.join("；")}` : "：要給插在原始第幾行之前（文末用 總行數+1）"}。`);
+  let doc: PdfPagesDoc;
+  try {
+    doc = await P.open(source);
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    return fail((e as Error).message || String(e));
+  }
+  let block: string;
+  let pages: number[] = [];
+  let notes: string[] = [];
+  let figures: Array<{ path: string; svg: string }> = [];
+  try {
+    if (mode === "link") block = doc.link;
+    else {
+      const r = parsePages(args.pages, doc.pages);
+      if ("error" in r) return fail(r.error);
+      if (r.pages.length > MANY_PAGES)
+        return fail(`一次最多 ${MANY_PAGES} 頁（這次 ${r.pages.length} 頁，這份共 ${doc.pages} 頁）：請分成幾次，例如先放 1-${MANY_PAGES}，再放 ${MANY_PAGES + 1}-${Math.min(doc.pages, MANY_PAGES * 2)}。`);
+      pages = r.pages;
+      const out = await doc.build(pages, mode, args.clean === true);
+      ({ figures, notes } = out);
+      block = out.blocks.join("\n\n");
+    }
+  } finally {
+    await doc.close().catch(() => undefined);
+  }
+  const note = mode === "link" ? `PDF 連結：${doc.name}` : `插入 PDF：${doc.name}（${pages.length} 頁）`;
+  // 圖檔在確定寫得進白板之後才存（寫不進去時不留下沒有用到的圖檔；2026-11-28 子 agent 複查 P2）
+  const r = insertBlockLine(host, block, at, note, () => {
+    for (const f of figures) host.saveFigure(f.path, f.svg);
+  });
+  if (!r.ok) return fail(`沒有放上白板：${r.error}`);
+  const lines = r.first === r.last ? `白板第 ${r.first} 行` : `白板第 ${r.first}～${r.last} 行`;
+  const what = mode === "link" ? `已在${lines}放上「${doc.name}」的連結。` : `已把「${doc.name}」第 ${formatPages(pages)} 頁（共 ${pages.length} 頁）以「${PDF_MODE_TITLE[mode]}」放上${lines}（一個復原步驟）。`;
+  return {
+    ok: true,
+    modified: true,
+    content: `${what}${notes.length ? `\n${notes.map((n) => `- ${n}`).join("\n")}` : ""}\n\n${LATEST_BOARD_NOTE}`,
+    summary: note,
   };
 }
 

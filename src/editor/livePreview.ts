@@ -4,9 +4,9 @@
  * 但游標不在的區塊會直接顯示渲染結果：$數學式$、$$公式$$、圖檔、```mermaid、```smiles、表格。
  * 游標移進去（或點一下渲染結果）就會顯示原始碼。
  */
-import { Facet, RangeSet, RangeSetBuilder, RangeValue, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { Facet, RangeSet, RangeSetBuilder, RangeValue, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
-import { hydrate, renderInlineMarkdown, renderMarkdown, renderTex } from "../lib/markdown";
+import { hasBlockMarkers, hydrate, parseBlocks, renderInlineMarkdown, renderMarkdown, renderTex } from "../lib/markdown";
 
 /** 編輯器有沒有焦點：沒有焦點時（例如 agent 正在寫、或玩家在用對話框）全部顯示渲染結果。 */
 const focusEffect = StateEffect.define<boolean>();
@@ -382,49 +382,86 @@ class InlineMathWidget extends WidgetType {
   }
 }
 
+/** 閱讀模式的程式碼區塊、$$ 公式區塊：從第幾行開始（1 起算）→ 到第幾行、內容 */
+interface Region {
+  /** code：縮排四格的程式碼（只用來跳過行內公式；預覽照舊） */
+  kind: "fence" | "math" | "code";
+  /** 最後一行（1 起算，含） */
+  end: number;
+  /** 程式碼區塊的語言（```mermaid 的 mermaid） */
+  info: string;
+  /** 程式碼區塊有結尾（沒有的到清單、引文、文件結束為止） */
+  closed: boolean;
+  /** 公式的內容 */
+  content: string;
+}
+
+/** 同一份文件只解析一次（CodeMirror 的 Text 內容不會變，改了就是新的物件） */
+const regionCache = new WeakMap<Text, Map<number, Region>>();
+
+/**
+ * 程式碼區塊、$$ 公式區塊的範圍照閱讀模式的解析器（lib/markdown.ts：markdown-it，和匯出、AI 改白板時的結構檢查、
+ * PDF 每頁的收尾同一套；2026-11-28 子 agent 複查 P2）。原本照行判斷，不懂清單、引文、縮排四格的規則：
+ * 清單項目同一行開頭的 - ```python 認不出來，把它的結尾當成新的開頭；縮排四格的 ``` 當成結尾；
+ * 清單裡沒收尾的程式碼區塊不知道清單結束時就結束，底下的預覽整片失效
+ */
+function blockRegions(doc: Text): Map<number, Region> {
+  const cached = regionCache.get(doc);
+  if (cached) return cached;
+  const regions = new Map<number, Region>();
+  const text = doc.toString();
+  // 沒有 ```、~~~、$$、連續四個空格或 Tab 就沒有這些區塊：不用解析
+  // （縮排程式碼要有連續四個空格或 Tab，不一定在行首：引文、清單項目同一行的 >     code、-     code；
+  // 另一個 AI 第 3 次複查 P3。原本只看行首，跳過了解析）
+  for (const t of hasBlockMarkers(text) || / {4}|\t/.test(text) ? parseBlocks(text) : []) {
+    if (!t.map || (t.type !== "fence" && t.type !== "math_block" && t.type !== "code_block")) continue;
+    const start = t.map[0] + 1;
+    const end = Math.max(start, Math.min(t.map[1], doc.lines));
+    if (t.type === "code_block") {
+      regions.set(start, { kind: "code", end, info: "", closed: true, content: "" });
+      continue;
+    }
+    if (t.type === "math_block") {
+      regions.set(start, { kind: "math", end, info: "", closed: true, content: t.content });
+      continue;
+    }
+    // 有結尾：內容剛好是開頭、結尾之間的行（沒收尾的，內容會多包含最後一行；只看最後一行像不像結尾，
+    // 縮排四格的 ``` 停在文件最後時會判斷錯；子 agent 第七次複查 P3）
+    // （文件最後一行沒有換行時，內容的最後也沒有 \n）
+    const contentLines = t.content ? t.content.split("\n").length - (t.content.endsWith("\n") ? 1 : 0) : 0;
+    const closed = end > start && contentLines === end - start - 1;
+    regions.set(start, { kind: "fence", end, info: t.info, closed, content: t.content });
+  }
+  regionCache.set(doc, regions);
+  return regions;
+}
+
 /** 掃描文件，找出可以預覽的區塊。 */
 export function scanBlocks(state: EditorState): Block[] {
   const doc = state.doc;
   const blocks: Block[] = [];
+  const regions = blockRegions(doc);
   let i = 1;
   while (i <= doc.lines) {
     const line = doc.line(i);
     const text = line.text;
     const trimmed = text.trim();
-    // ``` 圍欄
-    const fence = /^(`{3,}|~{3,})\s*([\w-]*)/.exec(trimmed);
-    if (fence) {
-      const marker = fence[1];
-      const lang = fence[2].toLowerCase();
-      let j = i + 1;
-      while (j <= doc.lines && !doc.line(j).text.trim().startsWith(marker)) j++;
-      if (j > doc.lines) break; // 沒有結尾：不預覽
-      if (lang === "mermaid" || lang === "smiles" || lang === "reaction") {
-        const content = j > i + 1 ? doc.sliceString(doc.line(i + 1).from, doc.line(j - 1).to) : "";
-        blocks.push({ kind: lang, from: line.from, to: doc.line(j).to, content });
+    // 程式碼區塊、$$ 公式區塊：範圍照閱讀模式。只預覽獨立一行開頭的（清單、引文裡的照原樣顯示，和原本一樣）；
+    // 裡面的行不再找圖、表格（閱讀模式也是程式碼、公式）
+    // 縮排四格的程式碼照舊（裡面像圖的行照樣預覽；只有行內公式跳過）
+    const region = regions.get(i);
+    if (region && region.kind !== "code") {
+      if (region.kind === "fence") {
+        const lang = region.info.trim().split(/\s+/)[0].toLowerCase();
+        if (region.closed && /^(`{3,}|~{3,})/.test(trimmed) && (lang === "mermaid" || lang === "smiles" || lang === "reaction")) {
+          const content = region.end > i + 1 ? doc.sliceString(doc.line(i + 1).from, doc.line(region.end - 1).to) : "";
+          blocks.push({ kind: lang, from: line.from, to: doc.line(region.end).to, content });
+        }
+      } else if (trimmed.startsWith("$$")) {
+        blocks.push({ kind: "math", from: line.from, to: doc.line(region.end).to, content: region.content.trim() });
       }
-      i = j + 1;
+      i = region.end + 1;
       continue;
-    }
-    // $$ 區塊
-    if (trimmed.startsWith("$$")) {
-      if (trimmed.length > 4 && trimmed.endsWith("$$")) {
-        blocks.push({ kind: "math", from: line.from, to: line.to, content: trimmed.slice(2, -2).trim() });
-        i++;
-        continue;
-      }
-      if (trimmed === "$$") {
-        let j = i + 1;
-        while (j <= doc.lines && !doc.line(j).text.trim().endsWith("$$")) j++;
-        if (j > doc.lines) break;
-        const endText = doc.line(j).text.trim();
-        const inner: string[] = [];
-        for (let k = i + 1; k < j; k++) inner.push(doc.line(k).text);
-        if (endText !== "$$") inner.push(endText.slice(0, -2));
-        blocks.push({ kind: "math", from: line.from, to: doc.line(j).to, content: inner.join("\n").trim() });
-        i = j + 1;
-        continue;
-      }
     }
     // 影片（獨立一行，SPEC §9.2）：要在圖檔之前判斷（media/x.mp4#t=… 也符合圖檔的寫法）
     const vid = parseVideoLine(text);
@@ -506,6 +543,28 @@ const blocksField = StateField.define<{ blocks: Array<Block & { id: number }>; m
   update: (v, tr) => (tr.docChanged ? identifyBlocks(tr.state, v.marks.map(tr.changes)) : v),
 });
 
+/**
+ * 要畫成公式的行內 $…$：不在區塊（有預覽的）裡，也不在程式碼區塊、公式區塊裡（範圍照閱讀模式；原本只跳過程式碼區塊開頭結尾那兩行，
+ * 一般程式碼區塊裡 echo $HOME $PATH 的中間被畫成公式，閱讀模式照原樣顯示；子 agent 複查順帶提到的既有問題）
+ */
+export function inlineMathSpans(state: EditorState, blocks: ReadonlyArray<{ from: number; to: number }> = scanBlocks(state)): Array<{ from: number; to: number; tex: string }> {
+  const doc = state.doc;
+  // 先標好哪些行在區塊裡，再逐行查（區塊都是整行；原本每一行都和所有區塊比一次，行數 × 區塊數，
+  // 上百頁的白板移動游標會變慢；子 agent 第八次複查 P3）
+  const inBlock = new Uint8Array(doc.lines + 1);
+  const mark = (first: number, last: number) => inBlock.fill(1, first, last + 1);
+  for (const b of blocks) mark(doc.lineAt(b.from).number, doc.lineAt(b.to).number);
+  for (const [start, r] of blockRegions(doc)) mark(start, r.end);
+  const out: Array<{ from: number; to: number; tex: string }> = [];
+  for (let i = 1; i <= doc.lines; i++) {
+    if (inBlock[i]) continue;
+    const line = doc.line(i);
+    if (/^\s*(`{3,}|~{3,})/.test(line.text)) continue;
+    out.push(...inlineMath(line.text, line.from));
+  }
+  return out;
+}
+
 function buildDecorations(state: EditorState): DecorationSet {
   if (!state.facet(previewEnabled)) return Decoration.none;
   const sel = state.selection.main;
@@ -513,23 +572,16 @@ function buildDecorations(state: EditorState): DecorationSet {
   const touches = (from: number, to: number) => focused && sel.from <= to && sel.to >= from;
   const { blocks } = state.field(blocksField);
   const builder = new RangeSetBuilder<Decoration>();
-  const covered: Array<[number, number]> = [];
-  for (const b of blocks) covered.push([b.from, b.to]);
   const items: Array<{ from: number; to: number; deco: Decoration }> = [];
   for (const b of blocks) {
     if (touches(b.from, b.to)) continue;
     items.push({ from: b.from, to: b.to, deco: Decoration.replace({ widget: new BlockWidget(b, String(b.id)), block: true }) });
   }
   // 行內數學（不在區塊內、游標不在上面）
-  for (let i = 1; i <= state.doc.lines; i++) {
-    const line = state.doc.line(i);
-    if (covered.some(([f, t]) => line.from >= f && line.to <= t)) continue;
-    if (/^\s*(`{3,}|~{3,})/.test(line.text)) continue;
-    for (const m of inlineMath(line.text, line.from)) {
-      // 句中公式：游標在公式「裡面」才顯示原始碼（剛打完結尾的 $、或從視窗改完時，游標停在公式後面，直接顯示渲染結果）
-      if (focused && sel.from < m.to && sel.to > m.from) continue;
-      items.push({ from: m.from, to: m.to, deco: Decoration.replace({ widget: new InlineMathWidget(m.tex) }) });
-    }
+  for (const m of inlineMathSpans(state, blocks)) {
+    // 句中公式：游標在公式「裡面」才顯示原始碼（剛打完結尾的 $、或從視窗改完時，游標停在公式後面，直接顯示渲染結果）
+    if (focused && sel.from < m.to && sel.to > m.from) continue;
+    items.push({ from: m.from, to: m.to, deco: Decoration.replace({ widget: new InlineMathWidget(m.tex) }) });
   }
   // 圍欄內部不能有行內數學：上面已用 covered 排除區塊，但未預覽的 code fence 也要排除
   items.sort((a, b) => a.from - b.from || a.to - b.to);

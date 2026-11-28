@@ -38,7 +38,8 @@ function protectedRanges(state: EditorState): Array<[number, number]> {
   for (const b of scanBlocks(state)) {
     if (b.kind === "table") {
       // 白板預覽把表格單獨交給閱讀模式的解析器顯示（livePreview.ts 的 renderBody）：照同一份內容再找一次。
-      // 閱讀模式整份解析時不一定是表格（例如夾在 `$$ 說明` 和 `$$` 之間是公式），白板上照樣看得到表格裡的圖片、影片
+      // 閱讀模式整份解析時不一定是表格（前後文不同），白板上照樣看得到表格裡的圖片、影片。2026-11-28 起 $$ 公式的開頭三邊一致
+      // （lib/mathBlock.ts），原本的例子（夾在 `$$ 說明` 和 `$$` 之間）兩邊都是公式了；保留這一層以防其他不一致
       for (const [a, z] of linkSyntaxRanges(b.content)) ranges.push([b.from + a, b.from + z]);
       continue;
     }

@@ -510,21 +510,32 @@ describe("[P2] 路徑保護照閱讀模式的解析器（2026-11-23 複查）", 
     b.destroy();
   });
 
-  it("白板預覽顯示成圖片的整行：閱讀模式當成公式（$$ 後面有字的開頭）時路徑也保護", () => {
-    const text = ["$$ 註", "![圖 OLD](figures/OLD.svg)", "$$", ""].join("\n");
+  // 2026-11-28 起 $$ 公式區塊的開頭三邊一致（lib/mathBlock.ts）：原本用「$$ 註」開頭做兩邊不一致的例子，改用縮排四格
+  // （閱讀模式是程式碼，白板預覽去掉空白後照樣是圖片、表格）
+  it("白板預覽顯示成圖片的整行：閱讀模式當成程式碼（縮排四格）時路徑也保護", () => {
+    const text = ["    ![圖 OLD](figures/OLD.svg)", ""].join("\n");
     const b = makeBoard(text);
     replaceAllWith(b, "OLD", "NEW");
     expect(b.getText()).toBe(text.replace("圖 OLD", "圖 NEW"));
     b.destroy();
   });
+
+  it("「$$ 註」開頭：白板預覽、閱讀模式都當成公式（兩邊都不顯示成圖片），公式裡像圖片的字照常取代", () => {
+    const text = ["$$ 註", "![圖 OLD](figures/OLD.svg)", "$$", ""].join("\n");
+    const b = makeBoard(text);
+    replaceAllWith(b, "OLD", "NEW");
+    expect(b.getText()).toBe(text.replace(/OLD/g, "NEW"));
+    b.destroy();
+  });
 });
 
 describe("[P2] 白板預覽的表格、自動轉成連結的網址（2026-11-23 複查）", () => {
-  it("表格夾在 `$$ 說明` 和 `$$` 之間（閱讀模式當成公式、白板預覽顯示表格）：表格裡的圖片、影片路徑不改，圖說照常取代", () => {
+  it("表格夾在 `$$ 說明` 和 `$$` 之間：2026-11-28 起白板預覽、閱讀模式都當成公式（表格不顯示），公式裡像圖片的字照常取代", () => {
+    // 原本白板預覽只認整行剛好是 $$：這裡顯示成表格，閱讀模式卻是公式，靠白板預覽那一層保護路徑；開頭的規則改成三邊一致之後兩邊都是公式
     const text = ["$$ 說明", "| 圖 | 影片 |", "| --- | --- |", "| ![插圖 OLD](figures/OLD.svg) | ![片段 OLD](media/OLD.mp4) |", "$$", ""].join("\n");
     const b = makeBoard(text);
     replaceAllWith(b, "OLD", "NEW");
-    expect(b.getText()).toBe(text.replace("插圖 OLD", "插圖 NEW").replace("片段 OLD", "片段 NEW"));
+    expect(b.getText()).toBe(text.replace(/OLD/g, "NEW"));
     b.destroy();
   });
 
@@ -598,7 +609,7 @@ describe("[P2] 取代完檢查連結、圖片的目的地（2026-11-23 複查）
   });
 
   it("圖說換成含 `](` 的文字會改到圖片路徑（閱讀模式、白板預覽都會） → 不執行", () => {
-    for (const text of ["![a](figures/x.svg)\n", "$$ 註\n![a](figures/x.svg)\n$$\n"]) {
+    for (const text of ["![a](figures/x.svg)\n", "    ![a](figures/x.svg)\n"]) {
       const b = makeBoard(text);
       const alerts = replaceExpectingRefusal(b, "a", "a](y.svg");
       expect(b.getText()).toBe(text);
@@ -616,11 +627,12 @@ describe("[P2] 取代完檢查連結、圖片的目的地（2026-11-23 複查）
     b.destroy();
   });
 
-  it("白板預覽的表格和圖消失、閱讀模式剛好多出同一張圖：兩邊分開算 → 不執行", () => {
-    // `$$ 說明` 改成四格空白加 `$$`：白板預覽變成公式（表格、圖都不見），閱讀模式變成程式碼加表格（多出那張圖）
-    const text = ["$$ 說明", "| 圖 |", "| --- |", "| ![插圖](figures/OLD.svg) |", "$$", ""].join("\n");
+  it("白板預覽的圖消失、閱讀模式剛好多出同一張圖：照樣算消失 → 不執行", () => {
+    // 縮排四格的一張圖：白板預覽是圖片、閱讀模式是程式碼。開頭的空白換成「見 」：白板預覽不再是獨立一行的圖（圖不見），
+    // 閱讀模式變成段落裡的圖（多出同一張圖）
+    const text = ["    ![插圖](figures/OLD.svg)", ""].join("\n");
     const b = makeBoard(text);
-    const alerts = replaceExpectingRefusal(b, "$$ 說明", "    $$");
+    const alerts = replaceExpectingRefusal(b, "    ", "見 ");
     expect(b.getText()).toBe(text);
     expect(alerts).toHaveLength(1);
     b.destroy();

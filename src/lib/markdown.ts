@@ -12,6 +12,7 @@ import katex from "katex";
 import "katex/contrib/mhchem";
 
 import { rangeText, videoRefOf } from "../figure/video";
+import { mathBlockOpen } from "./mathBlock";
 
 export type AssetResolver = (path: string) => string | undefined;
 
@@ -77,10 +78,13 @@ function mathPlugin(md: MarkdownItT): void {
       state.line = startLine + 1;
       return true;
     }
-    if (first !== "$$" && !first.startsWith("$$")) return false;
+    // 開頭的規則和白板的即時預覽、結構檢查共用（lib/mathBlock.ts）：同一行後面還有 $$ 的（$$x$$ 是平方）不算，
+    // 不然後面某一行剛好以 $$ 結尾時，中間的段落全部被吞進公式（2026-11-28 子 agent 第三次複查）
+    const open = mathBlockOpen(first);
+    if (open === null) return false;
     let next = startLine;
     const lines: string[] = [];
-    if (first !== "$$") lines.push(first.slice(2));
+    if (open) lines.push(open);
     let found = false;
     while (++next < endLine) {
       const p = state.bMarks[next] + state.tShift[next];
@@ -121,6 +125,9 @@ const md = createMarkdownIt();
  */
 const scanMd = createMarkdownIt();
 scanMd.core.ruler.disable("text_join");
+/** 只解析區塊結構：不處理段落裡的粗體、行內公式、連結（即時預覽每打一個字都要用，省一半的時間；子 agent 第七次複查 P3） */
+const blockMd = createMarkdownIt();
+blockMd.core.ruler.disable(["inline", "linkify", "replacements", "smartquotes", "text_join"], true);
 
 const defaultFence = md.renderer.rules.fence!;
 md.renderer.rules.fence = (tokens, idx, options, env, self) => {
@@ -166,6 +173,19 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
  */
 export function parseMarkdown(text: string, references?: MarkdownReferences): Token[] {
   return scanMd.parse(text, references ? { references: { ...references } } : {});
+}
+
+/**
+ * 只解析區塊結構（程式碼區塊、$$ 公式區塊、表格、清單…的範圍和閱讀模式一樣），段落裡的內容不解析：
+ * 白板的即時預覽（每打一個字一次）、AI 改白板時的結構檢查用
+ */
+export function parseBlocks(text: string): Token[] {
+  return blockMd.parse(text, {});
+}
+
+/** 有沒有程式碼區塊、$$ 公式的記號：沒有就不用解析（即時預覽、結構檢查的捷徑） */
+export function hasBlockMarkers(text: string): boolean {
+  return /```|~~~|\$\$/.test(text);
 }
 
 /**
