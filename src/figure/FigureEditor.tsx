@@ -8,11 +8,12 @@
  * - 視窗內 undo / redo；按「完成並存檔」才算一個 diff 點
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ActiveSelection, Canvas, Ellipse, FabricImage, FabricObject, Group, IText, Line, Point, Rect, Triangle, util, type TPointerEventInfo } from "fabric";
+import { ActiveSelection, Canvas, Ellipse, FabricImage, FabricObject, Group, IText, Line, Point, Polygon, Rect, Triangle, util, type TPointerEventInfo } from "fabric";
 import ImageDialog from "../components/ImageDialog";
 import { contentBox } from "./trim";
 import { addSlantControl, NODE_EVENT, prepareObject, WbPoly } from "./shapes";
-import { ellipsePoints, initialCurve, isoTriangle, regularPolygon } from "./curves";
+import { ellipsePoints, initialCurve, isoTriangle, type Box } from "./curves";
+import { dragBox, dragShapePoints, polyPreview, updatePolyPreview } from "./shapePreview";
 import SelectionBar, { type SelectionInfo } from "./SelectionBar";
 import { clearActiveNode, deleteActiveNode, editPointAt, makePolyActions, polyInfo } from "./polyEdit";
 import { applyFill, applyFillAlpha, applyOutline, DEFAULT_FILL_ALPHA, fillState, shapeStyle } from "./fill";
@@ -776,7 +777,8 @@ export default function FigureEditor(props: FigureEditorProps) {
     })();
 
     // ---- 畫形狀 ----
-    let drawing: { obj: FabricObject; x0: number; y0: number } | null = null;
+    // box：拉的框（多邊形的預覽撐滿這個框；放開時用它做出圖形）
+    let drawing: { obj: FabricObject; x0: number; y0: number; box: Box } | null = null;
     const pt = (opt: TPointerEventInfo) => opt.scenePoint ?? canvas.getScenePoint(opt.e);
     /**
      * 這一筆擦掉的物件與原本的順序（被系統取消時放回去）；deferred：擦的時候有別的變更，還沒記復原步驟；
@@ -900,7 +902,8 @@ export default function FigureEditor(props: FigureEditorProps) {
       // Fabric 7 預設以中心為原點；拖曳畫形狀時用左上角比較直觀
       const origin = { originX: "left" as const, originY: "top" as const };
       if (t === "line" || t === "arrow" || t === "curve") obj = new Line([p.x, p.y, p.x, p.y], { stroke: c, strokeWidth: w, strokeLineCap: "round", selectable: false });
-      if (t === "polygon") obj = new Rect({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: 1, strokeDashArray: [5, 4], selectable: false });
+      // 拉的時候就畫出多邊形（原本只有虛線外框，2026-11-29 手動測試 11.7；三角形本來就用 Triangle 預覽）
+      if (t === "polygon") obj = polyPreview("polygon", sidesRef.current, p, { stroke: c, strokeWidth: w });
       if (t === "loop") obj = new Ellipse({ ...origin, left: p.x, top: p.y, rx: 1, ry: 1, fill: "transparent", stroke: c, strokeWidth: 1, strokeDashArray: [5, 4], selectable: false });
       if (t === "rect") obj = new Rect({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
       if (t === "ellipse") obj = new Ellipse({ ...origin, left: p.x, top: p.y, rx: 1, ry: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false });
@@ -923,18 +926,18 @@ export default function FigureEditor(props: FigureEditorProps) {
       restoring.current = true; // 拖曳過程不要記 undo
       canvas.add(obj);
       restoring.current = false;
-      drawing = { obj, x0: p.x, y0: p.y };
+      drawing = { obj, x0: p.x, y0: p.y, box: dragBox(p.x, p.y, p) };
     });
     canvas.on("mouse:move", (opt) => {
       if (erasing) return eraseAt(opt);
       if (!drawing) return;
       const p = pt(opt);
       const { obj, x0, y0 } = drawing;
-      const t = toolRef.current;
+      const box = (drawing.box = dragBox(x0, y0, p));
       if (obj instanceof Line) obj.set({ x2: p.x, y2: p.y });
-      else if (obj instanceof Ellipse) obj.set({ left: Math.min(x0, p.x), top: Math.min(y0, p.y), rx: Math.abs(p.x - x0) / 2, ry: Math.abs(p.y - y0) / 2 });
-      else obj.set({ left: Math.min(x0, p.x), top: Math.min(y0, p.y), width: Math.abs(p.x - x0), height: Math.abs(p.y - y0) });
-      void t;
+      else if (obj instanceof Ellipse) obj.set({ left: box.left, top: box.top, rx: box.width / 2, ry: box.height / 2 });
+      else if (obj instanceof Polygon) updatePolyPreview(obj, "polygon", sidesRef.current, box);
+      else obj.set(box);
       obj.setCoords();
       canvas.requestRenderAll();
     });
@@ -947,12 +950,12 @@ export default function FigureEditor(props: FigureEditorProps) {
         return;
       }
       if (!drawing) return;
-      const { obj } = drawing;
+      const { obj, box: dragged } = drawing;
       drawing = null;
       restoring.current = true;
       canvas.remove(obj);
       restoring.current = false;
-      const tiny = obj instanceof Line ? Math.hypot((obj.x2 ?? 0) - (obj.x1 ?? 0), (obj.y2 ?? 0) - (obj.y1 ?? 0)) < 4 : (obj.width ?? 0) < 3 && (obj.height ?? 0) < 3;
+      const tiny = obj instanceof Line ? Math.hypot((obj.x2 ?? 0) - (obj.x1 ?? 0), (obj.y2 ?? 0) - (obj.y1 ?? 0)) < 4 : dragged.width < 3 && dragged.height < 3;
       if (tiny) return;
       // 矩形、圓直接用預覽當成畫好的形狀：從這裡開始要存進圖檔
       obj.set({ selectable: true, evented: true, excludeFromExport: false });
@@ -962,7 +965,7 @@ export default function FigureEditor(props: FigureEditorProps) {
       const style = { stroke: s.color, strokeWidth: s.width };
       // 封閉圖形：目前的填色、框線（沒有填色時一定有框線）
       const closedStyle = { ...style, ...shapeStyle(s.fillColor ? { color: s.fillColor, alpha: s.fillAlpha } : null, s.outline, s.color) };
-      const box = { left: obj.left ?? 0, top: obj.top ?? 0, width: obj.width ?? 0, height: obj.height ?? 0 };
+      const box = dragged;
       // 線、曲線、三角形、多邊形、曲環：可以拖曳頂點、每一段改直／曲的圖形（SPEC §11.2）
       if (obj instanceof Line && (t === "line" || t === "arrow" || t === "curve")) {
         const a = { x: obj.x1 ?? 0, y: obj.y1 ?? 0 };
@@ -972,7 +975,7 @@ export default function FigureEditor(props: FigureEditorProps) {
             ? new WbPoly(initialCurve(a, b), { ...style, fill: "", segs: ["curve", "curve"], shapeKind: "line" })
             : new WbPoly([a, b], { ...style, fill: "", shapeKind: "line", arrowEnd: t === "arrow" });
       } else if (t === "triangle") created = new WbPoly(isoTriangle(box), { ...closedStyle, closed: true, shapeKind: "triangle" });
-      else if (t === "polygon") created = new WbPoly(regularPolygon(sidesRef.current, box), { ...closedStyle, closed: true, shapeKind: "loop" });
+      else if (t === "polygon") created = new WbPoly(dragShapePoints("polygon", sidesRef.current, box), { ...closedStyle, closed: true, shapeKind: "loop" });
       else if (t === "loop") created = new WbPoly(ellipsePoints(LOOP_POINTS, box), { ...closedStyle, closed: true, shapeKind: "loop", segs: Array(LOOP_POINTS).fill("curve") });
       else {
         obj.set(closedStyle);

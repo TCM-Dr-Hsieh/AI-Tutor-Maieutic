@@ -12,10 +12,11 @@
  *   放上去後和形狀一樣可以拖曳、等比例縮放，點到其他地方、換工具或按「完成」就畫進點陣圖（2026-11-23 加入）。
  */
 import { useEffect, useRef, useState } from "react";
-import { Canvas, controlsUtils, Ellipse, FabricImage, FabricObject, Line, Rect, type TPointerEventInfo } from "fabric";
+import { Canvas, controlsUtils, Ellipse, FabricImage, FabricObject, Line, Polygon, Rect, type TPointerEventInfo } from "fabric";
 import Modal from "./Modal";
 import { addSlantControl, NODE_EVENT, WbPoly } from "../figure/shapes";
-import { ellipsePoints, initialCurve, isoTriangle, regularPolygon } from "../figure/curves";
+import { ellipsePoints, initialCurve, type Box } from "../figure/curves";
+import { dragBox, dragShapePoints, polyPreview, updatePolyPreview } from "../figure/shapePreview";
 import { clearActiveNode, deleteActiveNode, editPointAt, makePolyActions, polyInfo } from "../figure/polyEdit";
 import SelectionBar, { type SelectionInfo } from "../figure/SelectionBar";
 import { applyFill, applyFillAlpha, applyOutline, DEFAULT_FILL_ALPHA, fillState, shapeStyle } from "../figure/fill";
@@ -139,10 +140,11 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
     const ro = new ResizeObserver(fit);
     if (stageRef.current) ro.observe(stageRef.current);
 
-    let drawing: { obj: FabricObject; x0: number; y0: number } | null = null;
+    // box：拉的框（三角形、多邊形的預覽撐滿這個框；放開時用它做出圖形）
+    let drawing: { obj: FabricObject; x0: number; y0: number; box: Box } | null = null;
     const pt = (opt: TPointerEventInfo) => opt.scenePoint ?? fc.getScenePoint(opt.e);
     fc.on("mouse:down", (opt) => {
-      const { tool: t, color: c, width: w } = st.current;
+      const { tool: t, color: c, width: w, sides: n } = st.current;
       if (!SHAPES.includes(t)) return;
       if (opt.target) {
         // 點到剛畫的形狀：拖曳頂點、移動；點到形狀本身（不是節點、小方塊）時取消選取節點
@@ -158,39 +160,45 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
           ? new Line([p.x, p.y, p.x, p.y], { stroke: c, strokeWidth: w, strokeLineCap: "round", selectable: false, evented: false })
           : t === "ellipse" || t === "loop"
             ? new Ellipse({ ...origin, left: p.x, top: p.y, rx: 1, ry: 1, fill: "transparent", stroke: c, strokeWidth: t === "loop" ? 1 : w, strokeDashArray: t === "loop" ? [5, 4] : undefined, selectable: false, evented: false })
-            : new Rect({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: t === "rect" ? w : 1, strokeDashArray: t === "rect" ? undefined : [5, 4], selectable: false, evented: false });
+            : t === "triangle" || t === "polygon"
+              ? // 拉的時候就畫出三角形、多邊形（原本只有虛線外框，2026-11-29 手動測試 11.7）
+                polyPreview(t, n, p, { stroke: c, strokeWidth: w })
+              : new Rect({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false, evented: false });
       fc.add(obj);
-      drawing = { obj, x0: p.x, y0: p.y };
+      drawing = { obj, x0: p.x, y0: p.y, box: dragBox(p.x, p.y, p) };
     });
     fc.on("mouse:move", (opt) => {
       if (!drawing) return;
       const p = pt(opt);
       const { obj, x0, y0 } = drawing;
+      const box = (drawing.box = dragBox(x0, y0, p));
+      const t = st.current.tool;
       if (obj instanceof Line) obj.set({ x2: p.x, y2: p.y });
-      else if (obj instanceof Ellipse) obj.set({ left: Math.min(x0, p.x), top: Math.min(y0, p.y), rx: Math.abs(p.x - x0) / 2, ry: Math.abs(p.y - y0) / 2 });
-      else obj.set({ left: Math.min(x0, p.x), top: Math.min(y0, p.y), width: Math.abs(p.x - x0), height: Math.abs(p.y - y0) });
+      else if (obj instanceof Ellipse) obj.set({ left: box.left, top: box.top, rx: box.width / 2, ry: box.height / 2 });
+      else if (obj instanceof Polygon && (t === "triangle" || t === "polygon")) updatePolyPreview(obj, t, st.current.sides, box);
+      else obj.set(box);
       obj.setCoords();
       fc.requestRenderAll();
     });
     fc.on("mouse:up", () => {
       if (!drawing) return;
-      const { obj } = drawing;
+      const { obj, box: dragged } = drawing;
       drawing = null;
       fc.remove(obj);
-      const tiny = obj instanceof Line ? Math.hypot((obj.x2 ?? 0) - (obj.x1 ?? 0), (obj.y2 ?? 0) - (obj.y1 ?? 0)) < 4 : (obj.width ?? 0) < 3 && (obj.height ?? 0) < 3;
+      const tiny = obj instanceof Line ? Math.hypot((obj.x2 ?? 0) - (obj.x1 ?? 0), (obj.y2 ?? 0) - (obj.y1 ?? 0)) < 4 : dragged.width < 3 && dragged.height < 3;
       if (tiny) return;
       const { tool: t, color: c, width: w, sides: n, fillColor: fc0, fillAlpha: fa, outline: ol } = st.current;
       const style = { stroke: c, strokeWidth: w };
       // 封閉圖形：目前的填色、框線（沒有填色時一定有框線）
       const closedStyle = { ...style, ...shapeStyle(fc0 ? { color: fc0, alpha: fa } : null, ol, c) };
-      const box = { left: obj.left ?? 0, top: obj.top ?? 0, width: obj.width ?? 0, height: obj.height ?? 0 };
+      const box = dragged;
       let created: FabricObject;
       if (obj instanceof Line) {
         const a = { x: obj.x1 ?? 0, y: obj.y1 ?? 0 };
         const b = { x: obj.x2 ?? 0, y: obj.y2 ?? 0 };
         created = t === "curve" ? new WbPoly(initialCurve(a, b), { ...style, fill: "", segs: ["curve", "curve"], shapeKind: "line" }) : new WbPoly([a, b], { ...style, fill: "", shapeKind: "line", arrowEnd: t === "arrow" });
-      } else if (t === "triangle") created = new WbPoly(isoTriangle(box), { ...closedStyle, closed: true, shapeKind: "triangle" });
-      else if (t === "polygon") created = new WbPoly(regularPolygon(n, box), { ...closedStyle, closed: true, shapeKind: "loop" });
+      } else if (t === "triangle") created = new WbPoly(dragShapePoints("triangle", n, box), { ...closedStyle, closed: true, shapeKind: "triangle" });
+      else if (t === "polygon") created = new WbPoly(dragShapePoints("polygon", n, box), { ...closedStyle, closed: true, shapeKind: "loop" });
       else if (t === "loop") created = new WbPoly(ellipsePoints(LOOP_POINTS, box), { ...closedStyle, closed: true, shapeKind: "loop", segs: Array(LOOP_POINTS).fill("curve") });
       else {
         obj.set({ selectable: true, evented: true, strokeDashArray: undefined, ...closedStyle });

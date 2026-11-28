@@ -4,7 +4,8 @@
  * 預設不勾格線；放上去後和形狀一樣可以拖曳、縮放，點到其他地方、換工具就畫進點陣圖
  * → 真的畫出手寫視窗操作（jsdom 沒有畫布：2D context 用不做事的替身，圖片載入用記憶體裡的畫布）
  */
-import { FabricImage, type Canvas } from "fabric";
+import { FabricImage, Polyline, Rect, type Canvas, type FabricObject } from "fabric";
+import { WbPoly } from "../figure/shapes";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -453,5 +454,59 @@ describe("圖案視窗：換編另一個物件、換成別種坐標軸時是新�
     await act(async () => button("⟂ 3D 軸")!.click());
     expect(document.querySelector(".fe-panel h4")?.textContent).toBe("3D 坐標軸");
     expect(texts()).toEqual(["x", "y", "z"]);
+  });
+});
+
+describe("拉三角形、多邊形的時候就看得到形狀（2026-11-29 手動測試 11.7）", () => {
+  const figureCanvas = () => (window as unknown as { __aiTutorDev: { figureCanvas: Canvas } }).__aiTutorDev.figureCanvas;
+  const pts = (o: FabricObject) => (o as Polyline).points.map((q) => ({ x: Math.round(q.x * 10) / 10, y: Math.round(q.y * 10) / 10 }));
+
+  /** 按下、拖到終點但還沒放開：回傳畫布上的預覽（頂點先記下來），再放開，回傳畫好的形狀 */
+  async function dragWithPreview(canvas: () => Canvas, from: { x: number; y: number }, to: { x: number; y: number }) {
+    const el = canvas().upperCanvasEl;
+    const ev = (type: string, p: { x: number; y: number }) => new MouseEvent(type, { clientX: p.x, clientY: p.y, button: 0, buttons: 1, bubbles: true, cancelable: true });
+    await act(async () => void el.dispatchEvent(ev("mousedown", from)));
+    await act(async () => void document.dispatchEvent(ev("mousemove", { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 })));
+    await act(async () => void document.dispatchEvent(ev("mousemove", to)));
+    const preview = canvas().getObjects().at(-1)!;
+    const previewPts = preview instanceof Polyline ? pts(preview) : null;
+    await act(async () => void document.dispatchEvent(ev("mouseup", to)));
+    await flush();
+    return { preview, previewPts, done: canvas().getActiveObject()! };
+  }
+
+  it("手寫草稿的三角形：拉的時候就是三角形（不是虛線方框），頂點和放開後的一樣", async () => {
+    await openPad();
+    await act(async () => button("△ 三角形")!.click());
+    const { preview, previewPts, done } = await dragWithPreview(sketchCanvas, { x: 100, y: 100 }, { x: 220, y: 190 });
+    expect(preview).not.toBeInstanceOf(Rect);
+    expect(preview).toBeInstanceOf(Polyline);
+    expect(previewPts).toHaveLength(3);
+    expect(done).toBeInstanceOf(WbPoly);
+    expect(pts(done)).toEqual(previewPts);
+  });
+
+  it("手寫草稿的多邊形：拉的時候就是 5 邊形，頂點和放開後的一樣", async () => {
+    await openPad();
+    await act(async () => button("⬠ 多邊形")!.click());
+    const { preview, previewPts, done } = await dragWithPreview(sketchCanvas, { x: 80, y: 60 }, { x: 260, y: 230 });
+    expect(preview).not.toBeInstanceOf(Rect);
+    expect(previewPts).toHaveLength(5);
+    expect(done).toBeInstanceOf(WbPoly);
+    expect(pts(done)).toEqual(previewPts);
+  });
+
+  it("圖案視窗的多邊形也一樣（三角形本來就有預覽）", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => root!.render(createElement(FigureEditor, { ai: null, subjectHint: "", onSave: vi.fn(), onCancel: vi.fn() })));
+    await flush();
+    await act(async () => button("⬠ 多邊形")!.click());
+    const { preview, previewPts, done } = await dragWithPreview(figureCanvas, { x: 80, y: 60 }, { x: 260, y: 230 });
+    expect(preview).not.toBeInstanceOf(Rect);
+    expect(previewPts).toHaveLength(5);
+    expect(done).toBeInstanceOf(WbPoly);
+    expect(pts(done)).toEqual(previewPts);
   });
 });

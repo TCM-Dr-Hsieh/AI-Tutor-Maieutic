@@ -1630,8 +1630,15 @@ code,
 }
 .modal {
   background: var(--panel);
+  /* 視窗不是 portal：放在學生訊息的藍色泡泡（白字、保留換行）裡時，不繼承外層的文字顏色、換行（2026-11-29 手動測試 11.6：附件的「AI 讀到的內容」是白字）。
+     很長、沒有空格的字串（網址、長檔名）在視窗寬度內斷行 */
+  color: var(--ink);
+  white-space: normal;
+  overflow-wrap: break-word;
   border-radius: 14px;
   width: min(560px, 100%);
+  /* 背景是 grid 置中：最小寬度預設是內容的最小寬度，一長串沒有空格的字會把整欄撐寬、視窗推出畫面（另一個 AI 複查 P2） */
+  min-width: 0;
   max-height: calc(100dvh - 32px);
   display: flex;
   flex-direction: column;
@@ -1644,12 +1651,19 @@ code,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--line);
 }
 .modal-head h3 {
   margin: 0;
   font-size: calc(16px * var(--font-scale));
+  /* 長檔名的標題斷行，不把右上角的關閉鈕擠出去 */
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.modal-head > button {
+  flex-shrink: 0;
 }
 .modal-body {
   padding: 14px 16px;

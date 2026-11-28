@@ -166,6 +166,7 @@
 - **設定改了要能停**：新增一個會送資料出去的服務，要比照第 3.3 節，給它一個「設定版本」：撤回同意或換了服務時，送到一半的請求要停，晚回來的結果不用。
 - **還沒有真的使用者**：資料格式、設定預設值可以直接改，不做遷移（真的有使用者之後就要改成要做）。
 - **桌面版拖不進檔案**：Tauri 2 的視窗預設開啟原生的拖放（`dragDropEnabled`），Windows 上網頁就收不到檔案的拖放事件，白板、對話框、共用資源都拖不進去（只能 Ctrl+V）；瀏覽器開發模式沒有 Tauri，看不出來。`src-tauri/tauri.conf.json` 的視窗要設 `"dragDropEnabled": false`（`src/app/desktopConfig.test.ts` 會檢查）；新增視窗時也要設。拖放交給網頁之後，檔案拖到沒有處理拖放的地方會被打開、從瀏覽器拖來的連結放在不能輸入的地方會導向那個網址，都會換掉整個 App：`src/main.tsx` 掛了全域的防護（`app/dropGuard.ts`；連結放在文字輸入框、contenteditable（白板文字）照常插入網址；數字欄、唯讀或停用的欄位擋下）。新增會接檔案（或連結）拖放的區塊時，`dragover` 要 `preventDefault()`，不然會被防護擋下（不准放下）。白板的 drop 在捕獲階段把所有檔案攔下（`components/boardDrop.ts`），不收的類型不能往下傳給 CodeMirror：它會把整份檔案讀成文字插進白板。
+- **對話視窗會繼承外層的樣式**：`components/Modal.tsx` 不是 portal，視窗的 DOM 在打開它的元件裡面（例如訊息附件的檢視視窗在學生訊息的藍色泡泡裡）。會往下繼承的樣式（文字顏色、`white-space`、`overflow-wrap`）`.modal` 自己設定了（`src/components/modalStyle.test.ts` 檢查）。視窗的背景是 grid 置中，`.modal` 要有 `min-width: 0`，不然一長串沒有空格的字會把整欄撐寬、視窗推出畫面；`position: fixed` 的背景照常蓋滿畫面，但外層有 `opacity`、`transform`、`filter` 時視窗也會跟著變淡或被裁切；外層自成一層（`position: fixed` 加 `z-index`，例如窄畫面時抽屜狀態的對話框）時，視窗的 `z-index` 也只在那一層裡比（休息提醒橫條會疊在視窗背景上面）。這種地方要把視窗放到外面。
 
 ## 7. 開發環境
 
