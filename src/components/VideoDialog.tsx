@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import Modal from "./Modal";
-import { isOnlineVideoUrl, isVideoPath, MAX_VIDEO_BYTES, parseClock, rangeText, timeText, type VideoRef } from "../figure/video";
+import { isOnlineVideoUrl, isVideoFile, MAX_VIDEO_BYTES, parseClock, rangeText, timeText, type VideoRef } from "../figure/video";
 import { explicitRange, splitOwnRange } from "../pack/onlineVideo";
 
 type MediaUrl = { url: string; release(): void };
@@ -156,7 +156,7 @@ export default function VideoDialog(props: { source: WhiteboardVideo; initial?: 
   const pickFile = (f: File | undefined) => {
     if (!f) return;
     setErr(null);
-    if (!isVideoPath(f.name)) return setErr(`「${f.name}」不是 App 能播放的影片（支援 MP4、WebM、M4V）。`);
+    if (!isVideoFile(f.name)) return setErr(`「${f.name}」不是 App 能播放的影片（支援 MP4、WebM、M4V）。`);
     if (f.size > MAX_VIDEO_BYTES) return setErr(`「${f.name}」超過 ${MAX_VIDEO_BYTES / 1024 / 1024} MB，請先剪短或壓縮。`);
     setFile(f);
     applyAuto({ caption: baseName(f.name) });

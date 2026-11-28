@@ -88,6 +88,23 @@ describe("#7 影片視窗", () => {
     expect(fields().map((f) => f.value)).toEqual(["我自己寫的說明", "0:05", "0:10"]);
   });
 
+  it("選電腦裡的影片檔：檔名有 #（「課程 #1.mp4」）照樣收（2026-11-29 複查：# 後面不能當成網址片段切掉）", async () => {
+    const created = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    await act(async () => root!.render(createElement(VideoDialog, { source: source(), onSave: () => undefined, onClose: () => undefined })));
+    const pick = async (name: string) => {
+      const input = document.querySelector<HTMLInputElement>('.video-pick input[type="file"]')!;
+      Object.defineProperty(input, "files", { value: [new File(["x"], name, { type: "video/mp4" })], configurable: true });
+      await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
+    };
+    await pick("課程 #1.mp4");
+    expect(document.querySelector(".warn")).toBeNull();
+    expect(document.querySelector(".video-pick")?.textContent).toContain("課程 #1.mp4（");
+    expect(created).toHaveBeenCalled();
+    await pick("課程 #1.mov");
+    expect(document.querySelector(".warn")?.textContent).toContain("不是 App 能播放的影片");
+  });
+
   it("時間的寫法：整秒 1:30，有小數 1:30.5；讀得回來", () => {
     expect([timeText(90), timeText(90.5), timeText(12.64), timeText(3723.1)]).toEqual(["1:30", "1:30.5", "0:12.6", "1:02:03.1"]);
     expect([parseClock("1:30.5"), parseClock("0:12.6"), parseClock("1:02:03.1")]).toEqual([90.5, 12.6, 3723.1]);

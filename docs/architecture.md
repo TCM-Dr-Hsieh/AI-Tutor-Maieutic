@@ -35,6 +35,7 @@
 | PDF 匯出 | WebView2 PrintToPdf 直接存檔（Rust 的 `print_to_pdf`），失敗時改開系統列印視窗（`export/print.ts`） | 系統列印視窗（`window.print()`） |
 | 關窗存檔 | 攔住關窗，等補存完成才關（`app/closeGuard.ts` 的 `guardClose`）；存檔失敗或逾時，問使用者要不要直接關閉 | 頁面隱藏或離開時存（`visibilitychange`、`pagehide`；`SessionView`、`MentorView`、`ChapterHome` 各自掛） |
 | 自我測試 | 環境變數 `AI_TUTOR_SELFTEST`（§7） | 沒有 |
+| 拖放檔案 | 網頁的拖放事件（`tauri.conf.json` 的視窗要設 `"dragDropEnabled": false`，Tauri 預設會在 Windows 上接走拖放，網頁收不到） | 網頁的拖放事件 |
 
 ## 2. 資料夾
 
@@ -164,6 +165,7 @@
 - **金鑰、同意都綁網址**：任何會改網址的地方，都要想到金鑰（`changeServiceUrl`／`withBaseUrl`）和同意（`aiConsent`＋`consentBaseUrl`）。
 - **設定改了要能停**：新增一個會送資料出去的服務，要比照第 3.3 節，給它一個「設定版本」：撤回同意或換了服務時，送到一半的請求要停，晚回來的結果不用。
 - **還沒有真的使用者**：資料格式、設定預設值可以直接改，不做遷移（真的有使用者之後就要改成要做）。
+- **桌面版拖不進檔案**：Tauri 2 的視窗預設開啟原生的拖放（`dragDropEnabled`），Windows 上網頁就收不到檔案的拖放事件，白板、對話框、共用資源都拖不進去（只能 Ctrl+V）；瀏覽器開發模式沒有 Tauri，看不出來。`src-tauri/tauri.conf.json` 的視窗要設 `"dragDropEnabled": false`（`src/app/desktopConfig.test.ts` 會檢查）；新增視窗時也要設。拖放交給網頁之後，檔案拖到沒有處理拖放的地方會被打開、從瀏覽器拖來的連結放在不能輸入的地方會導向那個網址，都會換掉整個 App：`src/main.tsx` 掛了全域的防護（`app/dropGuard.ts`；連結放在文字輸入框、contenteditable（白板文字）照常插入網址；數字欄、唯讀或停用的欄位擋下）。新增會接檔案（或連結）拖放的區塊時，`dragover` 要 `preventDefault()`，不然會被防護擋下（不准放下）。白板的 drop 在捕獲階段把所有檔案攔下（`components/boardDrop.ts`），不收的類型不能往下傳給 CodeMirror：它會把整份檔案讀成文字插進白板。
 
 ## 7. 開發環境
 

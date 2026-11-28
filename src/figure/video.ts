@@ -35,9 +35,16 @@ export function videoMime(path: string): string {
   return p.endsWith(".webm") ? "video/webm" : "video/mp4";
 }
 
+/** 白板語法裡的影片路徑（可能帶 ?、#：# 後面是時間）。本機檔名、App 裡的檔案路徑用 isVideoFile */
 export function isVideoPath(p: string): boolean {
   const path = p.split(/[?#]/)[0].toLowerCase();
   return LOCAL_VIDEO_EXTS.some((e) => path.endsWith(e));
+}
+
+/** 本機的影片檔（拖放、手動選檔的檔名，學習包、附件的檔案路徑）：看完整檔名，# ? 是檔名的一部分 */
+export function isVideoFile(name: string): boolean {
+  const n = name.toLowerCase();
+  return LOCAL_VIDEO_EXTS.some((e) => n.endsWith(e));
 }
 
 const VIDEO_HOSTS = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com|vimeo\.com|bilibili\.com|b23\.tv)$/i;

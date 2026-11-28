@@ -4,11 +4,14 @@ import "katex/dist/katex.min.css";
 import "./styles.css";
 import App from "./app/App";
 import AppErrorBoundary from "./app/AppErrorBoundary";
+import { installDropGuard } from "./app/dropGuard";
 import { loadSettings } from "./lib/settings";
 import { applyAppearance } from "./lib/theme";
 
 // 第一次畫面之前就套用色調與字體大小，不會先閃一下預設的色調（SPEC §7.5）
 applyAppearance(loadSettings());
+// 檔案、連結拖到沒有處理拖放的地方放開：不打開那個檔案或網址（桌面版把拖放交給網頁之後，WebView2 會把整個 App 換掉）
+installDropGuard(window);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

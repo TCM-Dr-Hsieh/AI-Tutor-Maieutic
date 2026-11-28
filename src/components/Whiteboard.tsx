@@ -23,7 +23,7 @@ import SmilesDialog from "./SmilesDialog";
 import Modal from "./Modal";
 import ImageFlows, { figureActionsFor, type ImageFlowsHandle, type LectureImageSource } from "./ImageFlows";
 import VideoDialog, { type WhiteboardVideo } from "./VideoDialog";
-import { clock, isVideoPath, parseVideoLine, videoLine, type VideoRef } from "../figure/video";
+import { clock, parseVideoLine, videoLine, type VideoRef } from "../figure/video";
 import { hydrateVideos } from "../editor/videoBlock";
 import { useVoice, type VoiceAccess } from "./useVoice";
 import { editorVoiceContext } from "../agent/voiceServices";
@@ -34,7 +34,7 @@ import PdfFlows, { type PdfFlowsHandle } from "../pdf/PdfFlows";
 import type { WhiteboardPdf } from "../pdf/boardPdf";
 import { linkAt, parsePdfHref } from "../pdf/documents";
 import { loadSourceImage } from "../pdf/sourceImage";
-import { isHeic } from "../attach/types";
+import { boardDropRejectText, boardFileOf, onBoardDragOver, onBoardDrop, type BoardFile } from "./boardDrop";
 
 /** 化學編輯視窗（含 RDKit、Ketcher）很大，用到時才載入 */
 const ChemEditor = lazy(() => import("../chem/ChemEditor"));
@@ -109,8 +109,8 @@ export default function Whiteboard(p: WhiteboardProps) {
   const [voiceHelp, setVoiceHelp] = useState(false);
   const [redPenVisible, setRedPenVisible] = useState(loadRedPenVisible);
   const [redPenOpen, setRedPenOpen] = useState(false);
-  /** 📷 截圖到白板失敗的說明 */
-  const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  /** 📷 截圖到白板失敗、拖了白板不收的檔案的說明 */
+  const [notice, setNotice] = useState<{ title: string; text: string } | null>(null);
   const imagesRef = useRef<ImageFlowsHandle | null>(null);
   const pdfRef = useRef<PdfFlowsHandle | null>(null);
   const propsRef = useRef(p);
@@ -148,7 +148,7 @@ export default function Whiteboard(p: WhiteboardProps) {
               const name = src.split("/").pop() ?? src;
               imagesRef.current?.openSource(img, { kind: "video", path: src, time, name }, `影片截圖 ${clock(time)}`, after);
             })
-            .catch((e: unknown) => setSnapshotError((e as Error).message));
+            .catch((e: unknown) => setNotice({ title: "📷 截圖到白板", text: (e as Error).message }));
         },
       },
       redPen: { dismiss: (id) => propsRef.current.redPen?.onDismiss(id) },
@@ -156,39 +156,28 @@ export default function Whiteboard(p: WhiteboardProps) {
     });
     boardRef.current = board;
     p.onReady(board);
-    // 貼上或拖曳圖片檔到白板：開「插入圖片」視窗
+    // 貼上或拖曳檔案到白板：PDF 開「📄 插入 PDF」、影片開「🎬 影片」、圖片開「插入圖片」（boardDrop.ts）
     const host = hostRef.current!;
-    const imageFile = (list: FileList | undefined | null) => [...(list ?? [])].find((f) => f.type.startsWith("image/") || isHeic(f.name, f.type));
-    // 影片檔：開「🎬 影片」視窗（有影片功能時）
-    const videoFile = (list: FileList | undefined | null) => (propsRef.current.video ? [...(list ?? [])].find((f) => isVideoPath(f.name)) : undefined);
-    // PDF：開「📄 插入 PDF」（有 PDF 功能時）
-    const pdfFile = (list: FileList | undefined | null) => (propsRef.current.pdf ? [...(list ?? [])].find((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name)) : undefined);
+    const can = () => ({ pdf: !!propsRef.current.pdf, video: !!propsRef.current.video });
+    const openBoardFile = (f: BoardFile) => {
+      if (f.kind === "pdf") pdfRef.current?.openFile(f.file);
+      else if (f.kind === "video") setDialog({ type: "video", file: f.file });
+      else imagesRef.current?.openFile(f.file);
+    };
     const onPaste = (e: ClipboardEvent) => {
-      const pdf = pdfFile(e.clipboardData?.files);
-      const video = pdf ? undefined : videoFile(e.clipboardData?.files);
-      const file = pdf || video ? undefined : imageFile(e.clipboardData?.files);
-      if ((!file && !video && !pdf) || propsRef.current.locked) return;
+      const f = boardFileOf(e.clipboardData?.files, can());
+      if (!f || propsRef.current.locked) return;
       e.preventDefault();
       e.stopPropagation();
-      if (pdf) pdfRef.current?.openFile(pdf);
-      else if (video) setDialog({ type: "video", file: video });
-      else imagesRef.current?.openFile(file!);
+      openBoardFile(f);
     };
-    const onDragOver = (e: DragEvent) => {
-      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
-    };
-    const onDrop = (e: DragEvent) => {
-      const pdf = pdfFile(e.dataTransfer?.files);
-      const video = pdf ? undefined : videoFile(e.dataTransfer?.files);
-      const file = pdf || video ? undefined : imageFile(e.dataTransfer?.files);
-      if (!file && !video && !pdf) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (propsRef.current.locked) return;
-      if (pdf) pdfRef.current?.openFile(pdf);
-      else if (video) setDialog({ type: "video", file: video });
-      else imagesRef.current?.openFile(file!);
-    };
+    const onDragOver = (e: DragEvent) => onBoardDragOver(e, !!propsRef.current.locked);
+    const onDrop = (e: DragEvent) =>
+      onBoardDrop(
+        e,
+        { ...can(), locked: !!propsRef.current.locked },
+        { open: openBoardFile, reject: (files) => setNotice({ title: "拖檔案到白板", text: boardDropRejectText(files, can()) }) },
+      );
     // 編輯時 Ctrl（⌘）＋點 PDF 的連結（「📄 講義.pdf 第 3 頁」）：打開原頁
     const onClick = (e: MouseEvent) => {
       if (!(e.ctrlKey || e.metaKey) || !propsRef.current.pdf) return;
@@ -572,9 +561,9 @@ export default function Whiteboard(p: WhiteboardProps) {
           openRegion={(img, from, caption) => imagesRef.current?.openSource(img, from, caption)}
         />
       )}
-      {snapshotError && (
-        <Modal title="📷 截圖到白板" onClose={() => setSnapshotError(null)} footer={<button type="button" className="btn primary" onClick={() => setSnapshotError(null)}>知道了</button>}>
-          <p>{snapshotError}</p>
+      {notice && (
+        <Modal title={notice.title} onClose={() => setNotice(null)} footer={<button type="button" className="btn primary" onClick={() => setNotice(null)}>知道了</button>}>
+          <p>{notice.text}</p>
         </Modal>
       )}
       {voiceHelp && (

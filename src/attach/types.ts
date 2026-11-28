@@ -100,12 +100,15 @@ export function isHeic(name: string, mime = ""): boolean {
   return /\.(heic|heif)$/i.test(name) || /^image\/hei[cf]/i.test(mime);
 }
 
+/** App 播不出來的影片格式（要轉成 MP4；白板拖放的提示也用，src/components/boardDrop.ts） */
+export const UNPLAYABLE_VIDEO_EXTS = ["mov", "avi", "mkv", "wmv", "flv", "3gp"];
+
 /** 不支援的檔案：給學生看的說明 */
 export function unsupportedMessage(name: string): string {
   const ext = extOf(name);
   if (ext === "doc") return `「${name}」是舊版 Word 檔，請另存成 .docx 或 PDF 再附上。`;
   if (ext === "ppt" || ext === "pptx") return `「${name}」是 PowerPoint 檔，目前不支援，請另存成 PDF 再附上。`;
-  if (["mov", "avi", "mkv", "wmv", "flv", "3gp"].includes(ext)) return `「${name}」的影片格式 App 播不出來，請轉成 MP4（H.264）再附上。`;
+  if (UNPLAYABLE_VIDEO_EXTS.includes(ext)) return `「${name}」的影片格式 App 播不出來，請轉成 MP4（H.264）再附上。`;
   return `「${name}」的格式不支援。可以附上圖片、PDF、Word（.docx）、Excel（.xlsx、.xls、.csv）、txt、md、影片（.mp4、.webm、.m4v）。`;
 }
 

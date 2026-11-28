@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { markdown } from "@codemirror/lang-markdown";
-import { clock, parseClock, parseTimeRange, parseVideoLine, rangeText, videoLine, videoRefOf } from "./video";
+import { clock, isVideoFile, parseClock, parseTimeRange, parseVideoLine, rangeText, videoLine, videoRefOf } from "./video";
 import { renderMarkdown } from "../lib/markdown";
 import { scanBlocks } from "../editor/livePreview";
 import { attachmentLabel, classifyFile, maxBytesOf } from "../attach/types";
@@ -192,6 +192,32 @@ describe("插入影片的來源", () => {
     for (const s of ["s01", "s02"]) await store.writeBytes(`projects/p/pack/ch01/${s}/video/video.json`, bytes(JSON.stringify({ items: [{ kind: "file", path: `${s}.mp4` }] })));
     const list = await packVideoChoices(store, "p", pack, "ch01/s02");
     expect(list.map((c) => c.path)).toEqual(["ch01/s02/video/s02.mp4", "ch01/s01/video/s01.mp4"]);
+  });
+
+  it("檔名有 # 的影片（「課程 #1.mp4」）：本機檔案、學習包的檔案看完整檔名，不把 # 後面當成網址片段", async () => {
+    expect(isVideoFile("課程 #1.mp4")).toBe(true);
+    expect(isVideoFile("D:/影片/第#2講.WEBM")).toBe(true);
+    expect(isVideoFile("a#b.m4v")).toBe(true);
+    expect(isVideoFile("課程 #1.mov")).toBe(false);
+    expect(isVideoFile("a.mp4#t=10")).toBe(false);
+    expect(isVideoFile("a.mp4.txt")).toBe(false);
+    const store = new MemoryStore();
+    // video.json 的路徑和 Markdown 連結同一個規則（resolveInside）：檔名裡的 # 寫成 %23
+    await store.writeBytes("projects/p/pack/ch01/s02/video/video.json", bytes(JSON.stringify({ items: [{ kind: "file", path: "第 %231 講.mp4" }] })));
+    await store.writeBytes("projects/p/pack/ch01/s02/video/第 #1 講.mp4", bytes("PACK"));
+    const v = boardVideo({ store, dir: "att", chat: () => [], pack: { projectId: "p", json: pack, node: "ch01/s02" } });
+    // 電腦的影片檔（手動選檔、拖放）：存進 media/ 的檔名去掉 #，白板語法認得
+    const rel = await v.importFile(new File([bytes("MINE")], "課程 #1.mp4", { type: "video/mp4" }));
+    expect(rel).toMatch(/^media\/[a-z0-9]+-課程-1\.mp4$/);
+    expect(safeMediaPath(rel)).toBe(rel);
+    // 學習包裡的影片：列得出來，也插得進白板（複製進 media/ 的檔名去掉 #）
+    const choices = await v.packVideos!();
+    expect(choices.map((c) => c.path)).toEqual(["ch01/s02/video/第 #1 講.mp4"]);
+    const c = await v.importPack!("ch01/s02/video/第 #1 講.mp4");
+    expect(c).toMatch(/^media\/c[a-z0-9]+-第-1-講\.mp4$/);
+    expect(text(await store.readBytes(`att/${c}`))).toBe("PACK");
+    // 白板語法的路徑照舊：# 後面是時間
+    expect(parseVideoLine("![x](media/a.mp4#t=10)")).toMatchObject({ src: "media/a.mp4", start: 10 });
   });
 });
 

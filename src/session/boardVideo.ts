@@ -10,7 +10,7 @@ import { allAttachments } from "../attach/store";
 import type { Attachment } from "../attach/types";
 import { chunkKey } from "../agent/semantic";
 import { loadVideoItems } from "../app/video";
-import { isVideoPath, MAX_VIDEO_BYTES, MEDIA_DIR, videoMime } from "../figure/video";
+import { isVideoFile, isVideoPath, MAX_VIDEO_BYTES, MEDIA_DIR, videoMime } from "../figure/video";
 import { resolveInside } from "../pack/markdown";
 import { iterLectures, type PackJson } from "../pack/types";
 import { packPath } from "../projects/projects";
@@ -61,7 +61,7 @@ export async function packVideoChoices(store: FileStore, projectId: string, pack
       const where = `${lec.title}｜第 ${i + 1} 支`;
       if (it.kind === "file") {
         const path = resolveInside(`${lec.dir}/video`, it.path);
-        if (path && isVideoPath(path)) out.push({ label: `${where}：${path.split("/").pop()}`, path });
+        if (path && isVideoFile(path)) out.push({ label: `${where}：${path.split("/").pop()}`, path });
       } else if (it.kind === "online") out.push({ label: `${where}：${it.title ?? it.url}`, url: it.url, start: it.start, end: it.end });
     });
   }
@@ -92,7 +92,7 @@ export function boardVideo(o: BoardVideoOptions): BoardVideoAccess {
   const { store, dir } = o;
   const queue = joinPath(dir, MEDIA_DIR);
   const localVideo = (storePath: string): Promise<string> => {
-    if (!isVideoPath(storePath)) return Promise.reject(new Error("不是 App 能播放的影片（支援 MP4、WebM、M4V）"));
+    if (!isVideoFile(storePath)) return Promise.reject(new Error("不是 App 能播放的影片（支援 MP4、WebM、M4V）"));
     const inside = storePath.startsWith(`${dir}/`) ? safeMediaPath(storePath.slice(dir.length + 1)) : null;
     if (inside) return Promise.resolve(inside);
     return enqueueSave(queue, async () => {
@@ -115,7 +115,7 @@ export function boardVideo(o: BoardVideoOptions): BoardVideoAccess {
       return mediaUrl(store, full, videoMime(rel));
     },
     importFile(file) {
-      if (!isVideoPath(file.name)) return Promise.reject(new Error(`「${file.name}」不是 App 能播放的影片（支援 MP4、WebM、M4V）。`));
+      if (!isVideoFile(file.name)) return Promise.reject(new Error(`「${file.name}」不是 App 能播放的影片（支援 MP4、WebM、M4V）。`));
       if (file.size > MAX_VIDEO_BYTES) return Promise.reject(new Error(`「${file.name}」超過 ${MAX_VIDEO_BYTES / 1024 / 1024} MB。`));
       const rel = joinPath(MEDIA_DIR, mediaFileName(uid(), file.name));
       return enqueueSave(queue, async () => {
