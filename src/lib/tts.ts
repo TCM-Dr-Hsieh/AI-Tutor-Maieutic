@@ -4,7 +4,7 @@
  * - 要唸的文字：Markdown 的符號拿掉；連結只唸文字；程式碼、數學式、表格、圖各用一句「（程式碼）」「（數學式）」「（表格）」「（圖）」帶過。
  * - 長回覆分段（照句子切；第一段約 40 字，比較快開始唸；之後一段最多約 200 字）。每一行（標題、清單項目）沒有標點結尾時補「。」，唸的時候有停頓。
  * - 系統語音：瀏覽器的 speechSynthesis（Windows 內建的聲音；桌面版的網頁元件可能還有微軟的線上自然語音）。
- * - API：OpenAI／OpenRouter 相容的 POST {網址}/audio/speech（model、input、voice、instructions），回傳音訊位元組。
+ * - API：OpenAI／OpenRouter 相容的 POST {網址}/audio/speech（model、input、voice、instructions；語速不是 1× 時加 speed），回傳音訊位元組。
  *   格式自動判斷：WAV、MP3、Ogg、FLAC 整段收完再播；其他當成 16 位元 PCM，邊收邊交出去播（自己架的 Qwen3-TTS 會串流）。
  *   PCM 的取樣率看 Content-Type 的 rate（Gemini：audio/pcm;rate=24000;channels=1）或 X-Sample-Rate 標頭（audio.cpp），沒寫時 24000 Hz。
  *   不跟隨重新導向（同意的是這個網址）。
@@ -232,7 +232,15 @@ export interface SpeechApiConfig {
   voice: string;
   /** 語氣指示（選填） */
   instructions?: string;
+  /** 語速（和系統語音共用的設定；1 以外才送 OpenAI 標準的 speed，不支援的服務在 1× 時不會出錯；2026-11-28） */
+  speed?: number;
 }
+
+/** 這次要送的語速：1 以外的正數（沒給、1、壞掉的值都不送） */
+export const sentSpeed = (cfg: Pick<SpeechApiConfig, "speed">): number | undefined => (Number.isFinite(cfg.speed) && cfg.speed! > 0 && cfg.speed !== 1 ? cfg.speed : undefined);
+
+/** 有送語速、服務回 400／422 時加在錯誤後面的提示 */
+export const SPEED_HINT = "這個服務可能不支援語速，到「設定」→「🎤 語音與影片」把語速改回 1× 試試";
 
 /** 朗讀服務的錯誤（說明給使用者看） */
 export class SpeechError extends Error {
@@ -256,20 +264,26 @@ export async function fetchSpeech(
   const stillAllowed = () => !opts.allowed || opts.allowed();
   if (!stillAllowed()) throw new SpeechError(SETTINGS_CHANGED);
   let res: Response;
+  const speed = sentSpeed(cfg);
   try {
     res = await fetch(`${cfg.baseUrl.replace(/\/+$/, "")}/audio/speech`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}) },
-      body: JSON.stringify({ model: cfg.model, input: text, voice: cfg.voice, ...(cfg.instructions?.trim() ? { instructions: cfg.instructions.trim() } : {}) }),
+      body: JSON.stringify({ model: cfg.model, input: text, voice: cfg.voice, ...(cfg.instructions?.trim() ? { instructions: cfg.instructions.trim() } : {}), ...(speed !== undefined ? { speed } : {}) }),
       signal: opts.signal,
       redirect: "error",
     });
   } catch (e) {
-    if ((e as Error).name === "AbortError") throw e;
+    // 停止或逾時（設定頁的試聽、測試）照原樣丟出去：逾時顯示「沒有回應」，不說成連不上（subagent 複查；和下面收資料時一樣）
+    if ((e as Error).name === "AbortError" || opts.signal?.aborted) throw e;
     throw new SpeechError(`朗讀服務連不上（${cfg.baseUrl}；服務要允許跨來源請求（CORS）；網址會轉到別的地方時也不送）`);
   }
   if (!res.ok) {
-    const body = await res.text().catch(() => "");
+    // 錯誤內文讀到一半停止或逾時：照原樣丟出去（另一個 AI 複查 P3：原本吞掉，試聽 60 秒逾時只說 422）；其他讀不出來時沒有內文
+    const body = await res.text().catch((e: unknown) => {
+      if ((e as Error).name === "AbortError" || opts.signal?.aborted) throw e;
+      return "";
+    });
     let msg = body.slice(0, 200);
     try {
       const j = JSON.parse(body) as { error?: { message?: string } | string };
@@ -277,7 +291,9 @@ export async function fetchSpeech(
     } catch {
       /* 不是 JSON */
     }
-    throw new SpeechError(`朗讀服務回傳錯誤 ${res.status}${msg ? `：${msg}` : ""}`);
+    // 有送語速、服務說請求的內容不對：可能是不支援語速（OpenRouter 等服務支不支援不一定；2026-11-28）
+    const hint = speed !== undefined && (res.status === 400 || res.status === 422) ? `（${SPEED_HINT}）` : "";
+    throw new SpeechError(`朗讀服務回傳錯誤 ${res.status}${msg ? `：${msg}` : ""}${hint}`);
   }
   const contentType = res.headers.get("content-type") ?? "";
   const sampleRate = res.headers.get("x-sample-rate");
@@ -369,17 +385,57 @@ export async function httpSpeech(cfg: SpeechApiConfig, text: string, opts: { sig
   return audioBlob(await fetchSpeech(cfg, text, opts));
 }
 
-/** 朗讀服務的聲音清單（設定頁用）：OpenRouter 讀模型的 supported_voices；其他服務讀 /audio/voices */
-export async function listSpeechVoices(baseUrl: string, model: string, apiKey?: string): Promise<string[]> {
+/**
+ * 模型有語速功能（OpenRouter 的模型資料寫的）：寫了範圍時是範圍（例如 ElevenLabs 0.7～1.2）；有語速、但沒寫範圍時 {}
+ * （另一個 AI 複查 P2：OpenRouter 沒寫語速時照測試時的語速，所以「有語速」要和「不知道」分開記）
+ */
+export type SpeedRange = { min?: number; max?: number };
+
+/** 是不是 OpenRouter（模型資料寫了每個朗讀模型支援的參數） */
+export const isOpenRouter = (baseUrl: string): boolean => /openrouter\.ai/i.test(baseUrl);
+
+/**
+ * 朗讀模型的資料（設定頁的聲音清單、測試用）：
+ * - OpenRouter 讀 /audio/speech/models/{模型}：聲音在 output_modalities[].supported_parameters.voice.values（2026-11-28 subagent 實查：
+ *   回傳的就是模型本身，外面沒有 data；原本讀的 supported_voices 已經沒有，聲音清單一直是空的）；舊的 supported_voices 照樣認。
+ *   語速：supported_parameters 有 speed 而且寫了範圍（type range）時是它的範圍；有 speed 但沒寫範圍時 {}（有語速功能，照設定送）；
+ *   有寫支援的參數、但沒有 speed 時 null（這個模型沒有語速功能，例如預設的 Gemini 朗讀）；沒寫支援的參數時 undefined（不知道）
+ * - 其他服務讀 /audio/voices；語速 undefined（不知道，照設定送）
+ */
+export async function speechModelInfo(baseUrl: string, model: string, apiKey?: string, signal?: AbortSignal): Promise<{ voices: string[]; speed?: SpeedRange | null }> {
   const base = baseUrl.replace(/\/+$/, "");
   const headers = apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined;
-  const openrouter = /openrouter\.ai/i.test(base);
-  const res = await fetch(openrouter ? `${base}/audio/speech/models/${model.split("/").map(encodeURIComponent).join("/")}` : `${base}/audio/voices`, { headers, redirect: "error" });
+  const openrouter = isOpenRouter(base);
+  const res = await fetch(openrouter ? `${base}/audio/speech/models/${model.split("/").map(encodeURIComponent).join("/")}` : `${base}/audio/voices`, { headers, redirect: "error", signal });
   if (!res.ok) throw new Error(`服務回應 ${res.status}`);
   const json = (await res.json()) as Record<string, unknown>;
-  const data = (json.data ?? json) as Record<string, unknown>;
-  const raw = (data.supported_voices ?? data.voices ?? json.voices ?? (Array.isArray(json.data) ? json.data : [])) as unknown[];
-  return raw.map((v) => (typeof v === "string" ? v : String((v as Record<string, unknown>)?.id ?? (v as Record<string, unknown>)?.name ?? (v as Record<string, unknown>)?.voice_id ?? ""))).filter(Boolean);
+  const data = (json.data && !Array.isArray(json.data) ? json.data : json) as Record<string, unknown>;
+  const outputs = Array.isArray(data.output_modalities) ? (data.output_modalities as Array<Record<string, unknown> | null>) : [];
+  const params = outputs.map((o) => o?.supported_parameters).find((p): p is Record<string, unknown> => !!p && typeof p === "object");
+  const listed = (params?.voice as { values?: unknown } | undefined)?.values;
+  const raw = (Array.isArray(listed) ? listed : (data.supported_voices ?? data.voices ?? json.voices ?? (Array.isArray(json.data) ? json.data : []))) as unknown[];
+  const voices = (Array.isArray(raw) ? raw : []).map((v) => (typeof v === "string" ? v : String((v as Record<string, unknown>)?.id ?? (v as Record<string, unknown>)?.name ?? (v as Record<string, unknown>)?.voice_id ?? ""))).filter(Boolean);
+  if (!openrouter || !params) return { voices };
+  const sp = params.speed as { min?: unknown; max?: unknown } | undefined;
+  if (!sp || typeof sp !== "object") return { voices, speed: null };
+  // 有 speed、但沒寫範圍（例如 type unknown，像 instructions 那樣）：支援，照設定送
+  const ok = typeof sp.min === "number" && typeof sp.max === "number" && Number.isFinite(sp.min) && Number.isFinite(sp.max) && sp.min > 0 && sp.min <= sp.max;
+  return { voices, speed: ok ? { min: sp.min as number, max: sp.max as number } : {} };
+}
+
+/** 朗讀服務的聲音清單（設定頁用）：見 speechModelInfo */
+export async function listSpeechVoices(baseUrl: string, model: string, apiKey?: string): Promise<string[]> {
+  return (await speechModelInfo(baseUrl, model, apiKey)).voices;
+}
+
+/**
+ * 實際送的語速（2026-11-28 subagent P2）：模型資料寫了範圍就限制在範圍內；寫了支援的參數、但沒有語速（null）時 1×（不送，
+ * 預設的 Gemini 朗讀送了也會被忽略，不能讓 AI 以為變快了）；有語速、沒寫範圍（{}）和不知道（undefined）照設定。
+ * OpenRouter 不知道時，測試之後照測試時的語速（見 ttsTest.ts 的 ttsApiSpeed）
+ */
+export function speedFor(rate: number, range: SpeedRange | null | undefined): number {
+  if (range === null) return 1;
+  return range ? Math.min(range.max ?? rate, Math.max(range.min ?? rate, rate)) : rate;
 }
 
 /**
@@ -388,7 +444,7 @@ export async function listSpeechVoices(baseUrl: string, model: string, apiKey?: 
  */
 export async function listSpeechModels(baseUrl: string, apiKey?: string): Promise<string[]> {
   const base = baseUrl.replace(/\/+$/, "");
-  const openrouter = /openrouter\.ai/i.test(base);
+  const openrouter = isOpenRouter(base);
   const res = await fetch(openrouter ? `${base}/audio/speech/models` : `${base}/models`, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined, redirect: "error" });
   if (!res.ok) throw new Error(`服務回應 ${res.status}`);
   const json = (await res.json()) as { data?: unknown };

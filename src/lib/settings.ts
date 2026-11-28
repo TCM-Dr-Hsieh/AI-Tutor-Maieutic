@@ -67,7 +67,7 @@ export interface Settings {
   ttsService: "system" | "api";
   /** 系統語音的名字（空白＝自動挑中文（台灣）的，微軟的線上自然語音優先） */
   ttsSystemVoice: string;
-  /** 系統語音的語速（0.5～2） */
+  /** 語速（0.5～2；系統語音與朗讀 API 共用，2026-11-28） */
   ttsRate: number;
   /** 朗讀 API：網址空白（或和上面的 AI 服務一樣）＝用上面的 AI 服務，沿用它的金鑰與同意 */
   ttsUrl: string;
@@ -448,7 +448,7 @@ export function alignConfig(s: Settings): VoiceServiceConfig | null {
   return { baseUrl: url, model: (s.alignModel ?? "").trim() || DEFAULT_ALIGN_MODEL };
 }
 
-/** 系統語音的語速：0.5～2 */
+/** 語速：0.5～2（系統語音與朗讀 API 共用；朗讀 API 實際送的照模型的語速功能調整，見 ttsTest.ts 的 ttsApiSpeed） */
 export function ttsRate(s: Pick<Settings, "ttsRate">): number {
   const n = Number(s.ttsRate);
   return Number.isFinite(n) && n > 0 ? Math.min(2, Math.max(0.5, n)) : 1;

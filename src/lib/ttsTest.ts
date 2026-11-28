@@ -1,12 +1,13 @@
 /**
  * 朗讀 API 的測試（SPEC §11.6、§12.6，2026-11-25 定案）：朗讀 API 要先按「測試」通過，才能用朗讀相關的功能
- * （訊息朗讀、動畫旁白）。網址、模型、金鑰、聲音（主要與對話的）改了要重新測試；語氣指示、同意不算（不影響連不連得上）。
+ * （訊息朗讀、動畫旁白）。網址、模型、金鑰、聲音（主要與對話的）改了要重新測試；語氣指示、同意、語速不算（不影響連不連得上；
+ * 語速照現在的設定送，每秒字數照比例換算。OpenRouter 還沒確認模型有沒有語速功能時例外：照測試時的語速，改了要重測）。
  *
  * 測試：每個挑選的聲音唸一句範例、量每秒唸幾字（扣掉停頓）；有對齊服務（或另外的語音辨識服務）時也送去取逐字時間。
  * 結果存在設定（ttsTest，JSON）；只記雜湊，不記金鑰。
  */
-import { alignConfig, asrCustomConfig, ttsCastVoices, ttsUsesAiService, voiceServiceConsented, type Settings } from "./settings";
-import { fetchSpeech, listSpeechVoices, type SpeechApiConfig } from "./tts";
+import { alignConfig, asrCustomConfig, ttsCastVoices, ttsRate, ttsUsesAiService, voiceServiceConsented, type Settings } from "./settings";
+import { fetchSpeech, isOpenRouter, speechModelInfo, speedFor, type SpeechApiConfig, type SpeedRange } from "./tts";
 import { pcmToWavFile, pcmSeconds, speechToPcm, voicedSpans, type Pcm } from "../narration/audio";
 import { charTimes, requestAlignment, requestAsrWords, type CharTime } from "../narration/words";
 
@@ -28,6 +29,50 @@ export interface TtsTestResult {
   /** 逐字時間從哪裡來；對齊或辨識失敗時記下原因 */
   timing: TimingSource;
   timingNote?: string;
+  /**
+   * 測試時的語速（沒有＝1）。改了語速不用重測：給 AI 的每秒字數照「現在實際用的語速 ÷ 測試時的語速」換算（2026-11-28；
+   * 自己架的 Qwen3-TTS 是產生後用 ffmpeg 變速，長度照比例變）。OpenRouter 還沒確認語速功能時例外：照這個語速，改了要重測（見 speedUnconfirmed）
+   */
+  speed?: number;
+  /**
+   * 這個模型的語速功能（OpenRouter 的模型資料；2026-11-28 subagent P2）：null＝模型資料寫了支援的參數、但沒有語速（例如預設的
+   * Gemini 朗讀：送了會被忽略），朗讀 API 照 1× 唸；有範圍時限制在範圍內；{}＝有語速、沒寫範圍，照設定送。
+   * 沒有：自己架的服務照設定送；OpenRouter（讀不到模型資料、舊的測試結果）照測試時的語速（另一個 AI 複查 P2，見 ttsApiSpeed）
+   */
+  speedRange?: SpeedRange | null;
+  /** 測試時的服務與模型（雜湊）：重測時暫時讀不到模型資料，同一個服務、同一個模型上次讀到的照用（另一個 AI 複查 P2） */
+  modelKey?: string;
+}
+
+/** 測試時的語速（沒有記＝1×：舊的測試結果還沒有送語速） */
+export const testedSpeed = (r: TtsTestResult): number => (Number.isFinite(r.speed) && r.speed! > 0 ? r.speed! : 1);
+
+/**
+ * OpenRouter 還沒確認這個模型有沒有語速功能（測試時讀不到模型資料、模型資料沒寫支援的參數、舊的測試結果）：
+ * 送了語速可能被默默忽略，照新語速換算的每秒字數會讓旁白太擠，所以照測試時的語速，改了語速要重測（另一個 AI 複查 P2）。
+ * 自己架的服務不算（模型資料本來就不寫語速；不收時會出錯、有提示）
+ */
+export function speedUnconfirmed(r: TtsTestResult, s: Settings): boolean {
+  return r.speedRange === undefined && isOpenRouter(ttsEndpoint(s).baseUrl);
+}
+
+/**
+ * 這個服務、這個模型已知的語速功能：測試通過時照測試的結果；換了聲音、金鑰還沒重測時，同一個服務、同一個模型上次測試讀到的照用
+ * （另一個 AI 複查 P3：換了聲音先試聽是常用的操作，原本照設定送、超出範圍，服務回 422）；不知道時 undefined
+ */
+export function knownSpeedRange(s: Settings): SpeedRange | null | undefined {
+  const r = parseTtsTest(s);
+  return r && (ttsReady(s) || r.modelKey === ttsModelKey(s)) ? r.speedRange : undefined;
+}
+
+/**
+ * 朗讀 API 實際用的語速：設定的語速，照讀到的模型資料調整（沒有語速功能 1×、有範圍時限制在範圍內，見 knownSpeedRange）；
+ * OpenRouter 還沒確認語速功能時照測試時的語速；都不知道照設定
+ */
+export function ttsApiSpeed(s: Settings): number {
+  const r = ttsReady(s) ? parseTtsTest(s) : null;
+  if (r && speedUnconfirmed(r, s)) return testedSpeed(r);
+  return speedFor(ttsRate(s), knownSpeedRange(s));
 }
 
 /** 53 位元的雜湊（cyrb53）：比對設定有沒有改（不會把金鑰寫進設定）；也算位元組的（旁白聲音檔的指紋） */
@@ -54,6 +99,11 @@ export function ttsEndpoint(s: Settings): { baseUrl: string; apiKey?: string; ai
 export function ttsTestKey(s: Settings): string {
   const e = ttsEndpoint(s);
   return hash53(JSON.stringify([e.aiService ? "ai" : "custom", e.baseUrl.trim().replace(/\/+$/, ""), e.apiKey ?? "", (s.ttsModel ?? "").trim(), ttsCastVoices(s).map((v) => v.voice)]));
+}
+
+/** 服務與模型（模型的語速功能、聲音清單照這個記）：網址、模型 */
+export function ttsModelKey(s: Settings): string {
+  return hash53(JSON.stringify([ttsEndpoint(s).baseUrl.trim().replace(/\/+$/, ""), (s.ttsModel ?? "").trim()]));
 }
 
 /** 設定裡存的測試結果（壞掉的當成沒有） */
@@ -104,16 +154,35 @@ export async function runTtsTest(s: Settings, opts: { signal?: AbortSignal } = {
   if (!e.aiService && !voiceServiceConsented(e.baseUrl, s.ttsConsentUrl)) throw new Error("朗讀服務不是本機的服務：請先勾選同意。");
   const align = alignConfig(s);
   const asr = asrCustomConfig(s);
+  // 停止、或 2 分鐘逾時：丟出中止的原因（逾時是 TimeoutError，設定頁顯示「2 分鐘沒有完成」），不當成讀不到、服務出錯
+  // （subagent 複查：原本只認 AbortError，逾時被當成讀不到模型資料，接著送朗讀、顯示「連不上」）
+  const throwIfStopped = (err: unknown) => {
+    if (opts.signal?.aborted) throw opts.signal.reason ?? err;
+    if ((err as Error).name === "AbortError") throw err;
+  };
   const voices: TtsTestResult["voices"] = [];
   let timing: TimingSource = "volume";
   let timingNote: string | undefined;
+  // 先讀模型資料（聲音清單、OpenRouter 的語速範圍）：照它決定這次送的語速（沒有語速功能的模型不送；2026-11-28 subagent P2）。讀不到照設定
+  const modelKey = ttsModelKey(s);
+  let info: { voices?: string[]; speed?: SpeedRange | null } | undefined;
+  try {
+    // 帶著測試的中止訊號：服務接了連線卻不回應時，2 分鐘逾時、關掉設定視窗照樣停得下來（subagent 複查 P3）
+    info = await speechModelInfo(e.baseUrl, s.ttsModel.trim(), e.apiKey, opts.signal);
+  } catch (err) {
+    throwIfStopped(err);
+    // 暫時讀不到（例如 503）：同一個服務、同一個模型上次讀到的照用，已知的「沒有語速功能」不會被蓋掉（另一個 AI 複查 P2）
+    const prev = parseTtsTest(s);
+    info = prev?.modelKey === modelKey ? { voices: prev.list, ...(prev.speedRange !== undefined ? { speed: prev.speedRange } : {}) } : undefined;
+  }
+  const speed = speedFor(ttsRate(s), info?.speed);
   for (const v of ttsCastVoices(s)) {
-    const cfg: SpeechApiConfig = { baseUrl: e.baseUrl, apiKey: e.apiKey, model: s.ttsModel.trim(), voice: v.voice, instructions: s.ttsInstructions };
+    const cfg: SpeechApiConfig = { baseUrl: e.baseUrl, apiKey: e.apiKey, model: s.ttsModel.trim(), voice: v.voice, instructions: s.ttsInstructions, speed };
     let pcm: Pcm;
     try {
       pcm = await speechToPcm(await fetchSpeech(cfg, TTS_TEST_SAMPLE, { signal: opts.signal }));
     } catch (err) {
-      if ((err as Error).name === "AbortError") throw err;
+      throwIfStopped(err);
       throw new Error(`聲音「${v.voice || "預設"}」：${(err as Error).message}`);
     }
     if (!pcm.data.length) throw new Error(`聲音「${v.voice || "預設"}」沒有回傳聲音。`);
@@ -125,7 +194,7 @@ export async function runTtsTest(s: Settings, opts: { signal?: AbortSignal } = {
         chars = charTimes(TTS_TEST_SAMPLE, await requestAlignment(align, wav, TTS_TEST_SAMPLE, { signal: opts.signal }));
         if (chars.length) timing = "align";
       } catch (err) {
-        if ((err as Error).name === "AbortError") throw err;
+        throwIfStopped(err);
         timingNote = `對齊服務：${(err as Error).message}`;
       }
     } else if (align) timingNote = "對齊服務不是本機的服務，還沒有同意";
@@ -134,25 +203,41 @@ export async function runTtsTest(s: Settings, opts: { signal?: AbortSignal } = {
         chars = charTimes(TTS_TEST_SAMPLE, (await requestAsrWords(asr, wav, { signal: opts.signal })).words);
         if (chars.length && timing !== "align") timing = "asr";
       } catch (err) {
-        if ((err as Error).name === "AbortError") throw err;
+        throwIfStopped(err);
         timingNote = [timingNote, `語音辨識服務：${(err as Error).message}`].filter(Boolean).join("；");
       }
     }
     const speaking = speakingSeconds(pcm, chars);
     voices.push({ voice: v.voice, cps: speaking > 0 ? Math.round((spokenLength(TTS_TEST_SAMPLE) / speaking) * 10) / 10 : 0, seconds: Math.round(pcmSeconds(pcm) * 100) / 100 });
   }
-  let list: string[] | undefined;
-  try {
-    list = await listSpeechVoices(e.baseUrl, s.ttsModel.trim(), e.apiKey);
-  } catch {
-    list = undefined;
-  }
-  return { key: ttsTestKey(s), at: Date.now(), voices, list, timing, timingNote };
+  return { key: ttsTestKey(s), at: Date.now(), voices, list: info?.voices, timing, timingNote, speed, ...(info && info.speed !== undefined ? { speedRange: info.speed } : {}), modelKey };
 }
 
+/** 這個聲音現在的每秒字數：測試量到的，照現在實際用的語速換算（四捨五入到小數一位）；沒測過這個聲音時 undefined */
+export function currentCps(r: TtsTestResult | null, voice: string, s: Settings): number | undefined {
+  const cps = r?.voices.find((x) => x.voice === voice)?.cps;
+  if (!cps) return undefined;
+  return Math.round(((cps * ttsApiSpeed(s)) / testedSpeed(r!)) * 10) / 10;
+}
+
+/** OpenRouter 還沒確認語速功能時的說明（測試結果、設定頁的語速選單下面） */
+export const SPEED_UNCONFIRMED = "還沒確認這個模型的語速功能（測試時讀不到 OpenRouter 的模型資料，或是舊的測試結果）";
+
 /** 測試結果的說明（設定頁顯示） */
-export function describeTtsTest(r: TtsTestResult): string {
+export function describeTtsTest(r: TtsTestResult, s: Settings): string {
   const rates = r.voices.map((v) => `「${v.voice || "預設的聲音"}」每秒 ${v.cps} 字`).join("、");
   const timing = r.timing === "align" ? "逐字時間用對齊服務" : r.timing === "asr" ? "逐字時間用語音辨識服務" : "沒有逐字時間（照音量處理）";
-  return `測試通過：${rates}；${timing}${r.timingNote ? `（${r.timingNote}）` : ""}。`;
+  // 量的時候的語速、模型的語速功能（2026-11-28：改了語速之後，這裡的數字是測試時的，給 AI 的照比例換算）
+  const unconfirmed = speedUnconfirmed(r, s);
+  const measured = r.speed !== undefined ? `每秒字數照 ${r.speed}× 量的${unconfirmed ? "" : "（改了語速不用重測，給 AI 的照比例換算）"}。` : "";
+  const sr = r.speedRange;
+  const range =
+    sr === null
+      ? "這個模型沒有語速功能：朗讀 API 照 1× 唸（系統語音照設定的語速）。"
+      : sr?.min !== undefined && sr.max !== undefined
+        ? `這個模型的語速 ${sr.min}～${sr.max}×，超出時照最接近的。`
+        : unconfirmed
+          ? `${SPEED_UNCONFIRMED}：朗讀 API 照 ${testedSpeed(r)}× 唸，改了語速要重新測試。`
+          : "";
+  return `測試通過：${rates}；${timing}${r.timingNote ? `（${r.timingNote}）` : ""}。${measured}${range}`;
 }

@@ -11,7 +11,7 @@
  */
 import { isLocalUrl } from "../agent/semantic";
 import { type VoiceServiceConfig } from "../agent/voiceServices";
-import { fetchSpeech, type SpeechApiConfig } from "../lib/tts";
+import { fetchSpeech, sentSpeed, type SpeechApiConfig } from "../lib/tts";
 import { hash53, PAUSE_CAP, type TimingSource } from "../lib/ttsTest";
 import { pcmToWavFile, speechToPcm, wavToPcm, type Pcm } from "./audio";
 import { cleanAndPlan } from "./render";
@@ -99,9 +99,10 @@ async function loadShortest(store: VoiceStore, key: string): Promise<{ key: stri
   return best;
 }
 
-/** 一句的雜湊：文字、服務、模型、聲音、語氣 */
-export function lineKey(text: string, cfg: Pick<SpeechApiConfig, "baseUrl" | "model" | "voice" | "instructions">): string {
-  return `n${hash53(JSON.stringify([text, cfg.baseUrl.trim().replace(/\/+$/, ""), cfg.model.trim(), cfg.voice.trim(), (cfg.instructions ?? "").trim()]))}`;
+/** 一句的雜湊：文字、服務、模型、聲音、語氣、語速（1× 以外才算進去，1× 和原本一樣；2026-11-28） */
+export function lineKey(text: string, cfg: Pick<SpeechApiConfig, "baseUrl" | "model" | "voice" | "instructions" | "speed">): string {
+  const speed = sentSpeed(cfg);
+  return `n${hash53(JSON.stringify([text, cfg.baseUrl.trim().replace(/\/+$/, ""), cfg.model.trim(), cfg.voice.trim(), (cfg.instructions ?? "").trim(), ...(speed !== undefined ? [speed] : [])]))}`;
 }
 
 const TIMINGS: readonly TimingSource[] = ["align", "asr", "volume"];

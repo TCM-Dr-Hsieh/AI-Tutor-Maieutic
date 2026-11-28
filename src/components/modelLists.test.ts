@@ -231,7 +231,7 @@ function slowServer() {
     "fetch",
     vi.fn(
       (url: string) =>
-        new Promise<Response>((done) => waiting.push({ url, resolve: () => done(new Response(JSON.stringify({ data: { supported_voices: voicesOf(url) } }))) })),
+        new Promise<Response>((done) => waiting.push({ url, resolve: () => done(new Response(JSON.stringify({ output_modalities: [{ type: "speech", supported_parameters: { voice: { type: "enum", values: voicesOf(url) } } }] }))) })),
     ),
   );
   return {

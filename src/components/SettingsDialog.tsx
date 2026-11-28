@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import SemanticSettings from "./SemanticSettings";
+import SemanticSettings, { ListPick, useModelList } from "./SemanticSettings";
 import VoiceSettings from "./VoiceSettings";
 import ImageSettings from "./ImageSettings";
 import Modal from "./Modal";
@@ -9,7 +9,7 @@ import ConfirmDialog from "../app/ConfirmDialog";
 import { t } from "../i18n";
 import { isTauri } from "../lib/secrets";
 import { FREE_LIMIT_TEXT, pickFreePreset, type FreePreset, type Probe } from "../lib/freeModels";
-import { chatCompletion, LlmError } from "../agent/openrouter";
+import { chatCompletion, chatModelLabel, listChatModels, LlmError, type ChatModelEntry } from "../agent/openrouter";
 import AppearanceSettings from "./AppearanceSettings";
 import { applyAppearance } from "../lib/theme";
 
@@ -207,6 +207,29 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
     await cancelDesktop();
   };
   const up = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((x) => ({ ...x, [k]: v }));
+  /**
+   * 家教與各角色模型的清單（2026-11-28 使用者實測 2.3：原本要上 OpenRouter 找名稱複製）：讀 {API 網址}/models，
+   * 自己架的服務（OpenAI 標準格式）也讀得到。換了網址或金鑰，舊的清單不顯示，要重新讀
+   */
+  const chatModels = useModelList<ChatModelEntry>(() => listChatModels(s.baseUrl, s.apiKey || undefined), JSON.stringify([normUrl(s.baseUrl), s.apiKey]));
+  /** 只列免費模型（OpenRouter 的清單才有這個選項；預設不勾） */
+  const [freeOnly, setFreeOnly] = useState(false);
+  const openrouterList = /openrouter\.ai/i.test(s.baseUrl);
+  const allModels = chatModels.models;
+  const shownModels = allModels && openrouterList && freeOnly ? allModels.filter((m) => m.free) : allModels;
+  const modelLabels = new Map((allModels ?? []).map((m) => [m.id, chatModelLabel(m)]));
+  /** 模型欄位旁邊的選單；role：角色的欄位，多一個「用家教的模型」（清空） */
+  const modelPick = (value: string, onPick: (v: string) => void, label: string, role = false) => (
+    <ListPick
+      list={shownModels?.map((m) => m.id) ?? null}
+      all={allModels?.map((m) => m.id)}
+      value={value}
+      onPick={onPick}
+      label={label}
+      optionLabel={(id) => modelLabels.get(id) ?? id}
+      clearLabel={role ? "（用家教的模型）" : undefined}
+    />
+  );
   // 換了 API 網址（資料會送到別的服務）就要重新同意；金鑰跟著網址：網址真的變了就清掉金鑰，不把原本服務的金鑰
   // 帶到新的服務（讀模型清單、之後的 AI 請求；2026-11-26 複查 P2，和其他服務的 changeServiceUrl 一樣）
   /**
@@ -370,8 +393,21 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
             </label>
             <label>
               家教 agent 模型（需要能讀圖，最好支援 tools）
-              <input value={s.agentModel} onChange={(e) => up("agentModel", e.target.value.trim())} />
+              <span className="row">
+                <input value={s.agentModel} onChange={(e) => up("agentModel", e.target.value.trim())} />
+                {modelPick(s.agentModel, (v) => up("agentModel", v), "從清單選家教模型")}
+                <button type="button" className="btn small" onClick={() => void chatModels.read()} disabled={!s.baseUrl.trim()}>
+                  讀取模型清單
+                </button>
+              </span>
+              {chatModels.msg && <span className="warn small">{chatModels.msg.text}</span>}
             </label>
+            {openrouterList && !!allModels?.length && (
+              <label className="inline-check">
+                <input type="checkbox" checked={freeOnly} onChange={(e) => setFreeOnly(e.target.checked)} /> 只列免費模型（名稱結尾是 :free，和 openrouter/free；清單上 {allModels.filter((m) => m.free).length} 個；家教與各角色的選單都照這個）
+              </label>
+            )}
+            {!!allModels?.length && <span className="muted small">👁 看圖、🔧 工具：清單上寫了支援的才標（自己架的服務多半沒寫，只列名稱）。</span>}
             <div className="free-row">
               <button type="button" className="btn small" disabled={freeBusy || !isDefaultEndpoint(s.baseUrl)} onClick={() => void askFree()} title={isDefaultEndpoint(s.baseUrl) ? "一次套用整組免費模型" : "只有 OpenRouter 有免費模型"}>
                 {freeBusy ? "查詢免費模型中…" : "🆓 使用免費模型"}
@@ -384,27 +420,45 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
               <p className="muted small">空白表示使用家教 agent 的模型。例如紅筆批改用比較便宜的模型、評分用比較強的模型。</p>
               <label>
                 🖍 紅筆批改員
-                <input value={s.redPenModel} placeholder={s.agentModel} onChange={(e) => up("redPenModel", e.target.value.trim())} />
+                <span className="row">
+                  <input value={s.redPenModel} placeholder={s.agentModel} onChange={(e) => up("redPenModel", e.target.value.trim())} />
+                  {modelPick(s.redPenModel, (v) => up("redPenModel", v), "從清單選紅筆批改員的模型", true)}
+                </span>
               </label>
               <label>
                 🔍 涵蓋度檢查員
-                <input value={s.coverageModel} placeholder={s.agentModel} onChange={(e) => up("coverageModel", e.target.value.trim())} />
+                <span className="row">
+                  <input value={s.coverageModel} placeholder={s.agentModel} onChange={(e) => up("coverageModel", e.target.value.trim())} />
+                  {modelPick(s.coverageModel, (v) => up("coverageModel", v), "從清單選涵蓋度檢查員的模型", true)}
+                </span>
               </label>
               <label>
                 🙋 口試官
-                <input value={s.quizModel} placeholder={s.agentModel} onChange={(e) => up("quizModel", e.target.value.trim())} />
+                <span className="row">
+                  <input value={s.quizModel} placeholder={s.agentModel} onChange={(e) => up("quizModel", e.target.value.trim())} />
+                  {modelPick(s.quizModel, (v) => up("quizModel", v), "從清單選口試官的模型", true)}
+                </span>
               </label>
               <label>
                 📝 評分員
-                <input value={s.assessModel} placeholder={s.agentModel} onChange={(e) => up("assessModel", e.target.value.trim())} />
+                <span className="row">
+                  <input value={s.assessModel} placeholder={s.agentModel} onChange={(e) => up("assessModel", e.target.value.trim())} />
+                  {modelPick(s.assessModel, (v) => up("assessModel", v), "從清單選評分員的模型", true)}
+                </span>
               </label>
               <label>
                 🛡 內容審查員（嚴格模式用；建議用比較強的模型）
-                <input value={s.reviewModel} placeholder={s.agentModel} onChange={(e) => up("reviewModel", e.target.value.trim())} />
+                <span className="row">
+                  <input value={s.reviewModel} placeholder={s.agentModel} onChange={(e) => up("reviewModel", e.target.value.trim())} />
+                  {modelPick(s.reviewModel, (v) => up("reviewModel", v), "從清單選內容審查員的模型", true)}
+                </span>
               </label>
               <label>
                 🧭 學習總導師（要讀大量資料做分析；建議用比較強的模型）
-                <input value={s.mentorModel} placeholder={s.agentModel} onChange={(e) => up("mentorModel", e.target.value.trim())} />
+                <span className="row">
+                  <input value={s.mentorModel} placeholder={s.agentModel} onChange={(e) => up("mentorModel", e.target.value.trim())} />
+                  {modelPick(s.mentorModel, (v) => up("mentorModel", v), "從清單選學習總導師的模型", true)}
+                </span>
               </label>
             </details>
           </div>

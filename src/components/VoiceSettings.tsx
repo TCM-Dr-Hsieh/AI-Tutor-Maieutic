@@ -10,7 +10,7 @@ import { httpProofread, PROOF_SAMPLE, PROOF_TIMEOUT_MS, VOICE_CONTEXT } from "..
 import { isFreeModel } from "../lib/freeModels";
 import { asrUsesAiService, DEFAULT_ALIGN_MODEL, DEFAULT_SETTINGS, ttsFreeBlocked, ttsRate, ttsUsesAiService, type Settings } from "../lib/settings";
 import { httpSpeech, listSpeechModels, listSpeechVoices, pickSystemVoice, systemVoices } from "../lib/tts";
-import { describeTtsTest, parseTtsTest, runTtsTest, TTS_FREE_MODE, TTS_NOT_TESTED, ttsReady } from "../lib/ttsTest";
+import { describeTtsTest, knownSpeedRange, parseTtsTest, runTtsTest, SPEED_UNCONFIRMED, speedUnconfirmed, TTS_FREE_MODE, TTS_NOT_TESTED, ttsApiSpeed, ttsReady } from "../lib/ttsTest";
 import { changeServiceUrl, ListPick, useModelList, type Msg, type Up } from "./SemanticSettings";
 import { stopSound } from "../lib/soundGate";
 
@@ -123,7 +123,7 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
     const run = startRun(60_000);
     try {
       const blob = await httpSpeech(
-        { baseUrl: aiService ? s.baseUrl : url, apiKey: aiService ? s.apiKey || undefined : s.ttsKey || undefined, model: s.ttsModel.trim(), voice: s.ttsVoice.trim(), instructions: s.ttsInstructions },
+        { baseUrl: aiService ? s.baseUrl : url, apiKey: aiService ? s.apiKey || undefined : s.ttsKey || undefined, model: s.ttsModel.trim(), voice: s.ttsVoice.trim(), instructions: s.ttsInstructions, speed: ttsApiSpeed(s) },
         SPEECH_SAMPLE,
         { signal: run.signal },
       );
@@ -160,6 +160,7 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
   };
   const tested = parseTtsTest(s);
   const ready = ttsReady(s);
+  const known = knownSpeedRange(s);
 
   return (
     <fieldset className="speech-group">
@@ -193,16 +194,6 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
               </select>
             </label>
           ))}
-          <label>
-            語速
-            <select value={String(ttsRate(s))} onChange={(e) => up("ttsRate", Number(e.target.value))}>
-              {[0.75, 1, 1.25, 1.5, 1.75, 2].map((r) => (
-                <option key={r} value={r}>
-                  {r}×
-                </option>
-              ))}
-            </select>
-          </label>
         </div>
       )}
       <label className="inline-check">
@@ -279,6 +270,32 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
         </>
       )}
       {api && <AlignSettings s={s} up={up} />}
+      {/* 語速：系統語音與朗讀 API 共用同一個設定，換服務不用重設（2026-11-28 使用者實測 13.3：朗讀 API 原本不能調） */}
+      <label>
+        語速（系統語音與朗讀 API 共用）
+        <select value={String(ttsRate(s))} onChange={(e) => up("ttsRate", Number(e.target.value))}>
+          {[0.75, 1, 1.25, 1.5, 1.75, 2].map((r) => (
+            <option key={r} value={r}>
+              {r}×
+            </option>
+          ))}
+        </select>
+        {api && <span className="muted small">1× 以外會把語速送給朗讀服務（自己架的服務建議 1.5× 以內）。已經配好音的動畫旁白不會跟著變，要變請重畫。</span>}
+        {/* 測試時讀到的模型資料（OpenRouter）：沒有語速功能、或設定超出範圍時，說明朗讀 API 實際照幾倍唸（2026-11-28 subagent P2） */}
+        {/* 換了聲音、金鑰還沒重測時，同一個服務、同一個模型讀到的照樣說明（試聽照它送；另一個 AI 複查 P3） */}
+        {api && known === null && <span className="warn small">這個模型沒有語速功能（OpenRouter 的模型資料）：朗讀 API 照 1× 唸，系統語音照這個語速。</span>}
+        {api && known && ttsApiSpeed(s) !== ttsRate(s) && (
+          <span className="warn small">
+            這個模型的語速是 {known.min}～{known.max}×：朗讀 API 照 {ttsApiSpeed(s)}× 唸。
+          </span>
+        )}
+        {/* OpenRouter 還沒確認語速功能：照測試時的語速，改了要重測（另一個 AI 複查 P2） */}
+        {api && ready && tested && speedUnconfirmed(tested, s) && ttsApiSpeed(s) !== ttsRate(s) && (
+          <span className="warn small">
+            {SPEED_UNCONFIRMED}：朗讀 API 照測試時的 {ttsApiSpeed(s)}× 唸；要照新的語速請重新按「測試」。
+          </span>
+        )}
+      </label>
       <p className="row">
         <button type="button" className="btn small" onClick={() => void preview()} disabled={busy || (api && (freeBlocked || !s.ttsModel.trim() || (!aiService && !url)))}>
           {busy ? "產生中…" : "試聽"}
@@ -290,7 +307,7 @@ function SpeechSettings(props: { s: Settings; up: Up }) {
         )}
         <span className="muted small">{api ? "用一句範例（不用學習資料）；用上面的 AI 服務時會用它的金鑰。" : "唸一句範例。"}</span>
       </p>
-      {api && !freeBlocked && <p className={ready ? "muted small" : "warn small"}>{ready && tested ? `✅ ${describeTtsTest(tested)}` : `⚠ ${TTS_NOT_TESTED}`}</p>}
+      {api && !freeBlocked && <p className={ready ? "muted small" : "warn small"}>{ready && tested ? `✅ ${describeTtsTest(tested, s)}` : `⚠ ${TTS_NOT_TESTED}`}</p>}
       {msg && <p className={msg.ok ? "muted small" : "warn small"}>{msg.text}</p>}
     </fieldset>
   );

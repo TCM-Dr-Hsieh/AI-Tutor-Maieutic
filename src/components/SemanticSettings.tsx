@@ -31,8 +31,8 @@ export function changeServiceUrl(s: Settings, up: Up, urlKey: ServiceUrl, keyKey
  * 換回原本的來源時那份還是對的，照樣顯示。晚回來的回應只用最後一次讀取的（2026-11-26 第一次複查 P2：
  * 原本換了朗讀模型，舊模型的聲音還能選；先讀 A、換成 B 再讀，A 晚回來會蓋掉 B，存成「模型 B＋聲音 A」）
  */
-export function useModelList(load: () => Promise<string[]>, source: string, what = "模型") {
-  const [got, setGot] = useState<{ source: string; models: string[] | null; msg: Msg }>({ source, models: null, msg: null });
+export function useModelList<T = string>(load: () => Promise<T[]>, source: string, what = "模型") {
+  const [got, setGot] = useState<{ source: string; models: T[] | null; msg: Msg }>({ source, models: null, msg: null });
   const latest = useRef(0);
   const read = async () => {
     const id = ++latest.current;
@@ -56,24 +56,34 @@ export function useModelList(load: () => Promise<string[]>, source: string, what
  * 不用輸入框的 datalist（2026-11-26 使用者回報：朗讀 API 的第一個聲音讀不到清單，第 2、3 個可以）：
  * 瀏覽器只列出含有欄位目前內容的選項，欄位已經有值（例如預設的 Kore，自己架的 Qwen3-TTS 沒有）時一個都不列
  */
-export function ListPick(props: { list: string[] | null; value: string; onPick: (v: string) => void; label: string; what?: string }) {
-  const { value, onPick, label, what = "模型" } = props;
-  if (!props.list?.length) return null;
+/** 「清空」選項的值：名稱都去掉了前後空白，不會是一個空白 */
+const CLEAR = " ";
+
+/**
+ * 進階（2026-11-28 家教與各角色模型）：optionLabel 選項上的文字（例如標上看圖、工具）；all 完整的清單（list 是篩選過的，
+ * 例如只列免費模型時，「清單上沒有這個」照完整的清單判斷）；clearLabel 多一個清空欄位的選項（角色的「用家教的模型」）
+ */
+export function ListPick(props: { list: string[] | null; value: string; onPick: (v: string) => void; label: string; what?: string; optionLabel?: (v: string) => string; all?: string[]; clearLabel?: string }) {
+  const { value, onPick, label, what = "模型", optionLabel = (v: string) => v, clearLabel } = props;
+  if (!props.list) return null;
   const list = [...new Set(props.list)];
+  const known = props.all ?? list;
+  if (!list.length && !known.length) return null;
   const listed = list.includes(value);
   return (
     <>
-      <select className="list-pick" aria-label={label} title={label} value={listed ? value : ""} onChange={(e) => e.target.value && onPick(e.target.value)}>
+      <select className="list-pick" aria-label={label} title={label} value={listed ? value : ""} onChange={(e) => e.target.value && onPick(e.target.value === CLEAR ? "" : e.target.value)}>
         <option value="">從清單選（{list.length} 個）</option>
+        {clearLabel && <option value={CLEAR}>{clearLabel}</option>}
         {list.map((m) => (
           <option key={m} value={m}>
-            {m}
+            {optionLabel(m)}
           </option>
         ))}
       </select>
       {/* 欄位的名稱不在讀到的清單上：提示，照樣可以用（2026-11-26 第二次複查 P3：換了模型，之前選的角色聲音留著，
           要按「測試」才知道；也涵蓋預設的 Kore 不在自己架的服務上）。空白（不用、用預設）不提示 */}
-      {value && !listed && <span className="warn small list-missing">清單上沒有這個{what}</span>}
+      {value && !known.includes(value) && <span className="warn small list-missing">清單上沒有這個{what}</span>}
     </>
   );
 }

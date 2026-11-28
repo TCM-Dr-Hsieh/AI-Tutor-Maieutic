@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { forgetSpeechCache, useMessageSpeech, type MessageSpeechState } from "./useMessageSpeech";
 import { setCurrentVoice } from "../attach/voiceGuard";
 import { DEFAULT_SETTINGS, type Settings } from "../lib/settings";
-import { ttsReady } from "../lib/ttsTest";
+import { ttsReady, ttsTestKey } from "../lib/ttsTest";
 import type { AiAccess } from "./ai";
 
 // 朗讀 API 要先測試通過（SPEC §11.6）：這裡的流程測試當成已經測試過；沒測試過的情況另外測
@@ -219,6 +219,43 @@ describe("朗讀 API", () => {
     expect(contexts[0].state).toBe("closed");
     expect(s.get().current).toBe("m2");
     await vi.waitFor(() => expect(contexts[1].started).toHaveLength(1));
+  });
+
+  it("語速（2026-11-28 使用者實測）：照設定的語速送 speed，自己架的、上面的 AI 服務都一樣；改了語速，唸過的要重新產生", async () => {
+    const calls = stubSpeech();
+    let s = mount(makeAi({ ...LOCAL, ttsRate: 1.5 }));
+    act(() => s.get().toggle("m1", "你好。"));
+    await playUntil(() => expect(s.get().current).toBeNull());
+    expect(calls[0].body).toMatchObject({ model: "qwen3-tts", voice: "Vivian", speed: 1.5 });
+    act(() => root!.unmount());
+    s = mount(makeAi({ ...LOCAL, ttsRate: 1 }));
+    act(() => s.get().toggle("m1", "你好。"));
+    await playUntil(() => expect(s.get().current).toBeNull());
+    expect(calls).toHaveLength(2);
+    expect("speed" in calls[1].body).toBe(false);
+    act(() => root!.unmount());
+    s = mount(makeAi({ ttsService: "api", ttsRate: 0.75 }));
+    act(() => s.get().toggle("m2", "你好。"));
+    await playUntil(() => expect(s.get().current).toBeNull());
+    expect(calls[2].url).toBe("https://openrouter.ai/api/v1/audio/speech");
+    expect(calls[2].body.speed).toBe(0.75);
+  });
+
+  it("測試時讀到這個模型沒有語速功能（OpenRouter 預設的 Gemini 朗讀；subagent P2）：照 1× 唸、不送 speed", async () => {
+    const calls = stubSpeech();
+    const base = { ...DEFAULT_SETTINGS, ttsService: "api", ttsRate: 1.5 } as Settings;
+    const s = mount(makeAi({ ttsService: "api", ttsRate: 1.5, ttsTest: JSON.stringify({ key: ttsTestKey(base), at: 1, voices: [], timing: "volume", speed: 1, speedRange: null }) }));
+    act(() => s.get().toggle("m1", "你好。"));
+    await playUntil(() => expect(s.get().current).toBeNull());
+    expect(calls[0].url).toBe("https://openrouter.ai/api/v1/audio/speech");
+    expect("speed" in calls[0].body).toBe(false);
+    // 另一個 AI 複查 P2：舊的測試結果（沒記語速功能）也照測試時的 1×，不送
+    act(() => root!.unmount());
+    const t = mount(makeAi({ ttsService: "api", ttsRate: 1.5, ttsTest: JSON.stringify({ key: ttsTestKey(base), at: 1, voices: [], timing: "volume" }) }));
+    act(() => t.get().toggle("m2", "你好。"));
+    await playUntil(() => expect(t.get().current).toBeNull());
+    expect(calls).toHaveLength(2);
+    expect("speed" in calls[1].body).toBe(false);
   });
 
   it("外部的朗讀服務沒有同意：不送，說明要到設定同意", async () => {

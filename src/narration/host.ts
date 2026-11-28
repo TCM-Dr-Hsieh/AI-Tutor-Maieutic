@@ -5,7 +5,7 @@
 import { alignTarget, asrTarget, currentVoiceSettings, ttsTarget, voiceGuard } from "../attach/voiceGuard";
 import { readFigureMeta, wrapFigure } from "../figure/svgFile";
 import { alignConfig, asrCustomConfig, hasAiConsent, ttsCastVoices, ttsFreeBlocked, ttsRate, ttsUsesAiService, voiceServiceConsented, type Settings } from "../lib/settings";
-import { parseTtsTest, TTS_FREE_MODE, TTS_NOT_TESTED, ttsEndpoint, ttsReady } from "../lib/ttsTest";
+import { currentCps, parseTtsTest, TTS_FREE_MODE, TTS_NOT_TESTED, ttsApiSpeed, ttsEndpoint, ttsReady } from "../lib/ttsTest";
 import { isLocalUrl } from "../agent/semantic";
 import type { FileStore } from "../storage/fs";
 import { figureNarration, type WhiteboardNarration } from "./control";
@@ -74,7 +74,7 @@ export function narrationServices(s: Settings, ai?: AiServiceLink): Pick<Prepare
   const guard = voiceGuard("tts", target);
   const allowed = () => guard.allowed() && (!e.aiService || !!ai?.active());
   const base = e.aiService ? { baseUrl: ai!.baseUrl, apiKey: ai!.apiKey } : { baseUrl: e.baseUrl, apiKey: e.apiKey };
-  return { speech: { ...base, model: s.ttsModel.trim(), instructions: s.ttsInstructions, allowed }, ...services, signal: guard.signal };
+  return { speech: { ...base, model: s.ttsModel.trim(), instructions: s.ttsInstructions, speed: ttsApiSpeed(s), allowed }, ...services, signal: guard.signal };
 }
 
 /** 圖檔用到的旁白聲音（雜湊） */
@@ -254,7 +254,8 @@ export function narrationStatus(s: Settings): string {
       ? "已測試。"
       : "還沒測試（或改了設定沒重測）：旁白會先用系統語音，之後學生測試好可以按「🔄 配音」補上。";
   out.push(`- 朗讀：朗讀 API，${where}，模型 ${s.ttsModel.trim()}。${state}`);
-  const rate = (v: string) => test?.voices.find((x) => x.voice === v)?.cps;
+  // 測試時量的每秒字數，照現在實際用的語速換算（改了語速不用重測；OpenRouter 還沒確認語速功能時照測試時的語速、不換算；2026-11-28）
+  const rate = (v: string) => currentCps(test, v, s);
   out.push(
     `- 可用的聲音（cast 只能用這些）：${cast
       .map((v) => {

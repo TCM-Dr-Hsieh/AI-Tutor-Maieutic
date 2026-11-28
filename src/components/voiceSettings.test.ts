@@ -8,6 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import SettingsDialog from "./SettingsDialog";
 import { DEFAULT_SETTINGS, type Settings } from "../lib/settings";
+import { TTS_NOT_TESTED, ttsModelKey, ttsTestKey } from "../lib/ttsTest";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -162,6 +163,103 @@ describe("設定頁：語音辨識服務、前後文、LLM 校稿", () => {
     act(() => field("我同意把要朗讀的 AI 回覆", "checkbox").click());
     save();
     expect(onSave.mock.calls[0][0]).toMatchObject({ ttsService: "api", ttsUrl: "http://192.168.125.101:7300/v1", ttsConsentUrl: "http://192.168.125.101:7300/v1" });
+  });
+
+  it("語速（2026-11-28 使用者實測）：朗讀 API 也有語速選單，和系統語音是同一個設定；試聽照選的語速送；儲存帶著語速", async () => {
+    vi.stubGlobal("speechSynthesis", { getVoices: () => [], cancel: () => undefined, speak: () => undefined, addEventListener: () => undefined });
+    const { onSave } = open({ ttsService: "api", ttsUrl: "http://127.0.0.1:7500/v1", ttsModel: "qwen/qwen3-tts-1.7b", ttsVoice: "vivian", ttsRate: 1.25 });
+    const speechBox = () => [...panel().querySelectorAll("fieldset")].find((f) => f.querySelector("legend")?.textContent?.startsWith("🔊 朗讀"))!;
+    const rate = () => [...speechBox().querySelectorAll("label")].find((l) => l.textContent?.trim().startsWith("語速"))?.querySelector("select") as HTMLSelectElement | undefined;
+    expect(rate(), "朗讀 API 沒有語速選單").toBeTruthy();
+    expect(rate()!.value).toBe("1.25");
+    expect(speechBox().textContent).toContain("自己架的服務建議 1.5× 以內");
+    const sent: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(String(init.body)));
+        return new Response(new Uint8Array(4800), { headers: { "content-type": "audio/pcm;rate=24000;channels=1" } });
+      }),
+    );
+    class TestURL extends URL {
+      static createObjectURL = () => "blob:x";
+      static revokeObjectURL = () => undefined;
+    }
+    vi.stubGlobal("URL", TestURL);
+    vi.stubGlobal("Audio", class {
+      onended = null;
+      play = async () => undefined;
+    });
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(rate()!, "1.5");
+      rate()!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => ([...speechBox().querySelectorAll("button")].find((b) => b.textContent === "試聽") as HTMLButtonElement).click());
+    await vi.waitFor(() => expect(speechBox().textContent).toContain("產生了"));
+    expect(sent[0]).toMatchObject({ model: "qwen/qwen3-tts-1.7b", voice: "vivian", speed: 1.5 });
+    // 換成系統語音：還是同一個語速選單、同一個值
+    act(() => field("系統語音", "radio").click());
+    expect(rate()!.value).toBe("1.5");
+    save();
+    expect(onSave.mock.calls[0][0]).toMatchObject({ ttsRate: 1.5 });
+  });
+
+  it("測試時讀到模型的語速功能（OpenRouter；subagent P2）：沒有語速功能、或超出範圍時，語速選單下面說明朗讀 API 實際照幾倍唸；試聽照範圍內的送", async () => {
+    vi.stubGlobal("speechSynthesis", { getVoices: () => [], cancel: () => undefined, speak: () => undefined, addEventListener: () => undefined });
+    const base = { ...DEFAULT_SETTINGS, ttsService: "api" as const, apiKey: "主金鑰" };
+    const tested = (range: unknown, over: Partial<Settings> = {}) => ({ ...base, ...over, ttsTest: JSON.stringify({ key: ttsTestKey({ ...base, ...over }), at: 1, voices: [{ voice: "Kore", cps: 4, seconds: 3 }], timing: "volume", speed: 1, speedRange: range }) });
+    open(tested(null, { ttsRate: 1.5 }));
+    expect(text()).toContain("這個模型沒有語速功能（OpenRouter 的模型資料）：朗讀 API 照 1× 唸，系統語音照這個語速。");
+    expect(text()).toContain("這個模型沒有語速功能：朗讀 API 照 1× 唸");
+    act(() => root!.unmount());
+    open(tested({ min: 0.7, max: 1.2 }, { ttsModel: "elevenlabs/eleven-v3", ttsRate: 1.5 }));
+    expect(text()).toContain("這個模型的語速是 0.7～1.2×：朗讀 API 照 1.2× 唸。");
+    // 試聽也照範圍內的語速送
+    const sent: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(String(init.body)));
+        return new Response(new Uint8Array(4800), { headers: { "content-type": "audio/pcm;rate=24000;channels=1" } });
+      }),
+    );
+    class TestURL extends URL {
+      static createObjectURL = () => "blob:x";
+      static revokeObjectURL = () => undefined;
+    }
+    vi.stubGlobal("URL", TestURL);
+    vi.stubGlobal("Audio", class {
+      onended = null;
+      play = async () => undefined;
+    });
+    await act(async () => ([...panel().querySelectorAll("button")].find((b) => b.textContent === "試聽") as HTMLButtonElement).click());
+    await vi.waitFor(() => expect(text()).toContain("產生了"));
+    expect(sent[0].speed).toBe(1.2);
+    act(() => root!.unmount());
+    open(tested({ min: 0.7, max: 1.2 }, { ttsModel: "elevenlabs/eleven-v3", ttsRate: 1 }));
+    expect(text()).not.toContain("朗讀 API 照");
+    // 另一個 AI 複查 P3：同一個模型換了聲音（要重測）：照樣說明、試聽照範圍內的送
+    act(() => root!.unmount());
+    const ranged = tested({ min: 0.7, max: 1.2 }, { ttsModel: "elevenlabs/eleven-v3", ttsRate: 1.5 });
+    open({ ...ranged, ttsTest: JSON.stringify({ ...JSON.parse(ranged.ttsTest), modelKey: ttsModelKey(ranged) }), ttsVoice: "Puck" });
+    expect(text()).toContain(TTS_NOT_TESTED);
+    expect(text()).toContain("這個模型的語速是 0.7～1.2×：朗讀 API 照 1.2× 唸。");
+    await act(async () => ([...panel().querySelectorAll("button")].find((b) => b.textContent === "試聽") as HTMLButtonElement).click());
+    await vi.waitFor(() => expect(text()).toContain("產生了"));
+    expect(sent[1]).toMatchObject({ voice: "Puck", speed: 1.2 });
+    // 沒有語速功能的模型換了聲音：照樣說明
+    act(() => root!.unmount());
+    const none = tested(null, { ttsRate: 1.5 });
+    open({ ...none, ttsTest: JSON.stringify({ ...JSON.parse(none.ttsTest), modelKey: ttsModelKey(none) }), ttsVoice: "Puck" });
+    expect(text()).toContain(TTS_NOT_TESTED);
+    expect(text()).toContain("這個模型沒有語速功能（OpenRouter 的模型資料）：朗讀 API 照 1× 唸，系統語音照這個語速。");
+    // 另一個 AI 複查 P2：還沒確認語速功能（讀不到模型資料、舊的測試結果）：照測試時的語速，說明要重測
+    act(() => root!.unmount());
+    open(tested(undefined, { ttsRate: 1.5 }));
+    expect(text()).toContain("還沒確認這個模型的語速功能（測試時讀不到 OpenRouter 的模型資料，或是舊的測試結果）：朗讀 API 照測試時的 1× 唸；要照新的語速請重新按「測試」。");
+    act(() => root!.unmount());
+    open(tested(undefined, { ttsRate: 1 }));
+    expect(text()).not.toContain("照測試時的");
   });
 
   it("測試校稿沒改對：列出還沒改對的詞", async () => {

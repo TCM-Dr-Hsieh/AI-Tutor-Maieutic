@@ -273,13 +273,19 @@ describe("朗讀 API（OpenAI／OpenRouter 相容的 /audio/speech）", () => {
     await expect(fetchSpeech({ baseUrl: "x", model: "m", voice: "v" }, "a")).rejects.toThrow("朗讀服務的聲音傳到一半中斷了");
   });
 
-  it("聲音清單：OpenRouter 讀模型的 supported_voices；其他服務讀 /audio/voices", async () => {
+  it("聲音清單：OpenRouter 讀模型資料的 output_modalities[].supported_parameters.voice.values（2026-11-28 實際的格式，外面沒有 data）；其他服務讀 /audio/voices", async () => {
     const urls: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
         urls.push(url);
-        return new Response(JSON.stringify(url.includes("openrouter") ? { data: { supported_voices: ["Kore", "Zephyr"] } } : { voices: [{ id: "Vivian" }, { name: "Serena" }] }));
+        return new Response(
+          JSON.stringify(
+            url.includes("openrouter")
+              ? { id: "google/gemini-3.8-flash-lite-tts", output_modalities: [{ type: "speech", supported_parameters: { voice: { type: "enum", values: ["Kore", "Zephyr"] }, response_format: { type: "enum", values: ["pcm", "wav"] } } }] }
+              : { voices: [{ id: "Vivian" }, { name: "Serena" }] },
+          ),
+        );
       }),
     );
     expect(await listSpeechVoices("https://openrouter.ai/api/v1", "google/gemini-3.8-flash-lite-tts")).toEqual(["Kore", "Zephyr"]);

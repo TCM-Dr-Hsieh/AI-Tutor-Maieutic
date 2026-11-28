@@ -8,11 +8,12 @@
  * - 語音辨識：用上面的 AI 服務時記「哪個模型」（網址、金鑰、同意由 connect 的 guard 管）；另外的服務記網址、模型、金鑰，
  *   而且要有同意。兩者互換也算改了（第一輪複查：換服務後原服務的結果還會被採用、逾時還會重送給原服務）。
  * - 校稿：網址、模型、金鑰，而且要開啟、有同意。
- * - 朗讀（API）：服務、模型、聲音、語氣；用上面的 AI 服務時也記主 API 的網址、金鑰與同意。換成系統語音也算改了
+ * - 朗讀（API）：服務、模型、聲音、語氣、語速；用上面的 AI 服務時也記主 API 的網址、金鑰與同意。換成系統語音也算改了
  *   （第二輪複查：撤回同意又重新同意、切到系統語音又切回，舊的朗讀原本會又繼續送）。
  * - 對齊（動畫旁白的逐字時間）：網址、模型，而且要有同意（動畫旁白第一次複查：撤回同意後，合成到一半的旁白還會送）。
  */
 import { alignConfig, asrCustomConfig, asrModel, hasAiConsent, proofConfig, ttsFreeBlocked, ttsUsesAiService, voiceServiceConsented, type Settings } from "../lib/settings";
+import { ttsApiSpeed } from "../lib/ttsTest";
 import type { VoiceServiceConfig } from "../agent/voiceServices";
 
 type Kind = "asr" | "proof" | "tts" | "align";
@@ -42,7 +43,8 @@ export function proofTarget(s: Settings): string | null {
  */
 export function ttsTarget(s: Settings): string | null {
   if (s.ttsService !== "api" || ttsFreeBlocked(s)) return null;
-  const voice = [s.ttsModel.trim(), s.ttsVoice.trim(), s.ttsInstructions.trim()];
+  // 語速也算：唸到一半改了語速，送到一半的停下，唸過的快取（照這個對象記）也要重新產生（2026-11-28）
+  const voice = [s.ttsModel.trim(), s.ttsVoice.trim(), s.ttsInstructions.trim(), ttsApiSpeed(s)];
   if (ttsUsesAiService(s)) return JSON.stringify(["ai", s.baseUrl ?? "", s.apiKey ?? "", hasAiConsent(s), ...voice]);
   const url = s.ttsUrl.trim();
   return voiceServiceConsented(url, s.ttsConsentUrl) ? JSON.stringify(["custom", url, s.ttsKey ?? "", ...voice]) : null;

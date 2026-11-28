@@ -297,6 +297,43 @@ export async function listImageModels(baseUrl: string, apiKey?: string): Promise
   return (Array.isArray(json.data) ? json.data : []).map((m) => String((m as Record<string, unknown> | null)?.id ?? "")).filter(Boolean);
 }
 
+/** 對話模型清單的一項（設定頁的家教與各角色模型用）：看圖、工具只有清單寫了才知道（OpenRouter 有；自己架的服務多半沒有） */
+export interface ChatModelEntry {
+  id: string;
+  /** 免費模型（名稱結尾 :free，加上 openrouter/free；和次數上限的說明同一個規則） */
+  free: boolean;
+  images?: boolean;
+  tools?: boolean;
+}
+
+/**
+ * 對話模型清單（設定頁的「讀取模型清單」，2026-11-28 使用者實測 2.3）：讀 {API 網址}/models（OpenAI 標準格式，
+ * OpenRouter、vLLM、LM Studio、llama.cpp、Ollama 都有），照名稱排序（OpenRouter 有幾百個，同一家的排在一起）。
+ * 有金鑰就帶上（開了金鑰驗證的服務也讀得到）；不跟隨重新導向
+ */
+export async function listChatModels(baseUrl: string, apiKey?: string): Promise<ChatModelEntry[]> {
+  const base = baseUrl.trim().replace(/\/+$/, "");
+  const res = await fetch(`${base}/models`, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined, redirect: "error" });
+  if (!res.ok) throw new Error(`服務回應 ${res.status}`);
+  const json = (await res.json()) as { data?: unknown };
+  const out: ChatModelEntry[] = [];
+  for (const raw of Array.isArray(json.data) ? json.data : []) {
+    const m = (raw ?? {}) as { id?: unknown; architecture?: { input_modalities?: unknown }; supported_parameters?: unknown };
+    const id = String(m.id ?? "");
+    if (!id) continue;
+    const inputs = m.architecture?.input_modalities;
+    const params = m.supported_parameters;
+    out.push({ id, free: isFreeModel(id), ...(Array.isArray(inputs) ? { images: inputs.includes("image") } : {}), ...(Array.isArray(params) ? { tools: params.includes("tools") } : {}) });
+  }
+  return out.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** 選單上的文字：名稱，後面標上看圖、工具（清單有寫、而且支援的才標） */
+export function chatModelLabel(m: ChatModelEntry): string {
+  const marks = [m.images ? "👁 看圖" : "", m.tools ? "🔧 工具" : ""].filter(Boolean);
+  return marks.length ? `${m.id}（${marks.join("・")}）` : m.id;
+}
+
 function toBase64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));

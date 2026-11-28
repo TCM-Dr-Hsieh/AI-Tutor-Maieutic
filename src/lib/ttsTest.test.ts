@@ -83,7 +83,7 @@ describe("每秒幾字", () => {
     expect(asked.filter((u) => u.endsWith("/audio/speech"))).toHaveLength(2);
     expect(ttsReady({ ...s, ttsTest: JSON.stringify(r) })).toBe(true);
     expect(parseTtsTest({ ...s, ttsTest: JSON.stringify(r) })?.voices).toHaveLength(2);
-    expect(describeTtsTest(r)).toMatch(/測試通過：「vivian」每秒 5 字、「eric」每秒 5 字；逐字時間用對齊服務/);
+    expect(describeTtsTest(r, s)).toMatch(/測試通過：「vivian」每秒 5 字、「eric」每秒 5 字；逐字時間用對齊服務/);
   });
 
   it("對齊服務連不上：改用另外的語音辨識服務的逐字時間，記下原因；外部服務沒同意時不測、不送", async () => {

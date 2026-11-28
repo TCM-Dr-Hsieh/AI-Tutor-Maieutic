@@ -17,7 +17,7 @@ import { ensureActive } from "../agent/openrouter";
 import { currentVoiceSettings, ttsTarget, voiceGuard } from "../attach/voiceGuard";
 import { ttsFreeBlocked, ttsRate, ttsUsesAiService, type Settings } from "../lib/settings";
 import { SpeechPlayer } from "../lib/speechPlayer";
-import { TTS_NOT_TESTED, ttsReady } from "../lib/ttsTest";
+import { TTS_NOT_TESTED, ttsApiSpeed, ttsReady } from "../lib/ttsTest";
 import { takeSound } from "../lib/soundGate";
 import { fetchSpeech, pickSystemVoice, SETTINGS_CHANGED, SpeechError, speechTextFromMarkdown, splitSpeech, systemVoices, type SpeechApiConfig, type SpeechAudio } from "../lib/tts";
 
@@ -54,8 +54,8 @@ export function forgetSpeechCache(): void {
   cache.clear();
 }
 
-/** 送給朗讀服務的模型、聲音、語氣 */
-const speechBase = (s: Settings) => ({ model: s.ttsModel.trim(), voice: s.ttsVoice.trim(), instructions: s.ttsInstructions });
+/** 送給朗讀服務的模型、聲音、語氣、語速（和系統語音共用，照模型的語速功能調整；2026-11-28） */
+const speechBase = (s: Settings) => ({ model: s.ttsModel.trim(), voice: s.ttsVoice.trim(), instructions: s.ttsInstructions, speed: ttsApiSpeed(s) });
 
 export type MessageSpeechState = MessageSpeech & { error: string | null; clearError(): void };
 

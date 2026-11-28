@@ -95,7 +95,7 @@
 | 動畫旁白的逐字時間（對齊、語音辨識） | `narration/words.ts` 的 `requestAlignment`、`requestAsrWords` | 同上（對齊、語音辨識版本） |
 | 向量服務 | `agent/semantic.ts` 的 `httpEmbed` | `session/indexJobs.ts`：設定版本，`allowed()` 加上 `AbortSignal.any` 合併的中止訊號 |
 | LLM Rerank | `agent/rerank.ts` 的 `httpRerankScore` | 同上（Rerank 另外一個版本） |
-| 讀模型清單、聲音清單（不帶內容的 GET） | 各模組的 `listXxx`（例如 `listImageModels`、`listSpeechModels`、`listRerankModels`） | 不用同意；換了網址或金鑰，畫面上的清單就不顯示（`useModelList` 的 source） |
+| 讀模型清單、聲音清單（不帶內容的 GET） | 各模組的 `listXxx`（例如 `listChatModels`（家教與各角色）、`listImageModels`、`listSpeechModels`、`listRerankModels`） | 不用同意；換了網址或金鑰，畫面上的清單就不顯示（`useModelList` 的 source） |
 
 新增一個會送資料出去的服務：比照這張表，選一種「設定版本」機制接上（語音類放 `voiceGuard`，其他可以參考 `indexJobs`），並寫測試確認撤回同意時送到一半的請求會停。
 
