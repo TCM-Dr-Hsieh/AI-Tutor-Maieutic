@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 休息提醒（SPEC §7.4）：App 畫面看得到的時間累計到設定的分鐘數，就在畫面最上方出現一條提醒。
  * 橫條出現時把整個 App 往下推（不蓋住任何介面），學生可以繼續做手上的事，自己決定什麼時候休息：

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 左欄：學習總導師（對話清單、學習者畫像）、快速學習（章節與筆記）、我的專案（目前的專案底下展開章節樹）、匯入學習包、設定。 */
 import { useState } from "react";
 import { t } from "../i18n";

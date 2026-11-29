@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 圖案編輯視窗（Fabric.js）：類似小畫家，但支援科學繪圖。
  * - 手繪筆、直線、箭頭、矩形、圓、三角形、文字

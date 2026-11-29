@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 畫面使用 AI 的入口（SPEC §11：所有 AI 呼叫集中在 agent/ 與這裡）。
  * App 負責設定與「使用 AI 前的同意」；session 畫面每次要送出請求時呼叫 connect()，拿到「當下」同意過的連線設定。

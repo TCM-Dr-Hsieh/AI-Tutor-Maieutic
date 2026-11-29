@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板 agent 的 ReAct 迴圈（參考 TCM-Meridian 主 agent）：
  * 學生每送出一則訊息 = 一個「主輪」；主輪裡 agent 可以執行多個「子步驟」（呼叫工具 → 看觀察結果），

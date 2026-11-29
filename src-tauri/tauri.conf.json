@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "AI-Tutor-Maieutic",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "identifier": "io.github.tcmdrhsieh.aitutormaieutic",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -37,7 +37,7 @@
       "nsis"
     ],
     "publisher": "TCM-Dr-Hsieh",
-    "copyright": "Copyright © 2026 TCM-Dr-Hsieh. GPL-3.0-only.",
+    "copyright": "Copyright © 2026 TCM-Dr-Hsieh (Hong-Wen Hsieh). GPL-3.0-only.",
     "category": "Education",
     "shortDescription": "AI 個別指導學習 App",
     "longDescription": "把學習素材做成學習包，依章節看教學影片、寫費曼筆記、做經典題目，AI 家教一步一步引導並分析學習成效。",

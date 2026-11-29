@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 工具指引（SPEC §12.10，2026-11-25 定案）：複雜工具的使用細節、實用作法、進階技巧寫成「指引」，這一輪用到那個工具時才讀。
  *

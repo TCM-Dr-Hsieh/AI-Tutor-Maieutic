@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 圖案視窗存檔時裁掉空白邊（SPEC §11.2）：把畫布畫成圖片，找出「不是白色、也不是透明」的像素範圍，
  * 再加一點留白。用像素判斷，箭頭、圓弧、文字、陰影，以及 AI 圖本身的白邊都一起算進去。

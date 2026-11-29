@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板上插入的 PDF（SPEC §11.5）：原檔存在這一刷（或總導師對話）資料夾的 documents/，和對話附件一樣轉好文字。
  *

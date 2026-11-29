@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 畫面存檔失敗、還沒存下來的內容（以資料夾為單位，只放在記憶體）。
  * 離開時的最後一筆存檔失敗也不會不見：重新打開這一刷時，磁碟上的版本號還是同一個就恢復這份內容並重存；

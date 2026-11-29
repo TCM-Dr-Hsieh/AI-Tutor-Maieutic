@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 記下來源的圖（SPEC §11.5）：✂ 裁切時重新讀出來源的整張——PDF 的某一頁（pdf.js 畫）、影片的某個時間點（截圖）。
  * 整理過的 PDF 頁用同一個角度再整理一次（記下的範圍是相對於整理過的頁）。

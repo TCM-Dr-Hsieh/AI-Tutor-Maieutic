@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 學習總導師看到的快速學習（SPEC §8.4.5）：各章節的筆記、狀態、評分，程式算好的統計。
  * 章節在工具裡的 id 是 quick/<章節 id>；檔案在虛擬檔案系統的 /quick/<章節名>/（quick/vfs.ts）。

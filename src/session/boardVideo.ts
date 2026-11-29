@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板影片的存取（SPEC §9.2）：家教（SessionView）與學習總導師（MentorView）共用。
  *

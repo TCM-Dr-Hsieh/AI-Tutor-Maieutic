@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 可拖曳的分界線（SPEC §7.3）：「左欄｜主畫面」與「主畫面｜對話框」。
  * 寬度存成 CSS 變數（--side-w、--chat-w）並記在這台裝置；按兩下還原預設（依螢幕寬度的預設值）。

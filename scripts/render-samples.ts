@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 把幾個範例繪圖 spec 渲染成 PNG（scripts/out/），用來目視檢查繪圖 DSL。
  * 執行：npx tsx scripts/render-samples.ts

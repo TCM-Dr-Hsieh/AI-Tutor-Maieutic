@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 使用者設定（存在這台裝置的 localStorage）。
  * 金鑰由玩家自己提供（BYOK），只存在本機，請求直接送到玩家設定的 API（預設 OpenRouter），不經過我們的伺服器。

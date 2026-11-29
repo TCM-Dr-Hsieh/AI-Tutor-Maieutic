@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 對話附件在畫面上的接線（SPEC §12.6）：送出時存檔、顯示縮圖與轉好的文字、語音辨識、PDF 頁面轉圖。
  * 家教（SessionView）與學習總導師（MentorView）共用。

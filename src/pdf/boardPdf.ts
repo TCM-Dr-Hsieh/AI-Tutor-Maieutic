@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板的 PDF 存取（SPEC §11.5）：家教（SessionView）與學習總導師（MentorView）共用。
  * 插入的 PDF 存在 documents/（同一份只存一次）；對話附件裡的 PDF 直接引用。

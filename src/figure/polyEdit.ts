@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 線、曲線、三角形、多邊形、曲環（WbPoly）的編輯：圖案視窗（FigureEditor）與手寫草稿（SketchPad）共用，兩邊的操作一樣（SPEC §11.2、§12.6）。
  * - 在線上按兩下加點、在點上按兩下刪點（開放線的兩端不刪）

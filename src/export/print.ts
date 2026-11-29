@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 匯出 PDF（SPEC §14.3）：在主視窗裡建一個列印版面（#print-root），列印時只顯示它（@media print），
  * 桌面版用 WebView2 直接存成 PDF；做不到時（或瀏覽器開發模式）改開系統列印視窗。

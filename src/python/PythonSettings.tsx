@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 設定裡的「🐍 Python 資料分析」（SPEC §12.9）：下載狀態、預先下載完整套件、刪除下載的檔案、
  * 每次執行的時間上限、每輪最多執行次數。

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * Python 的錯誤訊息整理（SPEC §12.9）：給 AI 看的只留它的程式那幾層與錯誤本身。
  */

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 坐標軸、函數圖形的面板（繪圖 DSL）：圖案視窗的「⊥ 坐標軸」「⟂ 3D 軸」「函數圖形」，
  * 手寫視窗的「⊥ 坐標軸」「⟂ 3D 軸」（SPEC §12.6）也用這一個，兩邊的設定、預覽、畫出來的樣子一樣

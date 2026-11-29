@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 桌面版自我測試（AI_TUTOR_SELFTEST=<資料夾> 時執行）：在真正的 WebView2 裡跑一遍原生功能，
  * 結果寫到 <資料夾>/selftest.json，然後結束程式。用來在沒有人看著視窗時驗證安裝版。

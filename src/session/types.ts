@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** Session（教學筆記、經典題目）與每一刷（attempt）的型別。 */
 import type { Attachment } from "../attach/types";
 import type { Checkpoint } from "../lib/history";

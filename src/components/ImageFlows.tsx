@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板的圖片功能（SPEC §11）：插入圖片（選檔、貼上、拖曳）、從講義插入、✂ 裁切、🪄 AI 微調、🏷 請 AI 重新標註。
  * 圖檔不可變：每次都產生新的圖檔取代白板上的那一行（按 ↶ 可以復原），metadata 的 parent 記下從哪一張改來的。

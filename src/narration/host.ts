@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 動畫旁白接到 App（SPEC §11.6）：這一刷的 voice/、照目前的設定決定用哪些服務、清掉沒有圖用到的聲音。
  * AI 畫動畫（draw_figure）與白板的「🔄 配音」都用這裡。

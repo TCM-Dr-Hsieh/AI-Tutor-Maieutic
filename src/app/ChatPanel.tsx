@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 右側：AI 家教對話。快捷按鈕依 session 類型而不同（教學筆記、經典題目），由呼叫端提供。
  */

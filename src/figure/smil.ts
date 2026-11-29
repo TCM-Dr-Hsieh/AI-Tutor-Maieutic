@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * SMIL 動畫在時間 t 的值（svgAt 用；docs/review/mixed-shapes.md §37、§38）。純函式。
  *

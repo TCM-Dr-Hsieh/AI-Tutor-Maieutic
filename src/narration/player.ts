@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 動畫旁白的播放（SPEC §11.6）：按「🔊 有旁白播放」從頭播一次（聲音與動畫一起開始），播完停在最後一格。
  *

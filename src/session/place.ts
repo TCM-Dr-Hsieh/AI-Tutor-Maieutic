@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板頁（SessionView）屬於哪裡：學習包的某一刷（教學筆記、經典題目），或快速學習的一個筆記（SPEC §8.4）。
  * 兩種的白板、對話、存檔格式一樣；不一樣的是教材從哪裡來、AI 讀得到什麼、評分紀錄存在哪裡。

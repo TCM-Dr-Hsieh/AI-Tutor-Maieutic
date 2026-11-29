@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 在瀏覽器裡把 PDF 的頁面畫成圖片（SPEC §11.5）：打開一次、畫很多頁（縮圖、插入白板的整頁、裁切用的整頁）。
  * 只能在瀏覽器裡用（canvas）。

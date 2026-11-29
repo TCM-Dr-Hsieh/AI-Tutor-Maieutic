@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 「🪄 請 AI 擬」學習目標（SPEC §8.4.3）：AI 讀課程簡介、共用資源、筆記名稱與白板，擬 3～7 個學習目標。
  * 結果放進編輯框讓學生修改，按「儲存」才存（這裡不寫檔）。

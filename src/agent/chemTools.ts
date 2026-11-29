@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * AI 家教的化學工具（SPEC §9.1.4、§9.1.6）：draw_chem、chem_check、lookup_compound。
  */

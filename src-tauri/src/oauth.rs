@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 //! 一鍵連結 OpenRouter（SPEC §16.2）的本機回呼網址：在 localhost 的隨機埠等一次 /callback 請求，取出 code 與 state。
 //! 授權碼換金鑰（PKCE）由前端完成；這裡只負責接住瀏覽器轉回來的那一次請求。
 

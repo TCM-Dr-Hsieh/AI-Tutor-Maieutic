@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 結構式（SMILES）視窗。SMILES 是描述分子結構的文字格式（例如乙醇 CCO），
  * 存成 ```smiles 區塊：純文字、可以 diff、agent 也寫得出來，顯示時用 SmilesDrawer 畫成 2D 結構式。

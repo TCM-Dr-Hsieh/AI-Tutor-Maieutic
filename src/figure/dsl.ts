@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 科學繪圖 DSL：agent（或圖案視窗的「坐標軸／函數」工具）寫 JSON，程式渲染成精確的 SVG。
  *

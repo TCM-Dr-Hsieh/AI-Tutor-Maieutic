@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 內容審查員看的圖的摘要（原本寫在 SessionView 裡；搬出來才測得到）：種類、繪圖 spec、化學圖 JSON、產圖 prompt 與標籤，
  * 圖案視窗畫的圖裡面哪幾張圖片經過 AI（SPEC §11.4）。

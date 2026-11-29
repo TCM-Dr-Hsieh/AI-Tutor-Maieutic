@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板裡的影片區塊（SPEC §9.2）：編輯時的即時預覽與閱讀模式共用。
  *

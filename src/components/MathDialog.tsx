@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 數學式 / 化學方程式視窗。
  * - 數學式：MathLive（有虛擬數學鍵盤，平板上不用會 LaTeX 也能輸入），輸出 LaTeX。

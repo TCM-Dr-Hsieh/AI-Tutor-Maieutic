@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * SMILES 的文字處理（不需要 RDKit）：依序列出原子、讀原子對應編號、去掉對應編號。
  * RDKit 讀 SMILES 時原子的順序就是在字串中出現的順序（保留明確的 [H] 原子時），

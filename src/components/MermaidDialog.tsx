@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 常用工具圖（Mermaid）：流程圖、心智圖、樹狀圖…… 完成並存檔 → ```mermaid 區塊。 */
 import { useEffect, useRef, useState } from "react";
 import Modal from "./Modal";

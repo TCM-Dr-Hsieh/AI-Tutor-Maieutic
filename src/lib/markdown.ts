@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * Markdown → HTML（題目顯示、白板預覽、對話框）。
  * - $...$、$$...$$：KaTeX（含 mhchem 的 \ce{}）
@@ -13,6 +15,7 @@ import "katex/contrib/mhchem";
 
 import { rangeText, videoRefOf } from "../figure/video";
 import { mathBlockOpen } from "./mathBlock";
+import { isMap, isScalar, parseDocument, type YAMLMap } from "yaml";
 
 export type AssetResolver = (path: string) => string | undefined;
 
@@ -719,6 +722,10 @@ function loadMermaid() {
         // neutral 主題的 xychart 線條是淺灰色，幾乎看不到：改用清楚的顏色（學習總導師的分數趨勢圖）
         themeVariables: { xyChart: { plotColorPalette: "#2f5bd3, #f59e0b, #047857, #c2410c, #8b5cf6, #0891b2" } },
       });
+      // Mermaid 12 的預設排版是 ELK（最上層與狀態圖）；ELK 不打包（2026-11-29 使用者決定，src/lib/elkStub.ts），改用傳統的 dagre。
+      // 改站台的預設值、不放進 initialize：initialize 的設定算「使用者指定」，心智圖看到使用者指定了排版，就不用它自己的
+      // CoSE Bilkent（另一個 AI 第 6 次複查）。要在 initialize 之後（initialize 會把站台設定整個重建）
+      m.default.mermaidAPI.updateSiteConfig({ layout: "dagre", state: { layout: "dagre" } });
       return m.default;
     });
   }
@@ -733,9 +740,10 @@ const MINDMAP_SHAPE = /^[^\s()[\]{}"]*(\(\(.*\)\)|\(.*\)|\[.*\]|\{\{.*\}\}|\)\).
  * 心智圖裡含括號、但不是形狀語法的節點，自動加上引號：["(n-2)×180°"]。行數不變，錯誤訊息的行號照樣對得上。
  */
 export function fixMermaid(code: string): string {
-  const lines = code.split("\n");
-  const head = lines.findIndex((l) => l.trim() && !l.trim().startsWith("%%"));
-  if (head < 0 || !/^mindmap\b/.test(lines[head].trim())) return code;
+  const fixed = noElkLayout(code);
+  const lines = fixed.split("\n");
+  const head = diagramHead(fixed);
+  if (head < 0 || !/^mindmap\b/.test(lines[head].trim())) return fixed;
   return lines
     .map((line, i) => {
       if (i <= head) return line;
@@ -745,6 +753,116 @@ export function fixMermaid(code: string): string {
       return `${m[1]}["${text.replace(/"/g, "＂")}"]`;
     })
     .join("\n");
+}
+
+/** %%{ … }%% 指令（可以跨行） */
+const DIRECTIVE = /%%\{[\s\S]*?\}%%/g;
+
+/**
+ * frontmatter，照 Mermaid 的 matchFrontMatter（另一個 AI 第 7 次複查：原本去掉縮排再比對，多行標題裡有縮排的 --- 被當成結尾）：
+ * 第一行是 ---（前面可以有縮排、後面只能有空白）；結尾是同樣縮排的 ---、後面只能有空白，而且要換行（不能是最後一行）。
+ * 結尾從開頭後面第二行起找；開頭後面有空白行時，照 Mermaid 選開頭的位置（只影響很少見的寫法）。回傳縮排與結尾那一行；沒有就是 null
+ */
+function frontmatter(lines: string[]): { indent: string; end: number } | null {
+  // 縮排：換行以外的任何空白（Mermaid 用 /\s/，全形空格也算；另一個 AI 第 8 次複查）
+  const m = /^([^\S\r\n]*)---\s*$/.exec(lines[0] ?? "");
+  if (!m) return null;
+  const indent = m[1];
+  const fence = (i: number) => i < lines.length - 1 && lines[i].startsWith(`${indent}---`) && /^\s*$/.test(lines[i].slice(indent.length + 3));
+  let blank = 0;
+  while (blank + 1 < lines.length && !lines[blank + 1].trim()) blank++;
+  let last = -1;
+  for (let i = 2; i < lines.length; i++) if (fence(i)) last = i;
+  if (last < 0) return null;
+  for (let i = Math.min(blank, last - 2) + 2; i <= last; i++) if (fence(i)) return { indent, end: i };
+  return null;
+}
+
+/** frontmatter 結尾那一行；沒有就是 -1 */
+function frontmatterEnd(lines: string[]): number {
+  return frontmatter(lines)?.end ?? -1;
+}
+
+/**
+ * frontmatter 的 config 裡 layout、defaultRenderer 的值是 elk（含 elk.stress 等）時改成 dagre：用 YAML 解析器找到那個值的位置，
+ * 只改那幾個字（另一個 AI 第 7 次複查：原本用正規表示式比對整段，標題裡的「layout: elk」被改、值寫在下一行的漏改）。
+ * 看 config 本身與各圖表的設定（config.state.layout、config.flowchart.defaultRenderer）；原本的引號、註解、縮排、行數都不變；
+ * YAML 寫錯就不動（交給 Mermaid 報錯）
+ */
+function fixFrontmatterLayout(lines: string[], fm: { indent: string; end: number }): void {
+  const { indent, end } = fm;
+  const strip = (l: string) => (indent && l.startsWith(indent) ? l.slice(indent.length) : l);
+  const body = lines.slice(1, end).map(strip).join("\n");
+  const doc = parseDocument(body);
+  if (doc.errors.length || !isMap(doc.contents)) return;
+  const config = doc.contents.get("config", true);
+  if (!isMap(config)) return;
+  const ranges: [number, number, boolean][] = [];
+  const visit = (map: YAMLMap, depth: number) => {
+    for (const pair of map.items) {
+      const key = isScalar(pair.key) ? pair.key.value : undefined;
+      const v = pair.value;
+      if ((key === "layout" || key === "defaultRenderer") && isScalar(v) && typeof v.value === "string" && /^elk(\.[\w-]+)?$/.test(v.value) && v.range)
+        ranges.push([v.range[0], v.range[1], v.type === "BLOCK_LITERAL" || v.type === "BLOCK_FOLDED"]);
+      else if (depth === 0 && isMap(v)) visit(v, 1);
+    }
+  };
+  visit(config, 0);
+  if (!ranges.length) return;
+  let out = body;
+  for (const [a, b, block] of ranges.sort((x, y) => y[0] - x[0])) {
+    // 多行的值（| 或 >）：範圍從 | 開始，同一行可能有註解（# formerly elk）；值在下一行起（另一個 AI 第 8 次複查）
+    const token = out.slice(a, b);
+    const from = block ? token.indexOf("\n") + 1 : 0;
+    out = out.slice(0, a) + token.slice(0, from) + token.slice(from).replace(/elk(?:\.[\w-]+)?/, "dagre") + out.slice(b);
+  }
+  out.split("\n").forEach((line, k) => {
+    const orig = lines[k + 1];
+    lines[k + 1] = indent && orig.startsWith(indent) ? indent + line : line;
+  });
+}
+
+/** 圖表的第一行（跳過 frontmatter、%%{ }%% 指令（可以跨行，只看 frontmatter 後面）、%% 註解與空行）；沒有就是 -1 */
+function diagramHead(code: string): number {
+  const lines = code.split("\n");
+  const start = frontmatterEnd(lines) + 1;
+  const masked = lines.slice(start).join("\n").replace(DIRECTIVE, (d) => d.replace(/[^\n]/g, " ")).split("\n");
+  const k = masked.findIndex((l) => l.trim() && !l.trim().startsWith("%%"));
+  return k < 0 ? -1 : k + start;
+}
+
+/** 指令的 JSON：值一定有引號，照原本的引號換 */
+const ELK_IN_DIRECTIVE = /(["']?(?:layout|defaultRenderer)["']?\s*:\s*)(["'])elk(?:\.[\w-]+)?\2/g;
+
+/**
+ * ELK 排版不打包（2026-11-29 使用者決定，src/lib/elkStub.ts）：圖表指定 ELK 排版時改用 dagre，圖照樣畫得出來。
+ * 只改設定區（另一個 AI 第 6、7 次複查：原本一行一行比對，跨行的指令、行尾的註解漏改，心智圖裡叫 layout: elk 的節點、
+ * 標題裡的文字反而被改）：frontmatter 的 config（fixFrontmatterLayout）、%%{ }%% 指令裡的 layout／defaultRenderer；
+ * 圖表第一行的 flowchart-elk → flowchart。行數不變
+ */
+function noElkLayout(code: string): string {
+  const lines = code.split("\n");
+  const fm = frontmatter(lines);
+  if (fm) fixFrontmatterLayout(lines, fm);
+  // 指令只看 frontmatter 後面（和 Mermaid 一樣：先拿掉 frontmatter 再找指令；YAML 標題裡的指令範例不動，另一個 AI 第 8 次複查）
+  const start = fm ? fm.end + 1 : 0;
+  const rest = lines.slice(start).join("\n").replace(DIRECTIVE, (d) => d.replace(ELK_IN_DIRECTIVE, "$1$2dagre$2"));
+  const text = start ? `${lines.slice(0, start).join("\n")}\n${rest}` : rest;
+  const out = text.split("\n");
+  const head = diagramHead(text);
+  if (head >= 0) out[head] = out[head].replace(/^(\s*)flowchart-elk\b/, "$1flowchart");
+  return out.join("\n");
+}
+
+/**
+ * 在圖表前面加一行 %%{ }%% 指令（匯出用）。有 frontmatter 時加在它後面：frontmatter 一定要在第一行，
+ * 加在前面整張圖會解析失敗（另一個 AI 第 6 次複查，既有的問題：匯出時只剩原始碼）
+ */
+export function mermaidWithDirective(code: string, directive: string): string {
+  const lines = code.split("\n");
+  const fmEnd = frontmatterEnd(lines);
+  if (fmEnd < 0) return `${directive}\n${code}`;
+  return [...lines.slice(0, fmEnd + 1), directive, ...lines.slice(fmEnd + 1)].join("\n");
 }
 
 let mermaidSeq = 0;

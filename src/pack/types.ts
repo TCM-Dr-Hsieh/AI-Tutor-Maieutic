@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 學習包格式 v1 的型別與結構走訪（SPEC §5；正式規格見 skills/ai-tutor-skill/references/pack-format.md）。 */
 
 export const FORMAT_NAME = "ai-tutor-pack";

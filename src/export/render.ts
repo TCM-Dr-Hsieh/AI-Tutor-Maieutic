@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 匯出用的畫圖（瀏覽器）：SVG → PNG，以及 mermaid、smiles、reaction 區塊 → SVG。
  */
@@ -6,7 +8,7 @@ import { svgTextSize } from "../figure/svgSize";
 import { withoutStyleProps } from "../figure/cssStyle";
 import { attrValue, isSvgRoot, rootTag, splitQName, startTag, xmlEncode } from "../figure/svgTokens";
 import { posterFrame } from "../figure/videoFrames";
-import { renderMermaid, renderSmiles } from "../lib/markdown";
+import { mermaidWithDirective, renderMermaid, renderSmiles } from "../lib/markdown";
 import type { ExportRenderer } from "./markdown";
 
 /** 寬高寫成像素：mermaid 的 SVG 是 width="100%" 加 viewBox，畫到 canvas 前要換成實際大小。 */
@@ -52,7 +54,7 @@ export const browserRenderer: ExportRenderer = {
       if (lang === "mermaid") {
         // 用 SVG 文字（不用網頁元素）畫標籤，才能轉成 PNG
         // Mermaid 11 讀最上層的 htmlLabels；舊版讀 flowchart.htmlLabels
-        return withPixelSize(await renderMermaid(`%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false}}}%%\n${code}`));
+        return withPixelSize(await renderMermaid(mermaidWithDirective(code, '%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false}}}%%')));
       }
       if (lang === "smiles") {
         const el = await renderSmiles(code.trim().split("\n")[0]);

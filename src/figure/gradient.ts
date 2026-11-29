@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * SVG 漸層的定義（判斷看不看得到時實際畫一次用，第 16 輪審查）：
  * App 裡跨在畫布邊上的圖形要照輸出的漸層透明度畫（原本一律畫成實色，只有透明的一端伸進畫布時也算看得到）。

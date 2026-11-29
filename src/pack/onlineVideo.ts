@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 線上影片的起點與結束（video.json 的 online 項目，SPEC §5.5）：哪些網址能在打開時直接跳到 start、停在 end。
  * App 的影片頁和學習包檢查器共用這個判斷；skill 的 _common.py 的 online_start_style 是同一套規則。

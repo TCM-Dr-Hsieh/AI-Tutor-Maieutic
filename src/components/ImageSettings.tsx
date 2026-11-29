@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 設定頁的「🖼 圖片與動畫」標籤（2026-11-26 使用者定案）：
  * - 每一輪的次數上限（1～50）：畫圖（圖形、化學式、標籤）、AI 產圖（產圖、微調）、動畫，三個分開算。

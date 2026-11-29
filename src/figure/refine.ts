@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * AI 微調的 prompt 改寫（SPEC §11）：原始 prompt＋圖說＋要改的地方 → 一段完整的英文產圖 prompt。
  * 產圖模型同時會收到原圖（不含中文標籤的底圖）當參考圖。

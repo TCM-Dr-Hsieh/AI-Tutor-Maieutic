@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * AI 畫圖用的色票（SPEC §11.2）：10 個色系 × 7 階（1 最淡 → 7 最深），另有黑、白。
  * AI 可以寫色票名稱（"blue-5"、"藍5"），也可以寫任何色碼；人用的圖案視窗只有幾個常用色（AI 的選擇比人多）。

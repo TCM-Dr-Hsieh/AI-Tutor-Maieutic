@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * Python 結果的表格 → Markdown 表格（SPEC §12.9）：由 App 依表頭與儲存格的文字產生，不用 Python 給的 Markdown。
  * 儲存格的內容一律當成純文字：會被白板當成語法的符號都加上反斜線，所以不會變成圖片（自動載入外部網址）、

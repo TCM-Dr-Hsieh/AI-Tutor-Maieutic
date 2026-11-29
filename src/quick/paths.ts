@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 快速學習的資料夾（SPEC §8.4.8）。只放路徑，給評分紀錄等底層模組用（不會帶進其他相依） */
 import { joinPath } from "../storage/fs";
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 設定頁的「🔎 語意搜尋」標籤（SPEC §12.8、§16.1）：開關、向量模型（服務、模型、金鑰、查詢前綴、測試連線、同意）、
  * 切段、匯入片段數量、LLM Rerank（服務、模型、金鑰、Rerank 數量、並行數、測試、同意）。

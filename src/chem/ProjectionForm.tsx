@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 投影式範本的表單（docs/chem.md §2.5）：Newman、椅式、Fischer、Haworth。填寫取代基，即時預覽。
  */

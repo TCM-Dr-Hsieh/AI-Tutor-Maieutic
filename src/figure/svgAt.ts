@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 動畫 SVG 在時間 t 的靜態樣子（四格並排、AI 看圖、PDF 用；docs/review/mixed-shapes.md §31～§37）。
  *

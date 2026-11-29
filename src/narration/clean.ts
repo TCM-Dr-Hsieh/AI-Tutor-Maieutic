@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 旁白一句的整理（SPEC §11.6）：切掉頭尾的靜音（留 0.05 秒），句中超過 0.35 秒的停頓縮成 0.35 秒（照逐字時間；
  * 沒有逐字時間時照音量），並把每個字的時間換算到整理後的聲音上（關鍵詞要在哪一刻說出、補空白要補在哪個停頓）。

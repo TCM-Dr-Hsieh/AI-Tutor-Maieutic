@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 免費模型評估（M3 檢查點 5）：npx tsx scripts/free-eval.ts [模型…]
  *

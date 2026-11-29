@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * Python 的套件（SPEC §12.9）：照 pyodide-lock.json 與 manifest 決定要下載、載入哪些檔案。
  * 只允許清單內的套件（PYODIDE_ALLOWED 與它們的相依套件、PYPI_PACKAGES）；AI 的程式 import 了別的套件時不下載，

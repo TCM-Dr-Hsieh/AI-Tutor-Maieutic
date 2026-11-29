@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * Python 的沙盒（SPEC §12.9）：由瀏覽器平台強制隔離，不靠程式拿掉全域物件（那種黑名單可以從原型繞過）。
  *

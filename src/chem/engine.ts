@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 化學引擎（SPEC §9.1.6）：驗證 SMILES、正規化比對是否為同一分子、分子式、分子量、不飽和度、立體標示。
  */

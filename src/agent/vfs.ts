@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 唯讀的虛擬檔案系統（SPEC §12.8）：App 為每個 AI 組一棵整理過的檔案樹，AI 用 list、read、search、view 取得資料。
  *

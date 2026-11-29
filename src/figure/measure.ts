@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 量文字、實際畫一次（判斷看不看得到、混合標籤排版用）。
  * App 裡（瀏覽器的 WebView）用 canvas：和畫 SVG 的是同一套字型、同一個繪圖引擎；

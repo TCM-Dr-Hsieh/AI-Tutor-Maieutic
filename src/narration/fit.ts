@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 旁白對時間（SPEC §11.6）：每句的開始（at）與每個關鍵詞都是「同步點」，動畫到那一刻時聲音也要說到那裡。
  *

@@ -65,6 +65,24 @@ npm install
 
 ## 授權
 
-- App：GPL-3.0（見 [LICENSE](LICENSE)）
+© 2026 TCM-Dr-Hsieh (Hong-Wen Hsieh)
+
+- App：GPL-3.0（見 [LICENSE](LICENSE)；每個程式原始檔開頭有 SPDX 標記與額外許可的位置），另附 GPL-3.0 第 7 條的額外許可（見 [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md)）：允許和 Microsoft WebView2 SDK 的載入器、pdf.js 附的預先編譯圖片解碼器（JBIG2、OpenJPEG、qcms）結合後散佈，不必提供這幾個元件的原始碼（Microsoft 只提供二進位檔；pdf.js 的解碼器對不到確切的建置版本）。
 - `skills/ai-tutor-skill/` 與學習包格式：MIT（見 [skills/ai-tutor-skill/LICENSE](skills/ai-tutor-skill/LICENSE)）
 - 「AI-Tutor-Maieutic」名稱與圖示不在開源授權範圍內。
+- 第三方套件：授權與全文在 App 的「設定 → ℹ 關於」（打包時產生），每個套件展開後有原始碼連結（套件的 repository，以及 npm、docs.rs 上這一版的檔案）。版本照 `package-lock.json`、`src-tauri/Cargo.lock`。
+
+### 隨附元件的原始碼
+
+安裝檔裡有幾個元件，npm 套件裡只有轉譯後的程式或預先編譯的 wasm。對應的原始碼與建置方式（v1.0.0 用的版本；和 `scripts/licenses/manifest.json` 的 `sources` 同一份）：
+
+| 元件（安裝檔裡的形式） | 對應的原始碼與建置方式 |
+|---|---|
+| openchemlib 9.25.2（GWT 從 OpenChemLib 的 Java 程式轉譯） | [openchemlib-js v9.25.2](https://github.com/cheminfo/openchemlib-js/releases/tag/v9.25.2)（建置腳本）、[OpenChemLib（Java）](https://github.com/actelion/openchemlib) |
+| @rdkit/rdkit 2026.9.1（`RDKit_minimal.wasm`） | [RDKit Release_2026_09_1](https://github.com/rdkit/rdkit/releases/tag/Release_2026_09_1)（`Code/MinimalLib`，建置腳本 `scripts/build_rdkitjs.sh`） |
+| ketcher-standalone 3.18.0 附的 Indigo 1.46.0（`indigo-ketcher-1.46.0.wasm`） | [Ketcher v3.18.0](https://github.com/epam/ketcher/releases/tag/v3.18.0)、[Indigo 1.46.0](https://github.com/epam/Indigo/releases/tag/indigo-1.46.0) |
+| pdfjs-dist 6.5.438 附的 wasm（JBIG2、OpenJPEG、QCMS） | [pdf.js v6.5.438](https://github.com/mozilla/pdf.js/releases/tag/v6.5.438)，安裝檔裡的檔案與建置說明在它的 [`external/`](https://github.com/mozilla/pdf.js/tree/v6.5.438/external)。各自的建置 repository：JBIG2 是 [pdf.js.jbig2 的 d11108f](https://github.com/mozilla/pdf.js.jbig2/tree/d11108f)（pdfium bb1f9f71，2026-10-13 改用 wasm2js 產生 fallback；pdf.js 的提交只寫了 pdfium 的版本）；OpenJPEG 是 [pdf.js.openjpeg](https://github.com/mozilla/pdf.js.openjpeg/commits/main)（2026-10-01 的 13eaf13 是 OpenJPEG 8314119b，10 月 13～15 日又重新建置，pdf.js 沒有寫用的是哪個 commit）；QCMS 是 [pdf.js.qcms](https://github.com/mozilla/pdf.js.qcms/commits/main)（pdf.js 沒有寫用的是哪個 commit） |
+
+pdf.js 另外附的 QuickJS（PDF 內嵌腳本的沙盒）App 沒用到，不放進安裝檔。Mermaid 的 ELK 排版（elkjs，EPL-2.0 OR GPL-3.0，和本程式的額外許可不相容）也不放進安裝檔：流程圖、狀態圖改用傳統的 dagre 排版（Mermaid 12 的預設是 ELK），圖表自己指定 ELK 排版時也改用 dagre。
+
+另外：Rust 標準函式庫是 Rust 工具鏈附的（原始碼在 rust-lang/rust 對應版本的 `library/`）；Microsoft WebView2 SDK 的 WebView2LoaderStatic 是 Microsoft 只以二進位檔提供的元件（BSD 式授權允許散佈）。

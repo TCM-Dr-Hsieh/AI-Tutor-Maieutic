@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 影片字幕給 AI 搜尋（SPEC §12.8）：`file` 影片的 .vtt、旁白投影片的旁白、線上影片的標題。
  * 每一行開頭是時間（或頁碼），搜尋結果直接看得到位置。

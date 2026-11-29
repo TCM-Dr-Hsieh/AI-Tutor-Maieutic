@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板上的動畫圖（SPEC §11.3）：<img> 裡的 SMIL 動畫會自己播，但不能暫停、重播，所以編輯畫面改成內嵌 SVG。
  *

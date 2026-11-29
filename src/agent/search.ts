@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * AI 的搜尋工具（SPEC §12.8）：在讀取工具會回傳的文字上找關鍵字或正規表示式，
  * 所以結果的行號可以直接交給讀取工具的 start_line。

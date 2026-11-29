@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * LaTeX → SVG（MathJax 3，fontCache: none，所以輸出是純 path，不靠 <use> 或外部字型）。
  * 瀏覽器與 Node 都能用，給繪圖 DSL 的公式標籤用。支援 mhchem（\ce{...}）。

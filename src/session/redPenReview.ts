@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 紅筆批改員（SPEC §10、§12.4）：一次專用的 AI 呼叫，不是另一個有自己迴圈的 agent。
  *

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * PDF 的頁做成白板的內容（SPEC §11.5）：每一頁畫成圖片、轉成文字、把頁面裡的圖裁下來，做成白板的 Markdown 與圖檔。
  * 人用的「📄 插入 PDF」（PdfFlows）和家教的 insert_pdf_pages 共用同一套；放上白板（一個復原步驟）由呼叫的人做。

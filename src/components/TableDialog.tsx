@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 表格視窗：格子編輯 → GFM 表格。儲存格可以寫 $數學式$。 */
 import { useState } from "react";
 import Modal from "./Modal";

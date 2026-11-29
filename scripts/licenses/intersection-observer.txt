@@ -1,0 +1,10 @@
+（取自 intersection-observer.js 開頭的註解；package.json 標示 Apache-2.0，套件與上游 repository 都沒有附授權檔）
+
+/**
+ * Copyright 2016 Google Inc. All Rights Reserved.
+ *
+ * Licensed under the W3C SOFTWARE AND DOCUMENT NOTICE AND LICENSE.
+ *
+ *  https://www.w3.org/Consortium/Legal/2015/copyright-software-and-document
+ *
+ */

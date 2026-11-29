@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 同一時間只播一個有聲音的東西（SPEC §11.6）：動畫的旁白與訊息朗讀。開始播的時候拿走，前一個就停；開始休息時全部停（§7.4）。
  */

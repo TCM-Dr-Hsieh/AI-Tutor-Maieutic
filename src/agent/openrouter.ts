@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * OpenAI 相容的 Chat Completions 客戶端（預設 OpenRouter）。瀏覽器與 Node 都能用。
  * 玩家自備金鑰，請求直接從玩家裝置送出。

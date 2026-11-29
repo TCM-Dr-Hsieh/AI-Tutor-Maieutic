@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * SVG 圖檔顯示的大小（像素），照 <img> 的規則。四格並排、轉 PNG、圖片原始尺寸、白板播放、匯出都用這一份
  * （第 26 輪審查：原本各自只認純數字和 px，3in × 1in 的圖退回 viewBox，排成錯誤的比例）。純函式。

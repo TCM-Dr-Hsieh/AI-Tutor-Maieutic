@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 休息提醒的計時（SPEC §7.4）。不碰畫面，方便測試：呼叫端每隔幾秒呼叫 tick，依回傳的 show 決定要不要跳出休息畫面。
  *

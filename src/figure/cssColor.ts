@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * CSS 顏色：認不認得、透明度多少（第 7 輪審查）。
  * - visible.ts 照瀏覽器的規則判斷看不看得到：色碼自帶的透明度（rgba(…, 0)、#rrggbbaa、hsla）也算；不認得的顏色瀏覽器會忽略

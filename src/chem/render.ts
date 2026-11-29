@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 化學圖 JSON → SVG（docs/chem.md §2）。反應式區塊、AI 的 draw_chem、化學編輯視窗都用這裡畫，看起來一致。
  *

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * Python 的主執行緒端（SPEC §12.9）：下載與快取、在沙盒裡啟動背景執行緒（sandbox.ts）、依程式 import 的套件
  * 下載並把檔案傳進沙盒載入、時間上限（超過就結束沙盒）。一個對話一個 PythonEngine：變數在同一個對話裡一直留著（像筆記本）。

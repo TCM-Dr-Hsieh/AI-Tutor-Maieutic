@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * PDF 的一頁放上白板（SPEC §11.5，origin = "page"）：<image> 是整頁（長邊 2000 px 的 JPEG），
  * 上面疊一層筆跡（圖案視窗畫的，Fabric 的 SVG）；metadata 存筆跡的 Fabric 場景（可以重新編輯）、來源（哪一份 PDF 的第幾頁）。

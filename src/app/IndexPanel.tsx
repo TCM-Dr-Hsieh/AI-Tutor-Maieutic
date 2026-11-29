@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 專案封面頁的語意搜尋索引（SPEC §12.8）：狀態、重建索引、建立中的進度與取消。 */
 import { useCallback, useEffect, useState } from "react";
 import type { SemanticConfig } from "../agent/semantic";

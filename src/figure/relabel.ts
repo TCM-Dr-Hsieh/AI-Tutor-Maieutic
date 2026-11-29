@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 🏷 請 AI 重新標註（SPEC §11）：AI 微調或裁切之後，標籤文字不變，請能看圖的模型把每個標籤重新放到正確的位置。
  * 一次專用的 AI 呼叫，輸出 JSON；標籤文字對不上、格式錯就重試一次，再失敗就不改圖（fail-closed）。

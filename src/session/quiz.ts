@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 口試（SPEC §12.4）：口試官是專用的 AI 呼叫，學生每回答一題呼叫一次，輸出 JSON。
  *

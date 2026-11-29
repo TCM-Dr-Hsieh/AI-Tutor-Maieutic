@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 對話框的附件（SPEC §12.6）：圖片、文件（PDF、Word、Excel、txt、md）、手寫圖、影片。 */
 import { clock, MAX_VIDEO_BYTES } from "../figure/video";
 

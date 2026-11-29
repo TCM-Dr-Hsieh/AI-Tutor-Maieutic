@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 分段閱讀（SPEC §12.8）：讀取工具的結果超過字數上限時，截在整行，並告訴 AI 接著從哪一行讀。
  * 行號從 1 起算；搜尋工具用同樣的行號，兩個工具接得起來。

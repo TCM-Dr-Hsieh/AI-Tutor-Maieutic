@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 //! 桌面版自我測試：設了環境變數 AI_TUTOR_SELFTEST=<資料夾> 時，前端啟動後自己跑一遍原生功能
 //! （安全儲存區、列印成 PDF、寫入使用者選的資料夾），把結果寫到 <資料夾>/selftest.json 後結束。
 //! 用來在沒有人看著視窗的情況下驗證安裝版。

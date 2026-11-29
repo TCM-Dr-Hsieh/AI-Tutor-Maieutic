@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 import { useEffect, useRef, useState } from "react";
 import SemanticSettings, { ListPick, useModelList } from "./SemanticSettings";
 import VoiceSettings from "./VoiceSettings";
@@ -11,10 +13,11 @@ import { isTauri } from "../lib/secrets";
 import { FREE_LIMIT_TEXT, pickFreePreset, type FreePreset, type Probe } from "../lib/freeModels";
 import { chatCompletion, chatModelLabel, listChatModels, LlmError, type ChatModelEntry } from "../agent/openrouter";
 import AppearanceSettings from "./AppearanceSettings";
+import AboutSettings from "./AboutSettings";
 import { applyAppearance } from "../lib/theme";
 
 /** 設定頁的標籤（SPEC §16.1） */
-export type SettingsTab = "service" | "behavior" | "image" | "semantic" | "media" | "python" | "look";
+export type SettingsTab = "service" | "behavior" | "image" | "semantic" | "media" | "python" | "look" | "about";
 export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: "service", label: "🤖 AI 服務" },
   { id: "behavior", label: "🧠 AI 行為" },
@@ -23,6 +26,8 @@ export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = 
   { id: "media", label: "🎤 語音與影片" },
   { id: "python", label: "🐍 Python" },
   { id: "look", label: "🎨 外觀與休息" },
+  // 版本、版權、授權、第三方開源套件（2026-11-29）
+  { id: "about", label: "ℹ 關於" },
 ];
 /**
  * 套用一組免費模型（「🆓 使用免費模型」）：家教與各角色換成免費的。用上面的 AI 服務產圖時，沒有免費的產圖模型，
@@ -594,6 +599,10 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
                 </div>
               )}
             </fieldset>
+          </div>
+          <div className="form" role="tabpanel" id="settings-panel-about" aria-labelledby="settings-tab-about" hidden={tab !== "about"}>
+            {/* 切到這個標籤才掛上：第三方套件清單要讀檔，沒看就不讀 */}
+            {tab === "about" && <AboutSettings />}
           </div>
         </div>
       </div>

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 化學編輯視窗的資料處理（不含畫面）：
  * - 開啟時把 SMILES 分子換成 molfile（座標固定、原子以 1 起算的序號參照），學生才能點任何原子加箭頭。

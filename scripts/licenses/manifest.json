@@ -1,0 +1,98 @@
+{
+  "packages": {
+    "npm": {
+      "@rdkit/rdkit": [
+        "rdkit.txt"
+      ],
+      "seedrandom": [
+        "seedrandom.txt"
+      ],
+      "javascript-natural-sort": [
+        "javascript-natural-sort.txt",
+        "MIT-terms.txt"
+      ],
+      "element-closest-polyfill": [
+        "element-closest-polyfill.txt",
+        "ISC-terms.txt"
+      ],
+      "intersection-observer": {
+        "license": "W3C-20150513（package.json 寫 Apache-2.0）",
+        "files": [
+          "intersection-observer.txt",
+          "W3C-2015.txt"
+        ]
+      },
+      "ketcher-core": [
+        "ketcher.txt",
+        "Apache-2.0.txt"
+      ],
+      "ketcher-react": [
+        "ketcher.txt",
+        "Apache-2.0.txt"
+      ],
+      "ketcher-standalone": [
+        "ketcher.txt",
+        "Apache-2.0.txt"
+      ]
+    },
+    "cargo": {
+      "alloc-stdlib": [
+        "alloc-stdlib.txt"
+      ],
+      "webview2-com": [
+        "webview2-rs.txt"
+      ],
+      "webview2-com-sys": [
+        "webview2-rs.txt"
+      ]
+    }
+  },
+  "sources": {
+    "npm": {
+      "openchemlib@9.25.2": [
+        "https://github.com/cheminfo/openchemlib-js/releases/tag/v9.25.2",
+        "https://github.com/actelion/openchemlib"
+      ],
+      "@rdkit/rdkit@2026.9.1": [
+        "https://github.com/rdkit/rdkit/releases/tag/Release_2026_09_1"
+      ],
+      "ketcher-standalone@3.18.0": [
+        "https://github.com/epam/ketcher/releases/tag/v3.18.0",
+        "https://github.com/epam/Indigo/releases/tag/indigo-1.46.0"
+      ],
+      "pdfjs-dist@6.5.438": [
+        "https://github.com/mozilla/pdf.js/releases/tag/v6.5.438",
+        "https://github.com/mozilla/pdf.js/tree/v6.5.438/external",
+        "https://github.com/mozilla/pdf.js.jbig2/tree/d11108f",
+        "https://github.com/mozilla/pdf.js.openjpeg/commits/main",
+        "https://github.com/mozilla/pdf.js.qcms/commits/main"
+      ]
+    }
+  },
+  "extra": [
+    {
+      "group": "cargo",
+      "name": "Microsoft WebView2 SDK（WebView2LoaderStatic）",
+      "version": "",
+      "license": "BSD-3-Clause",
+      "when": "webview2-com-sys",
+      "files": [
+        "webview2-sdk.txt"
+      ]
+    },
+    {
+      "group": "cargo",
+      "name": "Rust 標準函式庫（std）",
+      "version": "{toolchain}",
+      "license": "MIT OR Apache-2.0",
+      "files": [
+        "rust-std.txt",
+        "Apache-2.0.txt",
+        "MIT-terms.txt"
+      ],
+      "source": [
+        "https://github.com/rust-lang/rust/tree/{toolchain}/library"
+      ]
+    }
+  ]
+}

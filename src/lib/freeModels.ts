@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 免費模式（SPEC §16.3）：「🆓 使用免費模型」一次套用整組免費模型。
  *

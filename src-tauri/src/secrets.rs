@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 //! 金鑰存在作業系統的安全儲存區（SPEC §16.2）：Windows 認證管理員。
 //! 不寫進設定檔、不同步。只接受固定的名稱，避免前端拿來存任意資料。
 

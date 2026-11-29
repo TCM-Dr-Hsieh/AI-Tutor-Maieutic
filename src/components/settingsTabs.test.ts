@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 設定頁分標籤（SPEC §16.1，2026-11-24）：6 個標籤、記住上次的標籤、方向鍵切換、每一項都在某個標籤裡；
+ * 設定頁分標籤（SPEC §16.1，2026-11-24）：8 個標籤（2026-11-29 加「ℹ 關於」）、記住上次的標籤、方向鍵切換、每一項都在某個標籤裡；
  * 語意搜尋標籤的 LLM Rerank：Rerank 數量的提醒與儲存時的調整。
  */
 import { readFileSync } from "node:fs";
@@ -39,7 +39,7 @@ const setNumber = (label: string, v: string) => {
 };
 
 describe("設定頁的標籤", () => {
-  it("7 個標籤；第一次打開是 AI 服務；每個標籤只顯示自己的內容", () => {
+  it("8 個標籤；第一次打開是 AI 服務；每個標籤只顯示自己的內容", () => {
     open();
     expect([...document.querySelectorAll('[role="tab"]')].map((b) => b.textContent)).toEqual(SETTINGS_TABS.map((x) => x.label));
     expect(tab("AI 服務").getAttribute("aria-selected")).toBe("true");
@@ -54,6 +54,8 @@ describe("設定頁的標籤", () => {
       語音與影片: ["語音輸入", "AI 看影片"],
       Python: ["Python 資料分析"],
       外觀與休息: ["外觀", "休息提醒"],
+      // 2026-11-29：版本、版權、授權、第三方開源套件
+      關於: ["© 2026 TCM-Dr-Hsieh (Hong-Wen Hsieh)", "GPL-3.0", "第三方開源套件"],
       "AI 服務": ["API 金鑰", "API 網址", "家教 agent 模型", "使用免費模型", "各角色模型"],
     };
     for (const [label, texts] of Object.entries(want)) {
@@ -77,8 +79,8 @@ describe("設定頁的標籤", () => {
     expect(tab("語音與影片").getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(tab("語音與影片"));
     act(() => tab("語音與影片").dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })));
-    expect(tab("外觀與休息").getAttribute("aria-selected")).toBe("true");
-    act(() => tab("外觀與休息").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    expect(tab("關於").getAttribute("aria-selected")).toBe("true");
+    act(() => tab("關於").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
     expect(tab("AI 服務").getAttribute("aria-selected")).toBe("true");
     localStorage.setItem("wb.settingsTab.v1", "不存在的");
     expect(loadSettingsTab()).toBe("service");
@@ -113,7 +115,7 @@ describe("設定頁的標籤", () => {
   it("第一輪複查：切標籤不卸載內容（Python 的預先下載不會被中止）；只有目前的標籤顯示", () => {
     open();
     const panels = () => [...document.querySelectorAll('[role="tabpanel"]')];
-    expect(panels()).toHaveLength(7);
+    expect(panels()).toHaveLength(8);
     expect(panels().filter((p) => !(p as HTMLElement).hidden)).toHaveLength(1);
     const python = document.getElementById("settings-panel-python")!;
     act(() => tab("Python").click());

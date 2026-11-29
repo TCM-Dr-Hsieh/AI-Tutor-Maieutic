@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 新增或修改一個分子：用 Ketcher 畫、輸入 SMILES、或用英文名稱查 PubChem。
  * 一律存成 molfile（保留座標）；修改既有分子時，呼叫端依位置重新對應原子編號。

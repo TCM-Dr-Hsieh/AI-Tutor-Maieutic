@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 左欄的專案樹：只展開目前所在的路徑（使用者也可以手動展開、收合）。
  * 選到的 session 底下列出各刷：切換、✎ 改名、🗑 刪除、＋ 新的一刷。

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 簡體 → 繁體（台灣字形）。AI 語音辨識模型（例如 qwen3-asr）常輸出簡體字，App 是繁體中文，
  * 所以辨識結果一律轉一次（OpenCC，cn → tw）。只在用到時才載入字典。

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 錯誤畫面「重新載入」前把還沒存的內容存好（2026-11-25 程式複查）：和關窗前同一套 saveEverything。
  * 出錯時整個畫面已經卸載（卸載時還沒存的內容已經排進存檔佇列；存不成功的留在記憶體當待存稿），沒有「目前的畫面」：

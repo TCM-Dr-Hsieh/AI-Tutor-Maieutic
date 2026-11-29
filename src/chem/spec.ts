@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 化學圖 JSON（docs/chem.md §2）：型別與結構檢查（不需要 RDKit）。
  */

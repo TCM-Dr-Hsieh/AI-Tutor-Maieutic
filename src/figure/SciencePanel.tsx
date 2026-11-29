@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 📈 科學繪圖（SPEC §11.2）：取代原本的「ƒ 函數圖」。
  * - 2D：y = f(x)、x = g(y)、方程式 F(x, y) = 0、不等式區域（多條取交集）、參數式；可以放好幾條，各自一種顏色

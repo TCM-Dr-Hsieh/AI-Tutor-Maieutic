@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 化學方程式輸入（SPEC §9.1.1）：mhchem 文字＋箭頭產生器（箭頭種類、上方／下方條件）＋常用符號＋反應熱。
  * 多步驟反應：連續插入箭頭即可（A ->[H2O] B ->[\Delta] C）。

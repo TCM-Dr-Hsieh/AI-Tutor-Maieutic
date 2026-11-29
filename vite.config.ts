@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { thirdPartyLicenses } from "./scripts/thirdPartyLicenses.ts";
 
 /**
  * 開發用金鑰：只在 `npm run dev` 時，從 .env.local 的 DEV_OPENROUTER_KEY 讀取，
@@ -35,6 +39,12 @@ function devKeyEndpoint(key: string): Plugin {
  * pdf.js 讀中文 PDF 需要的字型對照檔（cmaps）、標準字型與 wasm（SPEC §12.6）：
  * 開發時直接從 node_modules 提供，打包時一起放進 dist/pdfjs/。
  */
+/**
+ * pdf.js 的 QuickJS（PDF 內嵌腳本的沙盒，pdf.sandbox 才用；App 只用 getDocument 讀頁面與文字）不複製進 dist：
+ * 沒用到的預先編譯元件不放進安裝檔（另一個 AI 第 4 次複查：它的建置版本對不到上游的 commit）
+ */
+const PDFJS_UNUSED = /quickjs/i;
+
 function pdfjsAssets(): Plugin {
   const dirs = ["cmaps", "standard_fonts", "wasm"];
   const root = resolve(process.cwd(), "node_modules/pdfjs-dist");
@@ -53,6 +63,7 @@ function pdfjsAssets(): Plugin {
     generateBundle() {
       for (const dir of dirs) {
         for (const name of readdirSync(resolve(root, dir))) {
+          if (PDFJS_UNUSED.test(name)) continue;
           this.emitFile({ type: "asset", fileName: `pdfjs/${dir}/${name}`, source: readFileSync(resolve(root, dir, name)) });
         }
       }
@@ -60,11 +71,46 @@ function pdfjsAssets(): Plugin {
   };
 }
 
+/** 設定「ℹ 關於」顯示的提交編號（GitHub 上的短編號）；不在 git 裡（例如下載的原始碼壓縮檔）就空白 */
+function gitCommit(): string {
+  try {
+    return execFileSync("git", ["rev-parse", "--short=7", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return "";
+  }
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const devKey = env.DEV_OPENROUTER_KEY || "";
+  const root = process.cwd();
+  // 第三方開源套件清單（設定的「ℹ 關於」）：打包時產生 dist/third-party-licenses.json。
+  // tauri build 會設定 TAURI_ENV_PLATFORM（打包桌面版才列 Rust 套件）、TAURI_ENV_TARGET_TRIPLE（只列要打包的平台用到的）
+  const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")) as { version: string };
+  const commit = gitCommit();
+  const licenses = thirdPartyLicenses({
+    root,
+    extraDirs: { "pdfjs-dist": ["cmaps", "standard_fonts", "wasm"] },
+    skipFiles: PDFJS_UNUSED,
+    always: ["rolldown"],
+    manifestPath: resolve(root, "src-tauri/Cargo.toml"),
+    targetTriple: process.env.TAURI_ENV_TARGET_TRIPLE || undefined,
+    desktop: !!process.env.TAURI_ENV_PLATFORM,
+    manualDir: resolve(root, "scripts/licenses"),
+    title: `AI-Tutor-Maieutic ${pkg.version}${commit ? `（提交 ${commit}）` : ""}`,
+  });
   return {
-    plugins: [react(), devKeyEndpoint(devKey), pdfjsAssets()],
+    plugins: [react(), devKeyEndpoint(devKey), pdfjsAssets(), licenses.main],
+    worker: { plugins: () => [licenses.worker()] },
+    resolve: {
+      // ELK 排版不打包（2026-11-29 使用者決定）：elkjs（EPL-2.0 OR GPL-3.0）和本程式 GPL-3.0 第 7 條的額外許可不相容；
+      // Mermaid 12 預設用 ELK 排版：lib/markdown.ts 初始化時改成 dagre，fixMermaid 也改掉圖表指定的 ELK（src/lib/elkStub.ts）
+      alias: [{ find: /^elkjs(\/.*)?$/, replacement: resolve(root, "src/lib/elkStub.ts") }],
+    },
+    define: {
+      __APP_VERSION__: JSON.stringify(pkg.version),
+      __APP_COMMIT__: JSON.stringify(commit),
+    },
     server: { port: 5183 },
     test: {
       environment: "node",

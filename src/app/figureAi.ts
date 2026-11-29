@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板、圖案視窗的 AI 圖片功能（✨ AI 產圖、🪄 AI 美化、🪄 AI 微調、🏷 重新標註）接上 AI 服務（SPEC §11、§11.4）。
  * 原本寫在 SessionView 裡；搬出來才測得到「停用產圖之後什麼都不送出」。

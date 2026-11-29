@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 觸控筆的筆跡（SPEC §11.5）：每一點有自己的寬度（跟著壓力），算出填滿的外框路徑。
  * 純計算（不依賴 Fabric），圖案視窗的筆（pressureBrush.ts）用它。

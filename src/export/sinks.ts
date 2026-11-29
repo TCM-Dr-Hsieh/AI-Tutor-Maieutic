@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 匯出的目的地（SPEC §14.2）：
  * - 桌面版：使用者選的資料夾，直接寫入；同名資料夾已存在時改用「名稱（2）」，不覆蓋。

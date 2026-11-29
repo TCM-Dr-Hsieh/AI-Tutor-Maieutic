@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * CodeMirror 6 的「即時預覽」（類似 Obsidian）：
  * Markdown 原始碼是唯一的資料來源（行號穩定，agent 的行式更新與 diff 才可靠），

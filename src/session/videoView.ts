@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * AI 看影片的某一段（SPEC §9.2，view_video）：家教與學習總導師共用的瀏覽器實作。
  *

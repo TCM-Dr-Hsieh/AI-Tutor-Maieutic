@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 使用教學（docs/user-guide.md）：依「## 」分章，system prompt 只放目錄，總導師用 read_guide 讀需要的章節。 */
 
 export interface GuideSection {

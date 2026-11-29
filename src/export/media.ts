@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 匯出時讀一刷資料夾裡的影片（白板影片、影片附件，SPEC §9.2）：存在嗎、播放網址（截圖用）、Blob、磁碟路徑。
  * 獨立成小模組：總導師的匯出（mentor/export.ts）靜態引用它，匯出流程（run.ts）才能維持動態載入。

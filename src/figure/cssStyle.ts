@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * style 屬性的 CSS 宣告（svgAt 判斷顯示、外框效果；匯出時拿掉 max-width）。純函式。
  * 括號、引號裡的分號不算分隔；有註解、跳脫字元、括號或引號不成對、沒有冒號的宣告時拆不開（回傳 null，用的地方不猜）

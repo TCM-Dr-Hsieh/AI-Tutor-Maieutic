@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 給 AI 家教的化學格式說明（docs/chem.md 的精簡版）：system prompt 的化學模組。draw_chem 的化學圖 JSON 在「化學機構圖指引」（agent/guides/chem.md）。
  */

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 評分紀錄（SPEC §13.5）：projects/<id>/analytics/<deviceId>.jsonl；快速學習的在 quick/<章節 id>/analytics/（SPEC §8.4.8）
  * 只新增、不修改；每台裝置寫自己的檔案，同步時直接合併，不會衝突。刪除一刷（筆記）時紀錄保留。

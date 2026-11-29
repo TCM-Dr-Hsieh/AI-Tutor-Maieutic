@@ -23,7 +23,7 @@
 
 | 主題 | 決定 |
 |---|---|
-| 名稱 | AI-Tutor-Maieutic；GitHub：`TCM-Dr-Hsieh/AI-Tutor-Maieutic`（開發期間私人） |
+| 名稱 | AI-Tutor-Maieutic；GitHub：`TCM-Dr-Hsieh/AI-Tutor-Maieutic`（公開；2026-11-29 發布 v1.0.0 前公開，開發期間是私人的） |
 | 平台 | Tauri 2。先做 Windows，再做 Android 平板；macOS／iPad 等有 Mac 再做 |
 | 上架 | 公開上架；先上 Microsoft Store 與 Google Play |
 | 年齡分級 | 13 歲以上、一般用途 |
@@ -40,7 +40,7 @@
 | 匯出 | 精簡版（只有白板）／完整版（加 AI 對話與評分紀錄）；匯出整個專案時合成一份 PDF |
 | 內容審查員 | 預設關閉，設定中可開「嚴格模式」 |
 | 同步 | 本機優先；之後用 Google Drive 的 App 專用隱藏資料夾同步學習進度；影音檔是否同步由使用者選擇；金鑰不同步 |
-| 授權 | App：GPL-3.0；ai-tutor-skill 與學習包格式：MIT；名稱與圖示不在授權範圍內 |
+| 授權 | © 2026 TCM-Dr-Hsieh (Hong-Wen Hsieh)。App：GPL-3.0，另附 §7 的額外許可（`LICENSE-EXCEPTION.md`：允許和 Microsoft WebView2 SDK 的載入器、pdf.js 附的 JBIG2、OpenJPEG、qcms 解碼器結合後散佈，不必提供它們的原始碼；2026-11-29 使用者決定）；ai-tutor-skill 與學習包格式：MIT；名稱與圖示不在授權範圍內；版權、授權與第三方套件顯示在設定的「ℹ 關於」（§16.1） |
 
 ---
 
@@ -84,6 +84,8 @@ M4 之前先做桌面版加強。2026-11-19 定案的部分分三個階段：
 | 2. 長上下文壓縮 | 依預算放對話、舊對話摘要（§12.8） |
 | 3. 白板裡的影片 | ① 學生自己插入 ② AI 插入片段或連結 ③ AI 看影片（§9.2） |
 
+**v1.0.0**（2026-11-29）：桌面版（Windows）的第一個正式版，在 GitHub Release 發布：安裝檔，加上打包產生的 `third-party-sources.md`、`third-party-licenses.json`（§16.1、§17）。M4（Android、同步、上架）之後再做。
+
 **統一檢查之後再做**（2026-11-20 記下，參考 TCM-Meridian 的「每一步重組整份上下文」做法；上下文本身維持多則訊息往後加，不改）：
 
 1. **記錄完整請求**：開發模式或步驟紀錄裡可以看到某一步實際送給模型的完整上下文（把多則訊息拼成一份，含 trailer），方便查「AI 為什麼這樣做」。TCM-Meridian 會把每一步的輸入寫進日誌。金鑰不記錄；講義、附件等大段內容可以摺疊。
@@ -125,12 +127,13 @@ src/
   pdf/         PDF 講義（§11.5）
   python/      Python（Pyodide）沙盒（§12.9）
   export/      md、PDF 匯出
-  lib/         共用：設定、版本歷史、Markdown、朗讀、外觀、OpenRouter 連結（OAuth PKCE）…
+  lib/         共用：設定、版本歷史、Markdown（含 Mermaid 的修正，elkStub.ts）、朗讀、外觀、OpenRouter 連結（OAuth PKCE）、第三方授權清單的格式…
   platform/    開外部連結（系統瀏覽器；桌面版與瀏覽器版的其他差異在 storage/、lib/secrets.ts 等各自的地方）
   i18n/        介面文字（zh-TW）
   components/  各種視窗與面板
 src-tauri/     Tauri（Rust）
 skills/ai-tutor-skill/   skill（MIT）
+scripts/      用真的模型跑的 smoke 測試；打包時產生第三方授權清單（thirdPartyLicenses.ts；licenses/：套件沒附的授權聲明，§16.1）
 docs/          架構導覽（architecture.md：維護時從哪裡讀起）、化學格式（chem.md）、使用說明（user-guide.md）、手動檢查清單、各次修改的複查文件（review/）
 ```
 
@@ -1057,6 +1060,9 @@ C1=CCCCC1 --[Br2][CCl4]--> BrC1CCCCC1Br
 
 ### 11.1 修正（M3 檢查點 3）
 
+- **ELK 排版**（2026-11-29 使用者決定）：Mermaid 的 ELK 排版不打包（elkjs 是 EPL-2.0 OR GPL-3.0-or-later，和本程式 GPL-3.0 第 7 條的額外許可不相容；另一個 AI 第 5 次複查）。Mermaid 12 的預設排版就是 ELK（最上層與狀態圖的預設設定都是 `layout: "elk"`；瀏覽器實測：只把 elkjs 拿掉，一般的 flowchart 也畫不出來），所以改成傳統的 dagre（`layout`、`state.layout`），流程圖、狀態圖的排版因此和之前不同。改的是站台的預設值（`mermaidAPI.updateSiteConfig`，在 `initialize` 之後），不放進 `initialize`：`initialize` 的設定算「使用者指定」，心智圖看到使用者指定了排版就不用它自己的 CoSE Bilkent（另一個 AI 第 6 次複查；心智圖照舊是放射狀）。`vite.config.ts` 把 elkjs 換成空殼（`src/lib/elkStub.ts`，用到時回傳錯誤、說明怎麼改）；算繪前 `fixMermaid` 也把圖表自己指定的 ELK 排版改成 dagre，只改設定區（另一個 AI 第 6 次複查：原本一行一行比對，跨行的指令、行尾的註解漏改，心智圖裡叫 layout: elk 的節點反而被改）：frontmatter 的 `config` 裡（含各圖表的設定，例如 `config.state.layout`、`config.flowchart.defaultRenderer`）用 YAML 解析器找到 `layout`／`defaultRenderer` 的值是 elk（或 elk.xxx），只改那幾個字（另一個 AI 第 7 次複查：原本用正規表示式比對，標題裡的文字被改、值寫在下一行的漏改；引號、註解、縮排、行數都不變；YAML 寫錯就不動），`%%{ }%%` 指令（可以跨行；只看 frontmatter 後面，和 Mermaid 一樣，YAML 標題裡的指令範例不動）裡的同樣兩個鍵，原本的引號保留；多行的值（`|`、`>`）只改下一行起的值本身，同一行的註解不動（另一個 AI 第 8 次複查）；圖表第一行（跳過 frontmatter、指令、註解）的 `flowchart-elk` → `flowchart`。圖裡的文字不動，行數不變。心智圖的括號修正也照舊認得開頭的 frontmatter 與跨行的指令（原本 frontmatter 開頭的心智圖不會修）。
+- **匯出時加的 Mermaid 指令**（另一個 AI 第 6 次複查，既有的問題）：匯出畫成圖片時在圖表前面加一行 `%%{init: …}%%`（關掉 HTML 標籤）；有 frontmatter 時加在它後面（`mermaidWithDirective`）：frontmatter 一定要在第一行，原本加在前面整張圖解析失敗，匯出時只剩原始碼。
+- **frontmatter 的頭尾**照 Mermaid 的 matchFrontMatter 判斷（另一個 AI 第 7 次複查：原本去掉縮排再比對，多行標題裡有縮排的 `---` 被當成結尾，匯出時只剩原始碼）：第一行是 `---`（前面可以有縮排：換行以外的任何空白，全形空格也算；後面只能有空白）；結尾是同樣縮排的 `---`、後面只能有空白，而且要換行；結尾最早在開頭後面第二行。ELK 的轉換、心智圖的括號修正、匯出加的指令都用同一個判斷。
 - **心智圖**：Mermaid 心智圖把半形括號 `(…)` 當成節點形狀，範例的 `(n-2)×180°` 因此整張畫不出來。修正範例；算繪前自動幫含半形括號的節點文字加上引號（`["…"]`），AI 寫的與白板上已有的心智圖一併生效；語法真的有錯時顯示「工具圖語法有誤：第幾行」與原始碼，不再整塊空白。
 - **3D 坐標軸**：拿掉原點的「O」標籤（壓在 x 軸上，看起來像多一個小圈）。
 - **3D 坐標軸的面板**（2026-11-23，圖案視窗和手寫視窗共用 `src/figure/DslPanel.tsx`）：拿掉「軸長」，改成 x、y、z 三個軸名稱（預設 x、y、z，可以改成 t、v 這類）。只有坐標軸時畫面會自動縮放到放得下，軸長 1、2、4、8 畫出來完全一樣，這個欄位沒有作用。重新編輯舊的 3D 軸時照舊保留原本的軸長；AI 畫 3D 曲面、空間曲線時照舊可以給 `axes3d.length`（決定軸和圖形的相對長短）。
@@ -2015,7 +2021,7 @@ AI 在 App 內建的 Python（Pyodide，WebAssembly 版的 CPython）裡寫程�
 
 完整版再加上：每一刷的 `chat.md`（AI 對話紀錄）、`analysis.md`（這一刷的評分紀錄）、`appendix/`（對話裡的附件原檔與圖片，含手寫圖；附件讀不到、寫不進去時 `chat.md` 只列檔名，匯出完成時列出來（2026-11-25 程式複查：原本不說，當成備份會缺原檔）；`chat.md` 用連結指過去，路徑的每一段各自編碼，括號也編碼，檔名有 `#`、`?`、空白、不成對的括號也連得到；連結文字裡會改變格式的字元（方括號、反斜線、反引號、`*`、`_`、`~`、`$`、`<`、`>`、`&`）用反斜線跳脫，顯示的就是原檔名）；專案根目錄的 `analytics.jsonl` 與最新的專案分析報告。
 
-- `note.md` 裡的圖檔路徑改寫成 `images/*.png`（原始 SVG 放 `images/_source/`；程式碼區塊裡的範例不改寫；引文、清單、句子中間的圖檔也改寫，見 §9.2）；Mermaid、SMILES、```` ```reaction ```` 區塊轉成 PNG 圖片，原始碼存成 `images/_source/block-N.<語言>`，並在圖片後面用 HTML 註解註明檔名（原始碼常含 `-->`，不能直接放進 HTML 註解）。PNG 畫不出來時改用 SVG。SVG 轉 PNG 時，大小照 `<img>` 顯示的（`width`、`height` 的單位、`viewBox`），畫布照比例縮到邊長 8192、總像素 4096 × 4096 以內。數學式與化學方程式保留 `$...$` 原文。已刪除的刷、白板與對話都是空的刷不匯出。
+- `note.md` 裡的圖檔路徑改寫成 `images/*.png`（原始 SVG 放 `images/_source/`；程式碼區塊裡的範例不改寫；引文、清單、句子中間的圖檔也改寫，見 §9.2）；Mermaid、SMILES、```` ```reaction ```` 區塊轉成 PNG 圖片（Mermaid 先加一行關掉 HTML 標籤的 `%%{init: …}%%`，有 YAML 設定時加在設定後面，§11.1），原始碼存成 `images/_source/block-N.<語言>`，並在圖片後面用 HTML 註解註明檔名（原始碼常含 `-->`，不能直接放進 HTML 註解）。PNG 畫不出來時改用 SVG。SVG 轉 PNG 時，大小照 `<img>` 顯示的（`width`、`height` 的單位、`viewBox`），畫布照比例縮到邊長 8192、總像素 4096 × 4096 以內。數學式與化學方程式保留 `$...$` 原文。已刪除的刷、白板與對話都是空的刷不匯出。
 - 紅筆依 §10.3 呈現。
 - 白板裡的影片（§9.2）：精簡版、完整版都把用到的影片複製到 `media/`，`note.md` 改寫成截圖連到影片。
 - 白板用到的 PDF（§11.5，2026-11-24 加入）：精簡版、完整版都把用到的 PDF（`documents/`、對話附件裡的）複製到 `pdf/`，檔名用原本的名稱（去掉不能用的字元，同名加「（2）」）。
@@ -2105,7 +2111,7 @@ AI 在 App 內建的 Python（Pyodide，WebAssembly 版的 CPython）裡寫程�
 
 - 上面的 AI 服務的 chat（native tools／JSON 協定，家教與各角色）、產圖、語音辨識都走 `src/agent/openrouter.ts` 的 `postJson`（沿用參考專案並擴充）；模型能力查詢也在這個檔案（GET，不帶內容）。朗讀不管用哪個服務都在 `src/lib/tts.ts`；另外填網址的服務各有自己的模組：語音辨識與校稿 `src/agent/voiceServices.ts`、對齊 `src/narration/words.ts`、向量與 Rerank `src/agent/semantic.ts`、`rerank.ts`。之後要推出官方方案時，主要在 `openrouter.ts` 加一個提供者（朗讀另外接）。
 - 設定：API 網址、各角色的模型（家教 agent、產圖、紅筆批改員、涵蓋度檢查員、口試官、評分員、內容審查員、總導師）、工具呼叫協定、每輪最多步驟（3～50，預設 10；2026-11-21 從最多 20 放寬）、嚴格模式、AI 每次讀取資料的字數上限（總導師的資料與對話附件共用，預設 12,000；已經存過設定的照舊是存的值；每一輪照模型的上下文收小，§12.8）、語音輸入（瀏覽器內建／AI 語音辨識與它的模型）。各角色的模型隨功能加入設定，空白表示使用家教 agent 的模型。
-- **設定頁分成標籤**（2026-11-24 定案）：標籤列在視窗左邊（視窗加寬），窄螢幕改成上方一排、可以左右滑動。打開時回到上次看的標籤（記在這台裝置）。下面的「還原預設模型、取消、儲存」不分標籤，一次存全部。每個標籤的內容一直掛著、只藏起來：切標籤不會中止 Python 的「預先下載完整套件」、不會清掉測試連線的結果（2026-11-24 第一輪複查）。
+- **設定頁分成標籤**（2026-11-24 定案）：標籤列在視窗左邊（視窗加寬），窄螢幕改成上方一排、可以左右滑動。打開時回到上次看的標籤（記在這台裝置）。下面的「還原預設模型、取消、儲存」不分標籤，一次存全部。每個標籤的內容一直掛著、只藏起來：切標籤不會中止 Python 的「預先下載完整套件」、不會清掉測試連線的結果（2026-11-24 第一輪複查）；只有「ℹ 關於」切到才掛上（沒看就不讀第三方套件清單；它沒有要保留的狀態）。
   - 🤖 **AI 服務**：API 金鑰、一鍵連結、API 網址、同意送出、🆓 免費模型、家教模型、各角色模型（可以讀取模型清單）。
   - 🧠 **AI 行為**：🛡 嚴格模式、工具呼叫協定、每輪最多步驟、每次讀取字數上限、上下文壓縮門檻、每次回應最多幾個 token（§12.8）、PubChem 查詢。
   - 🖼 **圖片與動畫**（2026-11-26 使用者定案；產圖模型從「AI 服務」搬過來）：每一輪的次數上限（畫圖、AI 產圖、動畫，1～50，§11.3）；AI 產圖（網址、格式、產圖模型＋讀取模型清單、另外的服務的金鑰與同意，§11）。上限離開欄位時收回 1～50；清空或填 0 回到預設（和「每輪最多步驟」一樣）。
@@ -2113,6 +2119,21 @@ AI 在 App 內建的 Python（Pyodide，WebAssembly 版的 CPython）裡寫程�
   - 🎤 **語音與影片**：語音輸入（瀏覽器內建／AI 語音辨識、附上前後文）、語音辨識服務（網址、模型、金鑰；網址空白＝上面的 AI 服務；語音輸入或 AI 看影片的語音辨識有開時才顯示）、LLM 校稿（AI 語音辨識時才顯示）、🔊 朗讀 AI 的回覆（系統語音／朗讀 API、試聽；朗讀 API 的「測試」、對話用的聲音、對齊服務，§11.6）、AI 看影片（§12.6）。
   - 🐍 **Python**：§12.9。
   - 🎨 **外觀與休息**：色調、字體大小（§7.5）、休息提醒（§7.4）。
+  - ℹ **關於**（2026-11-29 使用者定案）：GPL-3.0 第 5 條 (d) 要求有互動介面的程式顯示版權、不提供保證、可以照授權轉送、怎麼看授權全文；打包進去的 MIT、BSD、Apache 等套件也要求散佈時附上原作者的版權與授權文字。內容由上到下：
+    - 版本（`package.json` 的 version，`__APP_VERSION__`）與提交編號（打包時的 git 短編號 `__APP_COMMIT__`，點了用系統瀏覽器開 GitHub 上的那個提交；不在 git 裡就不顯示）；不放打包時間。版權「© 2026 TCM-Dr-Hsieh (Hong-Wen Hsieh)」；原始碼（GitHub）、回報問題（GitHub Issues）。連結都是按鈕，後面有「↗」、滑鼠移上去寫「用瀏覽器開啟」；開不了時下面顯示錯誤（`role="alert"`）。
+    - 📜 授權（額外許可見下一點）：GPL-3.0 的白話說明（可以免費使用、修改、轉送；轉送時不論有沒有修改都要照 GPL-3.0、讓對方取得原始碼——第 6 條）、在法律允許的範圍內**不提供任何保證**、作者也不負損害賠償責任（第 15、16 條）；「看完整授權條款（英文）」展開才載入 `LICENSE` 全文（內建在 App 裡，不連網也看得到；第一行是版權、第二行指到額外許可；讀不到時說明全文在原始碼的 LICENSE 與 GNU 的網站，不會一直「載入中」）；名稱與圖示不在開源授權範圍內；學習包格式與 skill 是 MIT。
+    - 原始檔的註記（GPL-3.0 §7：加了額外條款，要在相關的原始檔寫明或註明到哪裡找；2026-11-29 使用者決定：所有程式原始檔，不含測試）：src、scripts 的程式、`src-tauri/src` 的 Rust 與 `src-tauri/build.rs`、`vite.config.ts` 開頭兩行是 `// SPDX-License-Identifier: GPL-3.0-only` 與 `// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md`；CSS 用 `/* … */` 寫同樣兩行，`index.html` 寫在 `<!doctype html>` 後面（`<!-- … -->`；另一個 AI 第 6 次複查：原本漏了這 4 個檔案）；`src/app/licenseHeaders.test.ts` 檢查，新加的檔案沒寫就失敗。
+    - 額外許可（2026-11-29 使用者決定；另一個 AI 第 4 次複查：Windows 的建置把 WebView2 SDK 的載入器靜態連進程式，它只有二進位檔，不能確定符合 GPL 的「系統程式庫」；pdf.js 的 OpenJPEG、qcms 也對不到確切的建置版本）：`LICENSE-EXCEPTION.md`（英文為準，附中文說明），允許本程式和 Microsoft WebView2 SDK 的載入器（WebView2LoaderStatic.lib／WebView2Loader.dll）、pdf.js 附的預先編譯圖片解碼器（JBIG2、OpenJPEG、qcms：jbig2.wasm、openjpeg.wasm、qcms_bg.wasm 與兩個 `*_nowasm_fallback.js`）結合後散佈，不必提供這幾個元件的原始碼（它們自己的授權照樣遵守，其他部分的原始碼照 GPL 提供）。`LICENSE` 開頭一行指過去（GPL 原文不動）。之後要再加只有二進位檔的元件，先由版權人決定是否列進這份許可（`scripts/licenses/README.md`）；第三方的 GPL 程式碼不能加（這份許可只涵蓋版權人自己的程式碼，所以 elkjs 不打包，§11.1）。授權那一區一句白話說明，「看額外許可全文」展開才載入（內建在 App 裡）。Release 的 `third-party-sources.md` 開頭也寫。只適用於版權人擁有著作權的部分；之後收外部貢獻時，CLA 要涵蓋（§17）。
+    - 🤖 AI 產生的內容：可能有錯、對照講義判斷；白板與對話送到選的服務商，費用與資料處理依該服務商的條款（和第一次使用的同意視窗一致）。
+    - 📦 第三方開源套件：清單在打包時產生（`scripts/thirdPartyLicenses.ts` 的 Vite 外掛，輸出 `dist/third-party-licenses.json`）。
+      - npm：打包工具讀到的模組（主程式與 worker 的 `getModuleIds`）對應到 node_modules 的套件；最內層的資料夾沒有 package.json（套件自己打包進去的副本）就算外層的套件。整個被 tree-shake 掉的也會列（多列不影響）。Vite 的輔助程式碼算 vite，Rolldown 的執行時期程式碼一定列入；pdf.js 複製進 dist 的字型、wasm、cmaps 的授權檔一起列。
+      - Rust：只有打包桌面版（`tauri build`，有 `TAURI_ENV_PLATFORM`）才列，網頁版沒有 Rust 程式。`cargo metadata` 從主程式沿著一般相依走（不走 build、dev 相依與 proc-macro），再用 `cargo tree`（一般相依、不含 proc-macro、`TAURI_ENV_TARGET_TRIPLE` 的平台）篩一次：metadata 的相依圖會把 build 用到的 feature 合併進來，cargo tree 照實際編譯的算（2026-11-29 子 agent 複查：原本多列了 43 個只在編譯時用的）。讀不到（沒有 cargo）就讓打包失敗。
+      - 授權全文：套件資料夾裡 LICENSE、COPYING、COPYRIGHT、NOTICE 等開頭的檔案（名字像、但其實是程式的不算，例如 license-update.mjs）。套件沒有附的，從 `scripts/licenses` 補（`manifest.json` 分 npm、Rust 兩組：從套件原始碼開頭的註解、README、上游 repository 抄來的版權聲明，各檔開頭寫出處；只有一行版權聲明的再附上授權條文；也可以改寫顯示的授權名稱，例如 intersection-observer 的 package.json 寫 Apache-2.0、檔案其實是 W3C 授權）；另外補兩項不是套件、但會進到程式裡的：Microsoft WebView2 SDK 的 WebView2LoaderStatic（`webview2-com-sys` 靜態連結，BSD 式授權）、Rust 標準函式庫（MIT OR Apache-2.0）。補完還是沒有全文的套件、manifest 裡這次沒用到的項目，打包時列在警告裡。相同的全文只存一份。
+      - 原始碼連結（GPL-3.0 §6：散佈安裝檔時，對應原始碼涵蓋打包進去的程式庫，不只 copyleft 的；另一個 AI 第 2、3 次複查 P2：GitHub 自動附的原始碼壓縮檔只有本專案的快照）：每個套件展開後都有。npm 是套件的 repository（package.json 的各種寫法換成網頁網址；monorepo 的子資料夾接 `/tree/HEAD/資料夾`）與 npm 上這一版的檔案；Rust 是 docs.rs 上這一版的原始碼（crate 本身就是原始碼）與 repository。轉譯或預先編譯的元件（npm 套件裡只有轉譯後的程式或 wasm：openchemlib、@rdkit/rdkit、ketcher-standalone 附的 Indigo、pdfjs-dist 的 wasm；elkjs 不打包，§11.1）照 manifest 的 `sources`（鍵是「名稱@版本」，套件升級後舊的項目在打包時提醒）換成對應版本的上游原始碼與建置方式；README 的「隨附元件的原始碼」是同一份清單（測試檢查兩邊一樣）。Rust 標準函式庫連到 rust-lang/rust 對應工具鏈版本（`cargo -V`）的 `library/`；Microsoft WebView2 SDK 只有二進位檔，沒有連結。清單下面一句說明這些。能確認的鎖到標籤或 commit（Ketcher v3.18.0、Indigo 1.46.0、pdf.js v6.5.438、JBIG2 的建置 commit）；pdf.js 的 OpenJPEG、QCMS 用的是建置 repository 的哪個 commit，pdf.js 沒有寫，README 照實寫明（另一個 AI 第 4 次複查）。
+      - Release 的下載頁（GPL-3.0 §6(d)：在下載處寫清楚怎麼取得原始碼，不要讓人先安裝才看得到）：打包時另外產生 `dist/third-party-sources.md`（每個套件一列：名稱、版本、授權、原始碼連結；標題寫 App 版本與提交），和 `third-party-licenses.json` 一起放在 Release。Release 說明要貼的文字在 `docs/review/about-license.md` 最後（自動附的原始碼壓縮檔是本專案的；隨附元件的原始碼見 README 的「隨附元件的原始碼」；額外許可）。
+      - pdf.js 的 QuickJS（PDF 內嵌腳本的沙盒，只有 pdf.sandbox 用；App 只用 getDocument 讀頁面與文字）不複製進 dist，它的授權檔也不列（`PDFJS_UNUSED`、`skipFiles`）。
+      - 畫面：分「網頁介面（JavaScript）」「桌面程式（Rust）」（空的那一組不顯示）列出名稱、版本、授權（沒有版本的，例如 Rust 標準函式庫，名稱後面直接接授權），展開才畫：先是「原始碼：」的連結（用系統瀏覽器開，開不了時清單上方顯示錯誤），再來是授權全文；沒附全文的說「套件裡沒有附授權全文」。可以搜尋名稱或授權。清單下面一句說明原始碼怎麼取得。開發模式沒有清單，顯示「開發模式沒有這份清單（打包時才產生）」；打包後讀不到或格式不對時顯示「讀不到第三方套件清單」。使用時才下載的 Pyodide（MPL-2.0）與 Python 套件另外一句說明，不列。安裝程式本身（NSIS 與 Tauri 的安裝輔助 DLL）只在安裝時執行，不列。
+    - 版本號在 5 個地方：`package.json`、`package-lock.json`（兩處）、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`（安裝檔名與 Windows「應用程式」顯示的版本）。2026-11-29 改成 1.0.0（第一個正式版）。
   - 每個功能的開關放在那一區的第一行，勾選框在左、說明在右（同一行開始）；關閉時下面的細項收起來。設定頁所有的勾選框、單選鈕都是這樣（原本被直排的樣式蓋掉，勾選框跑到說明上方）。
   - 「還原預設模型」（設定視窗下方）：只換模型：家教與各角色換回預設，上面 AI 服務的網址換回 OpenRouter（原本是別家網址時金鑰清掉、同意要重來；只差結尾斜線的算同一個，金鑰與同意都保留）；產圖用上面的 AI 服務時產圖模型與格式也換回預設。還原前先看語音辨識、朗讀、產圖原本怎麼連：原本用上面的 AI 服務（網址空白或填成和上面一樣）的，網址留空，照樣跟著上面的服務；自己架的（包括剛好架在 OpenRouter 的）網址、模型、格式都不動（第五次複查）。手動改 API 網址、「一鍵連結 OpenRouter」（包括瀏覽器開發模式從授權頁回來）也一樣（共用 `withBaseUrl`；第六次複查 P2）。瀏覽器開發模式從授權頁回來時，原本同意的是只差結尾斜線的 OpenRouter，同意改綁新網址，不會再問一次（`withOpenRouterKey`；第八次複查 P3）。手動改網址時，誰跟著上面照這次開始編輯 API 網址欄時（游標進入欄位那一刻）的網址判斷：一個字一個字打，打到一半剛好和自己架的服務一樣，也不會把它清掉；同一個視窗裡剛設好的服務照最新的設定判斷（第七次複查 P2）。網址只差結尾的斜線算同一個服務：上面的 AI 服務的金鑰與同意照草稿裡的（剛取消的同意不會被恢復），各服務的金鑰也不清；網址真的變了要重新同意，換回原本的網址也要自己再勾（第七次複查 P2）。其他設定（各服務的網址與金鑰、每輪上限、語音、語意搜尋、Python、外觀、休息提醒）都不動（`withDefaultModels`；2026-11-26 第四次複查 P2：原本整份設定換回預設，自己架的服務的網址、金鑰、上限都被清掉，儲存時還刪掉那些金鑰）。
   - 家教 agent 模型與各角色模型的「讀取模型清單」（2026-11-28 使用者實測：原本要上 OpenRouter 找名稱複製）：按鈕在家教 agent 模型旁邊，讀 `{API 網址}/models`（OpenAI 標準格式：OpenRouter、自己架的 vLLM、LM Studio、llama.cpp、Ollama 都有；有金鑰就帶上，開了金鑰驗證的服務也讀得到；不跟隨重新導向）。讀一次，家教與 6 個角色欄位旁邊都出現選單；角色的選單多一個「（用家教的模型）」，選了就清空。照名稱排序（OpenRouter 有幾百個，同一家的排在一起）；清單寫了能看圖（`architecture.input_modalities` 有 image）、支援工具（`supported_parameters` 有 tools）的，選項後面標「👁 看圖」「🔧 工具」，清單沒寫（自己架的服務多半沒寫）就只列名稱。OpenRouter 的清單有「只列免費模型」（名稱結尾 `:free`，加上 `openrouter/free`，和次數上限的說明同一個規則；預設不勾），家教與角色的選單都照它；「清單上沒有這個模型」照完整的清單判斷（目前的模型不是免費的不提示）。「🆓 使用免費模型」的對話框不另外加清單：套用後想換別的免費模型，用這個勾選挑。
@@ -2161,15 +2182,15 @@ AI 在 App 內建的 Python（Pyodide，WebAssembly 版的 CPython）裡寫程�
 |---|---|
 | 識別碼 | `io.github.tcmdrhsieh.aitutormaieutic`（Tauri identifier、Android applicationId；Google Play 上架後不能改） |
 | 顯示名稱 | AI-Tutor-Maieutic（商店名稱上架前再確認沒有撞名） |
-| 隱私權政策 | GitHub Pages：`https://tcm-dr-hsieh.github.io/AI-Tutor-Maieutic/privacy`（repo 公開後才能用 GitHub Pages 的免費方案；若 repo 維持私人，改放在另一個公開 repo） |
+| 隱私權政策 | GitHub Pages：`https://tcm-dr-hsieh.github.io/AI-Tutor-Maieutic/privacy`（repo 已經公開，可以用 GitHub Pages 的免費方案；還沒寫）。Microsoft Store 在 Partner Center 填網址；Google Play 除了在 Play Console 填網址，App 內也要讀得到（放連結或政策文字），上架 Android 前再做 |
 | Windows 安裝檔（M2） | NSIS，安裝在目前使用者（不需要系統管理員權限），安裝畫面繁中／英文；不做程式碼簽章（安裝時 Windows 會警告「未知的發行者」）、不做自動更新（正式版由 Store 更新） |
 | Microsoft Store | 以 MSIX 上架，由 Store 簽章（不需自備程式碼簽章憑證）；Tauri 輸出 MSIX 的方式在 M4 驗證 |
 | Google Play | 開發者帳號 US$25；AAB＋Play App Signing；新的個人帳號要先找 12 位測試者封閉測試 14 天才能正式上架 |
 | 分級 | 13 歲以上、一般用途；資料安全表單：我們不蒐集資料，資料會送到使用者選擇的 AI 服務 |
-| App 授權 | GPL-3.0（開發期間 repo 私人，上架前公開）；在接受外部貢獻**之前**準備好 CLA（之後上 iPad 時需要能另外授權給 App Store 版本） |
+| App 授權 | GPL-3.0＋§7 額外許可（`LICENSE-EXCEPTION.md`；repo 已公開：「ℹ 關於」的原始碼、回報問題、提交編號連到這裡，也是 GPL 要讓人取得原始碼的地方）。發布安裝檔：先提交、從 Release 的標籤那個提交打包（「ℹ 關於」的提交編號才對得上），Release 上傳安裝檔與打包產生的 `dist/third-party-sources.md`、`dist/third-party-licenses.json`，說明寫怎麼取得對應的原始碼（自動附的壓縮檔是本專案的原始碼；每個套件的原始碼連結在 `third-party-sources.md`；預先編譯的元件見 README 的「隨附元件的原始碼」；額外許可見 `LICENSE-EXCEPTION.md`；文字在 `docs/review/about-license.md` 最後，§16.1）；在接受外部貢獻**之前**準備好 CLA（之後上 iPad 時需要能另外授權給 App Store 版本；也要涵蓋 §7 的額外許可） |
 | skill 與學習包格式 | MIT（`skills/ai-tutor-skill/LICENSE`） |
 | 名稱與圖示 | 不在開源授權範圍內，複製版不能使用 |
-| 第三方套件 | 目前使用的前端套件皆為 MIT／Apache 等寬鬆授權；ffmpeg、Edge TTS 只在 skill 端使用，不隨 App 散布 |
+| 第三方套件 | 網頁介面（npm）與桌面程式（Rust）的套件都是和 GPL-3.0 相容的授權（MIT、Apache-2.0、BSD、ISC、MPL-2.0 等）；清單、授權全文與原始碼連結在設定的「ℹ 關於」，打包時產生（§16.1）。只有二進位檔、或對不到確切建置版本的元件（Microsoft WebView2 SDK 的載入器、pdf.js 的 JBIG2、OpenJPEG、qcms 解碼器）照 `LICENSE-EXCEPTION.md` 的額外許可散佈。不打包：Mermaid 的 ELK 排版 elkjs（EPL-2.0 OR GPL-3.0，和額外許可不相容；流程圖改用 Dagre，§11.1）、pdf.js 的 QuickJS（App 沒用到）。ffmpeg、Edge TTS 只在 skill 端使用，不隨 App 散布 |
 
 Apple 的登入規定：Google 只用來連結雲端硬碟同步，不是 App 帳號，所以將來上 iPad 不必另外提供 Sign in with Apple。
 

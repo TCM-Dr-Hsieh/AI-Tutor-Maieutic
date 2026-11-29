@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 朗讀的播放（SPEC §12.6，2026-11-25）：Web Audio 的一條時間軸。
  *

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 「📘 從講義插入」（SPEC §11）：列出本專案所有 lecture 的圖片（含圖說），本節的放最前面，其餘依學習包順序。
  * 家教 agent 的 insert_lecture_image 也用這裡解析路徑（講義裡寫的 images/x.svg，或學習包內的 ch01/s01/images/x.svg）。

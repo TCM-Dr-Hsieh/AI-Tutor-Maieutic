@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板的「📄 插入 PDF」（SPEC §11.5）：選一份 PDF（插入過的、對話附件裡的、電腦裡的）、勾選頁面、選放進白板的方式：
  *

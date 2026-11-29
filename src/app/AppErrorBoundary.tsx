@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 最外層的錯誤邊界：任何沒預料到的畫面錯誤（例如手動改壞的資料檔讓某個元件出錯）顯示說明與「重新載入」，
  * 不是整個 App 白畫面（2026-11-25 程式複查：原本只有對話框裡每一則訊息有錯誤邊界，其他地方出錯整個畫面卸載）

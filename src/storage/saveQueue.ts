@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 依資料夾排隊的存檔（每一刷、總導師對話）：同一個資料夾一筆寫完才寫下一筆。
  * 讀取一刷也排進同一個佇列（readInQueue）：讀的時候不會有存檔插進來，讀到的一定是同一次存檔的內容（第 53 輪審查）；

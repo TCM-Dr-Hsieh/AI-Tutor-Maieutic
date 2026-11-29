@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 快速學習的筆記給 AI 的教材（SPEC §8.4.4）：課程簡介、共用學習資源、本章的其他筆記。
  *

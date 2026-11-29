@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * App 的確認刪除（一刷、一個總導師對話、整個專案）：
  * 1. 從確認開始就算正在刪除（trackDeletion）：關窗、匯出前等它做完，包括還在等專案的鎖的時候

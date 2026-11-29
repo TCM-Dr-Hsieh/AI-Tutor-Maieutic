@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * ```reaction 區塊（docs/chem.md §1）：解析成一列一列的物種、加號、箭頭，再轉成化學圖 JSON。
  * 只檢查語法；SMILES 畫不畫得出來在畫圖時處理。ai-tutor-skill 的 render_chem.py 與 validate_pack.py 用同樣的規則與訊息。

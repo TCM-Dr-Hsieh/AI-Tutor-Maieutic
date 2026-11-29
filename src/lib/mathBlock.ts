@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * $$ 公式區塊的開頭（2026-11-28 子 agent 第三次複查 P2）：白板的即時預覽（editor/livePreview.ts）、閱讀模式（lib/markdown.ts）、
  * AI 改白板時的結構檢查與 PDF 每頁的收尾（lib/lineOps.ts）三邊共用，規則才不會各說各話。

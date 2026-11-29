@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 快速學習的主畫面（SPEC §8.4）：首頁、章節主頁，或某個筆記（和教學筆記同一個白板頁，上方是麵包屑）。
  */

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 語音輸入（SPEC §12.6）：白板與對話框共用。兩層選項（設定）：
  *

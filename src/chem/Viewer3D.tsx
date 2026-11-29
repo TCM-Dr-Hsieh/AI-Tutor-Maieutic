@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 3D 分子模型（SPEC §9.1.5）：OpenChemLib 產生 3D 構形，3Dmol.js（BSD-3）顯示，可以旋轉、切換樣式。
  */

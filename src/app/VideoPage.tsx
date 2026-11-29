@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 教學影片頁：依 video.json 顯示旁白投影片、影片檔或線上影片（多個時可切換，第一個是預設）。 */
 import { useEffect, useState } from "react";
 import { t } from "../i18n";

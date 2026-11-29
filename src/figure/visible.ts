@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * SVG 片段裡有沒有看得到的東西（給 draw_figure 判斷「有沒有畫出東西」，第 6、7 輪審查）。
  *

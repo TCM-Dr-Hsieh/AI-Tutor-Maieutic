@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 預先載入的 Python 小模組 `wb`（SPEC §12.9）：把表格、圖存成結果，之後 AI 用 insert_result 依編號放上白板，
  * 數字由程式直接寫入，不經模型抄寫。執行完 App 用 `_take()` 取走這次的結果（沒存的 matplotlib 圖自動存起來）。

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 圖案視窗、手寫草稿的選取工具列（SPEC §11.2、§12.6）：選取圖形時固定在畫布上方，小圖示按鈕（點得準就好，不占版面），
  * 滑鼠移上去有說明。依選到的圖形再顯示增減點、箭頭、畫法、旋轉／縮放；選了一個節點時多一組「尖角／圓順」。

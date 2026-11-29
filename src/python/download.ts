@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 下載 Python 產生的檔案（SPEC §12.9）：桌面版用系統的「另存新檔」，網頁版用瀏覽器下載。
  */

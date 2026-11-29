@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 虛擬檔案系統的 lecture.md、question.md（SPEC §12.8）：家教與總導師讀到、搜到的都是這一份文字，
  * 所以搜尋結果的行號可以直接交給 read 的 start_line。

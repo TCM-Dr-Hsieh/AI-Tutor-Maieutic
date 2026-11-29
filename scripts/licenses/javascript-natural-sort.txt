@@ -1,0 +1,6 @@
+（取自 naturalSort.js 開頭的註解；套件與上游 repository 都沒有附授權檔）
+
+/*
+ * Natural Sort algorithm for Javascript - Version 0.7 - Released under MIT license
+ * Author: Jim Palmer (based on chunking idea from Dave Koelle)
+ */

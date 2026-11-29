@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 朗讀 API 的測試（SPEC §11.6、§12.6，2026-11-25 定案）：朗讀 API 要先按「測試」通過，才能用朗讀相關的功能
  * （訊息朗讀、動畫旁白）。網址、模型、金鑰、聲音（主要與對話的）改了要重新測試；語氣指示、同意、語速不算（不影響連不連得上；

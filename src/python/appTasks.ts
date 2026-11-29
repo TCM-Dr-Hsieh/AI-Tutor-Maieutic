@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * App 自己用 Python 做的事（SPEC §11.5）：
  * - PDF 某一頁的表格（pdfplumber 照字的位置切好格子）與圖片的確切位置：轉寫時給 AI 參考、裁圖用確切的範圍

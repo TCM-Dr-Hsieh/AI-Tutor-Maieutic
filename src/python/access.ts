@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * Python 資料分析給 AI 的介面（SPEC §12.9）：把 AI 指定的檔案放進 Python、執行、把產生的檔案存進對話的 outputs/、
  * 把結果（表格、圖）編號存在對話的 python/，回給模型印出來的內容、結果與檔案清單。

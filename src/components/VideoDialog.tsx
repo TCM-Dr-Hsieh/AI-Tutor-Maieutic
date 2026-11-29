@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 「🎬 影片」視窗（SPEC §9.2）：在白板插入（或修改）一段影片。
  *

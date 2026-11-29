@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 學生正在做、不要打斷的事（休息提醒用，SPEC §7.4）：例如正在錄音。
  * 開始時 holdActivity()，結束時呼叫它回傳的函式；有任何一件還在進行，isActivityHeld() 就是 true。

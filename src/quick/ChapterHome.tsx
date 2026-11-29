@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 快速學習的章節主頁（SPEC §8.4.2）：名稱、科目與程度、課程簡介（自動存檔）、共用學習資源、學習筆記清單。
  *

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 中間：筆記白板。Markdown 原始碼 + 即時預覽，工具列開啟各種輸入視窗。
  * 每個視窗按「完成並存檔」= 一個 diff 點；手打停 3 秒、貼上、語音、agent 修改也各是一個 diff 點。

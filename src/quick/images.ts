@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 快速學習的筆記插入共用學習資源的圖（SPEC §8.4.4）：學生用「📘 插入共用資源的圖」，AI 用 insert_lecture_image
  * （path 用 /chapter/resources/<檔名>）。放上白板的是複製的一份，之後刪掉共用資源也不會壞。

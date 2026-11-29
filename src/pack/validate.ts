@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 學習包檢查器（TypeScript 版）。規則與訊息和 skills/ai-tutor-skill/scripts/validate_pack.py 一致；
  * 正式規則見 references/pack-format.md §9。

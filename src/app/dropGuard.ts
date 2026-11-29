@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 全域的拖放防護（2026-11-28）：桌面版把檔案拖放交給網頁處理（src-tauri/tauri.conf.json 的 dragDropEnabled: false，
  * 白板、對話框、共用資源才收得到拖放）。拖放交給網頁之後，WebView2（Chromium 核心）對外面拖進來的東西有預設動作：

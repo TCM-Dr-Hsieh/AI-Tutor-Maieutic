@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 測試用：產生能通過檢查的最小學習包（與 tests/skill/conftest.py 的 make_pack 相同）。 */
 import type { PackFiles } from "./validate";
 

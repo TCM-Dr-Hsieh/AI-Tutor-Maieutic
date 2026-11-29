@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 旁白投影片播放器（SPEC §5.5）。
  * - 每頁播放自己的音檔，播完停一下自動翻頁

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * RDKit.js（MinimalLib，BSD-3）載入器：第一次用到化學功能時才下載 WASM（約 7 MB）。
  * 瀏覽器：WASM 由 Vite 當成資源輸出；Node（測試、agent-smoke）：Emscripten 自己在套件目錄找到 WASM。

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 動畫旁白的聲音處理（SPEC §11.6）：服務回傳的聲音 → 單聲道的浮點數取樣；WAV 讀寫；照音量找出說話的範圍。
  * 存檔一律是 16 位元單聲道 WAV（App 自己讀得回來，匯出後別的播放器也能播）。

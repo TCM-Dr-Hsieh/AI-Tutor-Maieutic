@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 每一輪畫圖、AI 產圖、動畫的次數上限（2026-11-26 使用者定案：拆成三個，設定頁「🖼 圖片與動畫」可以調，1～50）。
  *

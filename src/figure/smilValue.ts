@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * SMIL 動畫的值：屬性的型別、值合不合法（smil.ts 用；docs/review/mixed-shapes.md §41～§43）。純函式。
  *

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 語音辨識、LLM 校稿、朗讀、對齊服務的「目前設定」（SPEC §12.6；比照 LLM Rerank 的 session/indexJobs.ts）。
  *

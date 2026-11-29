@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 學習總導師的測試資料（單元測試與 scripts/mentor-smoke.ts 共用）：一個國中數學專案，有筆記、題目與評分紀錄。 */
 import { makeCheckpoint, type Checkpoint } from "../lib/history";
 import type { AssessmentRecord } from "../session/analytics";

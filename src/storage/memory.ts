@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 記憶體版的 FileStore：單元測試與 Node 腳本用。 */
 import { NotFoundError, normalizePath, type DirEntry, type FileStore } from "./fs";
 

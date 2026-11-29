@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 對話紀錄給 AI 讀（SPEC §12.8）：虛擬檔案系統的 /this/chat.md 與各刷的 chat.md 都用這一份文字（read、search 的行號一致），
  * 行號一致。每則開頭「#n 學生〔模式〕（11/19 17:20）」；出錯的訊息不列。

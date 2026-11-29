@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板上有旁白的動畫（SPEC §11.6）：從圖檔的 metadata 讀出旁白與存好的聲音，做成控制列用的 NarrationControl。
  * 編輯畫面與閱讀模式共用。播放時拿走「聲音」（同一時間只播一個：訊息朗讀會停）。

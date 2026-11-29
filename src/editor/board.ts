@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板控制器：包住 CodeMirror，負責
  * - undo / redo（CodeMirror 歷史；工具視窗與 agent 的修改各自是一個獨立的 undo 步驟）。至少 500 步

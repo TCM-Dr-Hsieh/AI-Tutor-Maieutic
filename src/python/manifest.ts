@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * Python 資料分析（SPEC §12.9）：要下載哪些檔案、從哪裡下載、怎麼檢查。
  * 版本、網址、SHA-256 都固定在這裡；檔案不符就不用。換 Pyodide 版本時整份重新產生（快取名稱跟著換，舊的刪掉）。

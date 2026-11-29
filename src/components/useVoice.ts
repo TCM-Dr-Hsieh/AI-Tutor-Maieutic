@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 語音輸入的 React hook（白板與對話框共用，SPEC §12.6） */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { holdActivity } from "../lib/activity";

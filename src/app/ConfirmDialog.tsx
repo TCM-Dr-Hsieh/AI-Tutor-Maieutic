@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** App 內的確認視窗（取代瀏覽器的 confirm()，部分 WebView 不支援）。 */
 import Modal from "../components/Modal";
 import { t } from "../i18n";

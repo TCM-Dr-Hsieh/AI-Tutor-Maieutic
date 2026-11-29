@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 較早的對話摘要（SPEC §12.8 第 2 階段）：存在這一刷（或總導師對話）資料夾的 summary.json。
  * 寫入排進那個資料夾的存檔佇列（刪除時會擋掉晚到的寫入）；停止後不寫入。

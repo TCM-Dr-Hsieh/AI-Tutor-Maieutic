@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 教學影片（SPEC §5.5）：video.json 解析、旁白投影片的時間軸與字幕。 */
 import { parseSlides, resolveInside, type Slide } from "../pack/markdown";
 import { canStopAtEnd, onlineStartStyle } from "../pack/onlineVideo";

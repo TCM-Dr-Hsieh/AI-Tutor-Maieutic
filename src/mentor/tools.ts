@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 學習總導師的工具（SPEC §12.5）：程式算好的統計（專案清單、進度、評分）、使用教學、學習者畫像。
  * 讀各專案的講義與各刷用虛擬檔案系統（list、read、search、view，SPEC §12.8）；

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 匯出時的紅筆（SPEC §10.3）：
  * - Markdown：被標的原文包成紅色 HTML（<span style="color:#d22">），旁註寫成註腳 [^rp1]

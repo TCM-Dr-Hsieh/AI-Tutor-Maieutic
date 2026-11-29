@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 行式更新（line-based edit）——沿用 TCM-Meridian 病歷登載子 agent 的規則：
  *

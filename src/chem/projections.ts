@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 投影式（docs/chem.md §2.5）：Newman、椅式、Fischer、Haworth。參數式範本：依填寫的取代基畫圖，不從結構推導。
  * 回傳 SVG 片段（原點在左上）與大小。

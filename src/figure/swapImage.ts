@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 圖案視窗的 🪄 微調這張圖：把結果換上去（SPEC §11.4）。
  * 原圖還在這張畫布上才換，圖層順序不變；等 AI 的時候原圖刪掉了就不放（第 66 輪後的審查：找不到原圖時位置 -1 被當成 0，

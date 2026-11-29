@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * Python 資料分析（SPEC §12.9）給 AI 工具用的介面：家教、總導師的白板工具（agent/tools.ts）透過它
  * 執行程式、依編號拿結果；實作在 python/access.ts（存結果、產生的檔案、對話資料夾）。

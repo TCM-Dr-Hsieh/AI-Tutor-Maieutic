@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 化學方程式（SPEC §9.1.1）：仍存成 mhchem 文字，方便比較差異，agent 也能直接讀寫。
  *

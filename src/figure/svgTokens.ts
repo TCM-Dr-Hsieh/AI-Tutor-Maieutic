@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * SVG 字串拆成標籤（動畫合併 animate.ts、照時間取樣 svgAt.ts、找根節點用）。純函式、不依賴 DOM。
  * 標籤要是平衡的。屬性可以用雙引號或單引號、等號旁可以有空白、引號裡可以有 >

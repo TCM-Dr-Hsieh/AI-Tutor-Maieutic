@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 家教 agent 的 system prompt 與上下文（SPEC §12.2）。依學習包的程度、科目、教學方針，以及 session 類型組合。
  *

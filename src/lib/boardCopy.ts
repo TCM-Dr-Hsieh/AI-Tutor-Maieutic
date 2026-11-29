@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板一鍵複製（SPEC §11，2026-11-25 定案）：複製整份白板，給人貼到別的地方（AI 不需要，它本來就讀得到白板）。
  *

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 評分紀錄的格式整理（SPEC §13.5）：評分紀錄（analytics/*.jsonl）與對話裡的評分卡（chat.json 的 assessment）共用。
  * 獨立成一個模組：attempts.ts 讀對話時要用，analytics.ts 又用到 attempts.ts（避免互相匯入）

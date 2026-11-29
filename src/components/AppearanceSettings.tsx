@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 設定裡的「🎨 外觀」（SPEC §7.5）：15 個色調與三種字體大小。
  * 每個色調用一張小縮圖表示（左欄、白板、對話欄與主色）；點了就先套用看看，按「儲存」才保留（SettingsDialog）。

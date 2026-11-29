@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 匯出的範圍與資料夾名稱（SPEC §14.1、§14.2）。依左欄選取的節點決定匯出哪些 session：
  *

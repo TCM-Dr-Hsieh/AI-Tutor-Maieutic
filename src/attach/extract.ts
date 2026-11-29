@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 把附上的文件轉成文字（SPEC §12.6）。markitdown 是 Python，放不進 App，所以用可以在 App 裡執行的開源套件，
  * 做法相同：都轉成 Markdown。

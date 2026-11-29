@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 一鍵連結 OpenRouter（SPEC §16.2，OAuth PKCE）：使用者在系統瀏覽器登入 OpenRouter、授權，
  * App 取得「使用者自己帳號」的金鑰。

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 學習包 Markdown 的解析工具（front matter、程式碼區塊、圖片引用、字數、旁白投影片）。
  * 與 skills/ai-tutor-skill/scripts/_common.py 的同名函式行為一致。

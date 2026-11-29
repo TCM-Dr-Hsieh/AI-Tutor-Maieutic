@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 旁白的聲音組起來（SPEC §11.6）：每句整理 → 對時間（fit.ts）→ 每一段照倍速變速（音高不變）→ 排在實際時間上。
  * 播放器一段一段排進 Web Audio 的時間軸；匯出時合成一個音檔，另外寫字幕檔（.vtt）。

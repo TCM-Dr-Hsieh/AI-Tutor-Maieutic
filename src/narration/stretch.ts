@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 變速、音高不變（SPEC §11.6：旁白放不下時加快，最多 1.3 倍）：WSOLA（波形相似的重疊相加）。
  * 每一格 30 毫秒、一半重疊（Hann 窗）；照加快的倍數往後跳，在 ±10 毫秒內找和上一格接得最順的位置再疊上去。

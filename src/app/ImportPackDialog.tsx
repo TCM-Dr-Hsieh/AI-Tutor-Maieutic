@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 匯入學習包：選 zip 或資料夾 → 格式檢查 → （已有同一個學習包時）確認取代 → 寫入。
  */

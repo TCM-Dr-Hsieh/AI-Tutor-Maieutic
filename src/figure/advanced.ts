@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 進階繪圖功能（SPEC §12.10）：用到時要先讀「進階繪圖指引」。一般的圖（點、線段、多邊形、圓、函數、隱函數、不等式、
  * 參數式、文字、樣式、色票）不用讀。

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 學習總導師的 system prompt、第一則上下文與快速按鈕（SPEC §12.5）。 */
 import { PROFILE_LIMIT } from "./store";
 import { MANY_PAGES } from "../pdf/pageList";

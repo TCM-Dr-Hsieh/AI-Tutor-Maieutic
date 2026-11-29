@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * AI 裁切圖片用到的畫圖（SPEC §11.5；agent/tools.ts 的 ImageRegionAccess）：量圖的大小、裁出一塊、畫格線、
  * PDF 的一頁畫成圖片、影片截圖。只能在瀏覽器裡用。

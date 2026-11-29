@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * session 需要的學習包內容：講義（標題、學習目標、全文）、專案的教學方針、題目與參考答案。
  * 以及使用者自己加的教學方針（overrides.json，SPEC §15.1）。

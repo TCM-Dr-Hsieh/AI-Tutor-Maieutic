@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 化合物名稱查詢（PubChem PUG REST，SPEC §9.1.6）：只送出化合物名稱。
  * PubChem 只接受英文名稱（ethanol，不接受「乙醇」）。

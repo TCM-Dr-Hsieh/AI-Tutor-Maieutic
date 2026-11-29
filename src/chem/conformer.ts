@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 3D 構形（SPEC §9.1.5）：OpenChemLib 的 ConformerGenerator，離線、任何分子都可以。
  * RDKit.js（MinimalLib）沒有 3D 嵌入，所以這裡用 OpenChemLib。只在打開 3D 檢視時載入。

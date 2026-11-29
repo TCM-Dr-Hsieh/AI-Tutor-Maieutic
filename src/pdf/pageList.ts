@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 插入 PDF 的方式與頁碼（SPEC §11.5）：人用的「📄 插入 PDF」和家教的 insert_pdf_pages 共用。
  * 這個檔不碰 pdf.js、畫布（家教的工具清單也會載入）。

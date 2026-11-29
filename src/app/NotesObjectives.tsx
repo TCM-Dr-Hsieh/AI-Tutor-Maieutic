@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 教學筆記上方的學習目標清單與涵蓋度（SPEC §8.1）：
  * 每個目標的狀態（✓ 你講清楚了、◐ 講了一部分、🤖 AI 教過還沒自己講、○ 還沒有），

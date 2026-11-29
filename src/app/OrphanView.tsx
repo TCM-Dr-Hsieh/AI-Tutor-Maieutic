@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 已移除的節點的某一刷（SPEC §5.8）：學習包更新後節點不在了，紀錄保留在這裡，唯讀閱讀白板與 AI 對話，可以匯出。
  */

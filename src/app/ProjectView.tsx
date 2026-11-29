@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 專案的主畫面：麵包屑＋依目前位置顯示的頁面。 */
 import type { SemanticConfig } from "../agent/semantic";
 import { lazy, Suspense, type ReactNode } from "react";

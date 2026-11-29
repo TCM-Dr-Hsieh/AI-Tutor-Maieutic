@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * AI-Tutor-Maieutic 主程式。
  * 檢查點 1：專案清單、匯入學習包、專案封面、設定。

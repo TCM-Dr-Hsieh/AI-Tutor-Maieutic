@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 旁白的合成、逐字時間、念錯檢查與存檔（SPEC §11.6）。AI 畫完動畫時就做，結果回報給 AI。
  *

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板實際的修改 → 留下了哪幾行（KeptLines：修改後的每一行是修改前的第幾行，新的行 null；
  * docs/review/mixed-shapes.md §49）。逐行作者（history.ts 的 advanceBlame）照這個對，不用比對文字：

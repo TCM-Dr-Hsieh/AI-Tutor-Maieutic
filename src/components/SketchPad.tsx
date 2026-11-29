@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * ✏️ 手寫視窗（SPEC §12.6）：快速手繪草稿，存成 PNG 放進對話框，請 AI 在白板上完善它。
  *

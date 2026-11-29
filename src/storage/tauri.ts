@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * Tauri（桌面、Android）的 FileStore：app data 目錄下的實際檔案。
  * 寫入時先寫暫存檔再改名，當機時不會留下寫到一半的檔案。

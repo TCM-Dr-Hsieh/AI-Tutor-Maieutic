@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 對話框的附件（SPEC §12.6）：輸入框上方等待送出的附件、訊息裡的附件（縮圖、文件），點一下放大或看轉好的文字。
  */

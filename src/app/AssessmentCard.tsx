@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 評分結果卡片（SPEC §13.1）：總分、各項分數、優點、待加強、建議。 */
 import { t } from "../i18n";
 import type { AssessmentRecord } from "../session/analytics";

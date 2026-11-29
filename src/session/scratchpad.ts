@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * AI 塗鴉牆（SPEC §12.8，參考 TCM-Meridian 教授的 graffiti wall）：AI 專用的工作筆記，
  * 存在這一刷（或總導師對話）資料夾的 scratchpad.md。只給 AI 看：畫面不顯示、不匯出、總導師不讀。

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 //! 匯出 PDF（SPEC §14.3）：用 WebView2 的 PrintToPdf 把目前頁面（列印版面，@media print）直接存成 PDF，不跳列印視窗。
 //! 只有 Windows 支援；其他平台由前端改用系統列印。
 

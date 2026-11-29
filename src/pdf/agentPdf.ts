@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 家教的 insert_pdf_pages（SPEC §11.5）：打開 AI 讀得到的 PDF（虛擬檔案系統的路徑），用和「📄 插入 PDF」同一套做成白板的內容。
  *

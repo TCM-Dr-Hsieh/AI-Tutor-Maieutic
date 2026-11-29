@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 從 data URL 讀出 PNG / JPEG / WebP / GIF 的寬高（不需要解碼整張圖）。 */
 export function dataUrlBytes(dataUrl: string): Uint8Array {
   const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);

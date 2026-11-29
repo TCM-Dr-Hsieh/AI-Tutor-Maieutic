@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 涵蓋度檢查員與口試官的真實 API 測試（M3 檢查點 2）：npx tsx scripts/quiz-smoke.ts
  *

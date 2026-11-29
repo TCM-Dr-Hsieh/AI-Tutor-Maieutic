@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 把較早的對話併進摘要（SPEC §12.8 第 2 階段）：舊摘要＋這一批對話 → 新摘要。
  * 只看對話本身（學生的訊息、AI 的回覆與動作摘要），不含參考答案。

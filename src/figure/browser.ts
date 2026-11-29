@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 瀏覽器端的圖片工具：SVG → PNG、壓縮 AI 產圖。 */
 import { fitCanvas, svgTextSize } from "./svgSize";
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 介面文字（繁體中文）。新的介面文字一律放在這裡，之後加英文只要新增一份對照表。 */
 export const zhTW = {
   "app.name": "AI-Tutor-Maieutic",

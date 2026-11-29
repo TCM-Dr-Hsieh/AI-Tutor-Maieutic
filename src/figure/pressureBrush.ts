@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 圖案視窗的筆跟著觸控筆的壓力變粗細（SPEC §11.5；手寫視窗本來就有）：用力寫比較粗、輕輕寫比較細。
  *

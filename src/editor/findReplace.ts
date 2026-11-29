@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板的尋找、取代（2026-11-23 定案，SPEC §9）：CodeMirror 官方的搜尋面板（@codemirror/search），介面翻成中文。
  *

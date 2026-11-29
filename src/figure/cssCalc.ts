@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * CSS 的數學函式（calc()、min()、max()、clamp()）的型別（smilValue.ts 檢查長度用；docs/review/mixed-shapes.md §43）。純函式。
  *

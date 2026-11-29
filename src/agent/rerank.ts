@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * LLM Rerank（SPEC §12.8，2026-11-24 定案；參考 TCM-Meridian）：語意搜尋先照向量相似度取「Rerank 數量」段，
  * 每段請 LLM 打一個 0～1 的分數，再取分數最高的「匯入片段數量」段。

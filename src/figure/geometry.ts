@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 判斷 SVG 看不看得到用的幾何（第 15 輪審查）：
  * - 仿射變換（transform 屬性、巢狀 <svg> 的 viewBox）：公式（MathJax）裡的東西都在 transform 和 viewBox 底下，

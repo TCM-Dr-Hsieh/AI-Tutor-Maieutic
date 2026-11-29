@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 匯出快速學習（SPEC §8.4.6）：整章（課程簡介＋所有筆記），或一個筆記。
  *

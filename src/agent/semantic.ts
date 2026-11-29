@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 語意搜尋（SPEC §12.8）：在虛擬檔案系統的文字檔上切段、算向量、找最相近的幾段。
  *

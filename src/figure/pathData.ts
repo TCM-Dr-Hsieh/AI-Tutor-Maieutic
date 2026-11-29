@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * SVG 路徑（d）的數字：照路徑的文法切（smil.ts 補間路徑用；docs/review/mixed-shapes.md §41）。純函式。
  *

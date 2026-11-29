@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 「插入圖片」視窗（SPEC §11）：預覽、拖曳裁切框、圖說。選檔、貼上、拖曳檔案、從講義挑圖之後都先開這個視窗；
  * 白板上的圖按「✂ 裁切」也用它。裁切框用 pointer 事件，滑鼠與手指都能拖。

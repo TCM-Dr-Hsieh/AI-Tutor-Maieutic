@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 把匯入來源（zip、資料夾）讀成「學習包內的相對路徑 → 檔案內容」。
  *

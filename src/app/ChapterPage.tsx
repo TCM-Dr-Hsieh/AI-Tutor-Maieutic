@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 章頁：本章的章總論與各節。 */
 import { t } from "../i18n";
 import type { PackChapter } from "../pack/types";

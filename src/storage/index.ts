@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 依執行環境選擇 FileStore：Tauri → 實際檔案；瀏覽器 → OPFS。 */
 import { withErrorObjects, type FileStore } from "./fs";
 import { MemoryStore } from "./memory";

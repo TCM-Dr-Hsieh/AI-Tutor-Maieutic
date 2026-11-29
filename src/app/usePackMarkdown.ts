@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 讀取學習包裡的 Markdown 檔並渲染成 HTML：front matter 分開、圖片轉成 object URL。
  */

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 垃圾桶：刪除一刷、一個總導師對話、整個專案時，先把整個資料夾搬進 trash/（一次改名：整個搬過去，或完全沒動），
  * 搬過去就算刪除了，再清掉垃圾桶（第 62 輪審查）。

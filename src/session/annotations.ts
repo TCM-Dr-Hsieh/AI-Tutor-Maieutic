@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 紅筆批改的資料（SPEC §10）：標記存在這一刷的 annotations.json，不寫進白板。
  *

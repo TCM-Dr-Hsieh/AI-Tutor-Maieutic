@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 匯出流程（SPEC §14）：依選取的節點收集各刷，輸出 Markdown（精簡／完整）。PDF 用同一份收集結果（print.ts）。
  */

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 第一次使用 AI 前的告知與同意（App Store 5.1.2 要求：把個人資料送給第三方 AI 前要明確告知並取得同意）。 */
 import Modal from "./Modal";
 

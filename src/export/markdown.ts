@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 一刷 → Markdown 檔案（SPEC §14.2）。不需要瀏覽器：畫圖的部分由呼叫端提供（ExportRenderer）。
  *

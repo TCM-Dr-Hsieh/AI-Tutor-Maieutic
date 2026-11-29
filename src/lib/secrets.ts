@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * API 金鑰的存放（SPEC §16.2）：
  * - 桌面版：Windows 認證管理員（Rust 的 secret_* 指令），不寫進設定、不同步。

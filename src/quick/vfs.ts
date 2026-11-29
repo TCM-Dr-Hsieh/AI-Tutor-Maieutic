@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 快速學習在虛擬檔案系統裡的資料（SPEC §8.4.4、§8.4.5）。一律唯讀：
  *

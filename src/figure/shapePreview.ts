@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 拉框畫三角形、多邊形時的預覽（圖案視窗、手寫草稿共用）：拉的時候就畫出實際的形狀。
  * 2026-11-29 手動測試 11.7：原本只畫一個虛線外框，放開才看得到形狀（矩形、圓、曲環拉的時候就看得到）。

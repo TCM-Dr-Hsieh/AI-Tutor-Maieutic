@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 瀏覽器開發模式的 FileStore：Origin Private File System。
  * createWritable() 寫完 close() 時才一次取代舊檔，等同原子寫入。

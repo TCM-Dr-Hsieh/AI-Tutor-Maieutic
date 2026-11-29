@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 圖案視窗、手寫草稿的線與環的幾何（SPEC §11.2），純函式（不依賴 Fabric，方便測試）。
  *

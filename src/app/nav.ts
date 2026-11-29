@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 導覽模型（SPEC §7）：左欄的專案樹、麵包屑、主畫面要顯示的頁面。
  *

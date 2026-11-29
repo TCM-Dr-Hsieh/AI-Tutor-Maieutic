@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 課程簡介的存檔（SPEC §8.4.2；2026-11-24 第一輪複查）：
  *

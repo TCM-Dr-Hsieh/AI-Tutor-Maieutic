@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板 agent 的工具。執行環境由 WhiteboardHost 提供（瀏覽器的白板元件，或 Node 測試用的記憶體版本）。
  */

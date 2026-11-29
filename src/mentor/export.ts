@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 匯出學習總導師的對話（SPEC §14.1）：這個對話的白板；完整版加對話紀錄。 */
 import { skipForExport, type CollectedAttempt } from "../export/run";
 import { attemptMedia } from "../export/media";

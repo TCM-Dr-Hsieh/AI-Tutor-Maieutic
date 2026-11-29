@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 白板圖檔格式：一般的 SVG，任何 Markdown 檢視器都能顯示；
  * 另外在 <metadata id="wb-figure"> 裡嵌入可重新編輯的資料（跟 Excalidraw 把場景嵌進 SVG 的做法一樣）。

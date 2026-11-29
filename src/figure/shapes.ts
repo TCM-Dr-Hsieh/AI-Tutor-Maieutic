@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 圖案視窗、手寫草稿的可編輯圖形（SPEC §11.2、§12.6）：線、曲線、三角形、多邊形、曲環都用同一個類別 WbPoly。
  *

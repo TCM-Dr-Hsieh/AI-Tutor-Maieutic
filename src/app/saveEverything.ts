@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 把還沒存的內容全部存好：關閉視窗前（closeGuard）、匯出前都用這一套（SPEC §12.7 的存檔；第 47～62 輪審查）。
  *

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 涵蓋度檢查（SPEC §8.1、§12.4、§13.3）：一次專用的 AI 呼叫，逐條判斷每個學習目標。
  *

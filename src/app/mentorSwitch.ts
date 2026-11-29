@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 切到學習總導師的對話（點「學習總導師」、側邊欄點對話、＋ 新對話、報告）：先存好白板，存好時這次切換還算數才切。
  * App 傳入存白板、讀清單、拿掉新對話、換畫面的方法；這裡只管順序（第 66 輪審查）：

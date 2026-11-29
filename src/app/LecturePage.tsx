@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 講義頁（SPEC §7.2）：學習目標、建議流程、lecture.md 全文。 */
 import { useEffect, useRef } from "react";
 import { t } from "../i18n";

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * base64 編碼、解碼（附件、四格並排的每一格共用；原本在 attach/store.ts）。純函式，Node 與瀏覽器都能跑。
  */

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * Ketcher（Apache-2.0）結構編輯器：只用來畫單一分子（或一組分子）。這個檔案很大，只在需要時用 React.lazy 載入。
  * 化學引擎用 ketcher-standalone（瀏覽器內的 Indigo WASM），不需要連網。

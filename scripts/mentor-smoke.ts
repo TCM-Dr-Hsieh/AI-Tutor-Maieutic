@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 學習總導師的真實 API 測試（M3 檢查點 6）：npx tsx scripts/mentor-smoke.ts
  *

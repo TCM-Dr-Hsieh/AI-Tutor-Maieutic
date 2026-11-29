@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 拖檔案到白板：PDF 開「📄 插入 PDF」、影片開「🎬 影片」、圖片開「插入圖片」（沒有 PDF、影片功能時不收那一類）
  */

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 設定頁「🎤 語音與影片」標籤的語音部分（SPEC §12.6、§16.1）：語音輸入（瀏覽器內建／AI 語音辨識、附上前後文）、
  * 語音辨識服務（網址、模型、金鑰；網址空白＝上面的 AI 服務）、LLM 校稿（服務、模型、金鑰、同意、測試）、

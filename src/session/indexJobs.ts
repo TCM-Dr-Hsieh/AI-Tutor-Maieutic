@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 學習包索引的背景工作（SPEC §12.8）：專案封面頁的「重建索引」，以及開啟語意搜尋時匯入或更新學習包後自動建立。
  * 每個專案同時只跑一個；可以取消；刪除學習包時停止；更新學習包時停止舊的、用新版重建。

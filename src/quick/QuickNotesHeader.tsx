@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 快速學習的筆記上方（SPEC §8.4.3）：筆記名稱、學習目標（選填，可以自己寫或「🪄 請 AI 擬」）、涵蓋度，
  * 以及「📖 課程簡介」（打開看這一章的簡介；口試中不能打開）。

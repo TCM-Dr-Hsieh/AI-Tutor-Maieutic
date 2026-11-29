@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 🧑 學習者畫像（SPEC §12.5）：學習總導師記下的觀察，學生可以查看與修改。
  * 修改後 800 毫秒自動儲存；離開這一頁時立刻存。

@@ -1,0 +1,1 @@
+（element-closest-polyfill 的 package.json 標示 ISC 授權；套件與上游 repository（https://github.com/idmadj/element-closest-polyfill）都沒有附授權全文，也沒有寫版權聲明。）

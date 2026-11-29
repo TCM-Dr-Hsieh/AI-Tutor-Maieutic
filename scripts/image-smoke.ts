@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 圖片功能的真實 API 測試（M3 檢查點 3）：npx tsx scripts/image-smoke.ts [輸出資料夾]
  *

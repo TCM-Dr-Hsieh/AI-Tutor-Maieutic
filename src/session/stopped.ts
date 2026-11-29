@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 學生按 ⏹ 停止的那一輪（參考 TCM-Meridian 的手動中斷）：保留停止前已經完成的步驟，下一輪 AI 也知道。 */
 import { t } from "../i18n";
 import { uid } from "./attempts";

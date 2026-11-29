@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * PDF 的一頁轉成文字（SPEC §11.5）：請能看圖的模型把頁面轉成 Markdown（公式 LaTeX、表格 Markdown 表格），
  * 頁面裡的圖標出位置，App 再從頁面裁下來放在對應的位置。

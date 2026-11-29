@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md */
 :root {
   /* 中欄一律白色；色調（左欄、右欄、主色）由 lib/theme.ts 的 applyAppearance 覆寫，這裡是預設色調「晴空」的值（SPEC §7.5） */
   --bg: #ffffff;

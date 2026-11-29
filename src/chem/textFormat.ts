@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 化學文字的排版（docs/chem.md §1）：數字接在元素符號或「)」後面變下標，結尾的電荷變上標，「;」分行。
  * 用在箭頭條件、投影式的取代基、文字項目。ai-tutor-skill 的 render_chem.py 用同樣的規則。

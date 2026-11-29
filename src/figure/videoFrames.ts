@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 影片截圖（瀏覽器）：匯出時的影片截圖（SPEC §14.2）、AI 看影片的畫面（view_video）。
  *

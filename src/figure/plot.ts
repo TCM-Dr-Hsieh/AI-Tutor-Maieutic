@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 科學繪圖的數值計算（SPEC §11.2），純函式：
  * - 方程式 F(x, y) = 0：在格點上取樣，用 marching squares 找出曲線

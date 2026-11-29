@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 內容審查員（嚴格模式，SPEC §12.4）：家教要寫上白板的內容（文字與圖），先對照講義或詳解檢查。
  *

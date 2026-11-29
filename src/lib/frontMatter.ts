@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 簡單的 front matter 解析（--- key: value ---），題目檔用。 */
 export interface Parsed {
   meta: Record<string, string>;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 複製文字到剪貼簿（白板一鍵複製、對話訊息的複製；SPEC §11、§12.6）。
  * 先用 Clipboard API；不能用時（舊的網頁元件、沒有權限）改用隱藏的文字框加 execCommand("copy")。

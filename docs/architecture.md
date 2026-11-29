@@ -53,6 +53,7 @@
 | `src/figure/` | 繪圖 DSL、圖檔格式、圖案視窗、動畫 | `dsl.ts`、`svgFile.ts`、`FigureEditor.tsx` |
 | `src-tauri/src/` | Rust：金鑰、OAuth、PDF、自我測試 | `lib.rs`（指令註冊）、`secrets.rs` |
 | `skills/ai-tutor-skill/` | 產生學習包的 skill（Python，MIT） | `SKILL.md` |
+| `scripts/` | 用真的模型跑的 smoke 測試；打包時產生第三方授權清單 | `thirdPartyLicenses.ts` |
 
 測試和程式放在一起（`xxx.test.ts`），用 vitest；要畫面或 DOM 的測試在檔案第一行寫 `// @vitest-environment jsdom`。
 
@@ -121,7 +122,7 @@
 - `lib/settings.ts`：
   - `Settings` 型別、`DEFAULT_SETTINGS`；
   - 各種取值函式（例如 `maxSteps`、`roundLimits`、`imageService`），**數值一律經過它們收進範圍，不直接讀**。
-- `components/SettingsDialog.tsx`：設定視窗，有 7 個標籤，各區在 `ImageSettings`、`VoiceSettings`、`SemanticSettings` 等元件裡。
+- `components/SettingsDialog.tsx`：設定視窗，有 8 個標籤，各區在 `ImageSettings`、`VoiceSettings`、`SemanticSettings` 等元件裡；最後一個「ℹ 關於」是 `AboutSettings`（版本、版權、授權、第三方套件清單）。
 - **金鑰**（`lib/secrets.ts`）：
   - 桌面版存在 Windows 認證管理員，連它屬於的網址一起存（`KEY_PAIRS`），讀回來網址對不上就不用。
   - 認證管理員允許的名稱清單在 `src-tauri/src/secrets.rs` 的 `ALLOWED`。
@@ -140,6 +141,9 @@
 | **改學習包格式** | SPEC §5 → `pack/types.ts`、`pack/validate.ts` → `skills/ai-tutor-skill/`（`scripts/validate_pack.py` 要同步）→ `tests/skill/`（pytest）。 |
 | **加一種匯出** | `export/run.ts`（收集）、`export/markdown.ts`、`export/print.ts`（PDF）。 |
 | **介面文字** | 大部分直接寫在元件裡（繁體中文）；共用的在 `i18n/zh-TW.ts`。 |
+| **加一個原始檔** | 開頭兩行照抄別的檔案：`// SPDX-License-Identifier: GPL-3.0-only` 與 `// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md`（GPL-3.0 §7 的額外許可要在原始檔註明；測試檔不用）。CSS 用 `/* … */`，HTML 用 `<!-- … -->`（寫在 `<!doctype html>` 後面）。沒寫 `src/app/licenseHeaders.test.ts` 會失敗。 |
+| **加一個套件（npm 或 Rust）** | 「ℹ 關於」的第三方授權清單在打包時自動產生，不用手寫。<br>套件沒有附授權檔時，打包會警告「這些套件沒有附授權全文」：在 `scripts/licenses` 補上（說明在那個資料夾的 README.md）。<br>套件另外把授權檔放在子資料夾、而且那些檔案會複製進 dist（像 pdf.js 的字型、wasm）：在 `vite.config.ts` 的 `extraDirs` 登記。<br>新的套件授權要和 GPL-3.0 相容（MIT、BSD、Apache-2.0、ISC、MPL-2.0 等可以；只有 GPL 不相容的授權，例如 EPL-2.0 單獨一個、SSPL，不能用）。也不要加第三方的 GPL 程式碼：本程式的額外許可（`LICENSE-EXCEPTION.md`）只涵蓋版權人自己的程式碼（所以 Mermaid 的 ELK 排版 elkjs 不打包，`src/lib/elkStub.ts`）。 |
+| **改版本號** | 5 個地方一起改：`package.json`、`package-lock.json`（最上面兩處）、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`（`ai-tutor-maieutic` 那一段）、`src-tauri/tauri.conf.json`。「ℹ 關於」顯示 `package.json` 的版本。 |
 
 ## 5. 品質流程（每次修改照這個順序）
 
@@ -174,9 +178,9 @@
 |---|---|
 | `npm run dev` | 瀏覽器開發模式（http://localhost:5183；`.claude/launch.json` 的 `app-dev`） |
 | `npm run tauri:dev` | 桌面版開發模式 |
-| `npm test` | 全部單元測試（約 2,600 個） |
+| `npm test` | 全部單元測試（約 2,800 個） |
 | `npm run typecheck` | 型別檢查 |
-| `npm run tauri:build` | 打包 Windows 安裝檔 |
+| `npm run tauri:build` | 打包 Windows 安裝檔（會執行 `cargo metadata`、`cargo tree` 產生第三方授權清單；新電腦第一次可能要連網下載 crate） |
 | `npm run agent:smoke` 等 | 用真的模型跑一次 Agent（`scripts/`，會花錢） |
 
 - 開發用的 OpenRouter 金鑰寫在 `.env.local`（格式見 `.env.example`），只在開發模式、預設網址時使用。

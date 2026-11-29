@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 結構答案（docs/chem.md §3）：找出學生最後畫的結構，與 answerSmiles 比對。
  *

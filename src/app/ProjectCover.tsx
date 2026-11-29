@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** 專案封面：cover.md、學習包資訊、課程架構、素材來源。 */
 import { useEffect, useRef } from "react";
 import { hydrate } from "../lib/markdown";

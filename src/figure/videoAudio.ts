@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 影片某一段的聲音 → 16 kHz 單聲道 WAV（AI 看影片時，沒有字幕就送語音辨識，SPEC §9.2）。
  * 瀏覽器要先把整支影片的聲音解碼，所以只處理不太大的檔案（MAX_AUDIO_SOURCE_BYTES）。

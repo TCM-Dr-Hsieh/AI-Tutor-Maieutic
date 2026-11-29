@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * Python 的檔案下載與快取（SPEC §12.9）：存在瀏覽器的 Cache Storage（桌面版、網頁版都一樣），之後離線也能用。
  * 每個檔案下載完先檢查 SHA-256，符合才放進快取；要用時主執行緒讀出來再檢查一次，傳進沙盒（沙盒本身不能連網、碰不到快取）。

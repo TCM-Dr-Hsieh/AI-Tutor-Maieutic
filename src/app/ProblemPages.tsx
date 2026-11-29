@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
  * 經典題目清單：題名、題型、難度、最近一次的分數。只讀學生看得到的 question.md，不讀 answer.md。
  * 每一題的作答在 SessionView（白板＋AI 家教）。
