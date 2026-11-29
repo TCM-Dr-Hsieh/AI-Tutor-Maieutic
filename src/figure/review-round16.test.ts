@@ -72,13 +72,13 @@ const gradient: FigureSpec = {
 };
 
 describe("1. 虛線、線頭、轉角照輸出的 SVG", () => {
-  it("繪圖 DSL 的虛線：實際畫一次時拿到虛線 6 4、圓的線頭和轉角（圖形外面包的 <g>）、線寬、不填色", () => {
+  it("繪圖 DSL 的虛線：實際畫一次時拿到虛線（短虛線 6.2 7.8，SPEC §11.2.4）、圓的線頭和轉角（圖形外面包的 <g>）、線寬、不填色", () => {
     const calls = recorder(() => false);
     expect(renderFigure(dashed).drawn).toBe(false);
     expect(calls.length).toBe(1);
     const { paint } = calls[0];
     expect(paint.fill).toBeNull();
-    expect(paint.stroke).toMatchObject({ width: 1.8, cap: "round", join: "round", dash: [6, 4], dashOffset: 0, color: { alpha: 1 } });
+    expect(paint.stroke).toMatchObject({ width: 1.8, cap: "round", join: "round", dash: [6.2, 7.8], dashOffset: 0, color: { alpha: 1 } });
   });
 
   it("檢查者的例子：只有虛線的空隙伸進畫布、App 裡畫不出像素 → 靜態圖、動畫重畫都回報失敗、原圖不變", async () => {

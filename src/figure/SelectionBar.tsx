@@ -3,8 +3,12 @@
 /**
  * 圖案視窗、手寫草稿的選取工具列（SPEC §11.2、§12.6）：選取圖形時固定在畫布上方，小圖示按鈕（點得準就好，不占版面），
  * 滑鼠移上去有說明。依選到的圖形再顯示增減點、箭頭、畫法、旋轉／縮放；選了一個節點時多一組「尖角／圓順」。
+ * 只選一個圖形時有變正的按鈕（§11.2.4：正方形、正圓、正三角形、直角、等腰、正多邊形、擺正）。
  */
+import { Fragment } from "react";
 import type { FillState } from "./fill";
+import type { StrokeState } from "./lineStyle";
+import { REGULAR_LABELS, type RegularAction } from "./regularize";
 import { POINT_LIMITS, type ShapeKind } from "./shapes";
 
 export interface PolyInfo {
@@ -38,6 +42,10 @@ export interface SelectionInfo {
   poly?: PolyInfo;
   /** 選到可以填色的封閉圖形 */
   fill?: FillState;
+  /** 選到可以改線型、線寬的圖形（看第一個） */
+  stroke?: StrokeState;
+  /** 只選一個圖形時，變正的按鈕（regularize.ts） */
+  regular?: RegularAction[];
 }
 
 export interface PolyActions {
@@ -65,6 +73,8 @@ export default function SelectionBar(p: {
   onBack?(): void;
   /** 裁切選到的圖片 */
   onCrop?(): void;
+  /** 變正（不給就不顯示變正的按鈕） */
+  onRegular?(action: RegularAction): void;
   poly: PolyActions;
 }) {
   const info = p.info;
@@ -101,6 +111,14 @@ export default function SelectionBar(p: {
         <>
           <span className="fe-sel-sep" />
           {btn("⬚ 裁切", "裁切這張圖片：拖拉範圍裁掉不要的部分（原圖保留，之後可以再調整）", p.onCrop)}
+        </>
+      )}
+      {info.count === 1 && !!info.regular?.length && p.onRegular && (
+        <>
+          <span className="fe-sel-sep" />
+          {info.regular.map((a) => (
+            <Fragment key={a}>{btn(REGULAR_LABELS[a].label, REGULAR_LABELS[a].title, () => p.onRegular!(a))}</Fragment>
+          ))}
         </>
       )}
       {poly && (

@@ -18,11 +18,14 @@ import { Canvas, controlsUtils, Ellipse, FabricImage, FabricObject, Line, Polygo
 import Modal from "./Modal";
 import { addSlantControl, NODE_EVENT, WbPoly } from "../figure/shapes";
 import { ellipsePoints, initialCurve, type Box } from "../figure/curves";
-import { dragBox, dragShapePoints, polyPreview, updatePolyPreview } from "../figure/shapePreview";
+import { constrainPoint, dragBox, dragShapePoints, polyPreview, updatePolyPreview, type DragTool } from "../figure/shapePreview";
 import { clearActiveNode, deleteActiveNode, editPointAt, makePolyActions, polyInfo } from "../figure/polyEdit";
 import SelectionBar, { type SelectionInfo } from "../figure/SelectionBar";
 import { applyFill, applyFillAlpha, applyOutline, DEFAULT_FILL_ALPHA, fillState, shapeStyle } from "../figure/fill";
 import FillControls from "../figure/FillControls";
+import { applyDash, applyWidth, dashArray, strokeState, type DashKind } from "../figure/lineStyle";
+import LineStyleControls from "../figure/LineStyleControls";
+import { regularActions, regularize, type RegularAction } from "../figure/regularize";
 import DslPanel from "../figure/DslPanel";
 import { renderFigure, type FigureSpec } from "../figure/dsl";
 
@@ -48,13 +51,13 @@ const ERASER_NAMES = ["小", "中", "大"];
 const TOOLS: Array<{ id: Tool; label: string; title: string }> = [
   { id: "pen", label: "✒ 筆", title: "手寫（觸控筆的壓力決定粗細）" },
   { id: "eraser", label: "▱ 橡皮擦", title: "擦掉（只擦已經畫好的部分）" },
-  { id: "line", label: "╱ 線", title: "直線：畫完可以拖曳兩端" },
+  { id: "line", label: "╱ 線", title: "直線：畫完可以拖曳兩端；按住 Shift 只能水平、垂直或 45°" },
   { id: "arrow", label: "→ 箭頭", title: "箭頭" },
   { id: "curve", label: "〰 曲線", title: "曲線：畫完可以拖曳中間的點" },
-  { id: "rect", label: "▭ 矩形", title: "矩形" },
-  { id: "ellipse", label: "◯ 圓", title: "圓、橢圓" },
-  { id: "triangle", label: "△ 三角形", title: "三角形：畫完可以拖曳三個頂點" },
-  { id: "polygon", label: "⬠ 多邊形", title: "多邊形：畫完可以拖曳每個頂點；每一邊都可以改成曲線" },
+  { id: "rect", label: "▭ 矩形", title: "矩形；按住 Shift 畫正方形" },
+  { id: "ellipse", label: "◯ 圓", title: "圓、橢圓；按住 Shift 畫正圓" },
+  { id: "triangle", label: "△ 三角形", title: "三角形：畫完可以拖曳三個頂點；按住 Shift 畫正三角形" },
+  { id: "polygon", label: "⬠ 多邊形", title: "多邊形：畫完可以拖曳每個頂點；每一邊都可以改成曲線；按住 Shift 畫正多邊形" },
   { id: "loop", label: "⬭ 曲環", title: "曲環：平滑的封閉曲線；畫完可以拖曳、增減點，每一段改直線或曲線" },
 ];
 
@@ -68,6 +71,8 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
   const [tool, setTool] = useState<Tool>("pen");
   const [color, setColor] = useState(COLORS[0]);
   const [width, setWidth] = useState(WIDTHS[1]);
+  /** 之後畫的形狀的線型（SPEC §11.2.4） */
+  const [dash, setDash] = useState<DashKind>("solid");
   const [eraser, setEraser] = useState(ERASER_SIZES[1]);
   /** 之後畫的封閉圖形的填色（null：不填色）、濃淡、框線 */
   const [fillColor, setFillColor] = useState<string | null>(null);
@@ -91,8 +96,8 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
   const movedOn = useRef(0);
   const undo = useRef<ImageData[]>([]);
   const redo = useRef<ImageData[]>([]);
-  const st = useRef({ tool, color, width, sides, eraser, fillColor, fillAlpha, outline });
-  st.current = { tool, color, width, sides, eraser, fillColor, fillAlpha, outline };
+  const st = useRef({ tool, color, width, dash, sides, eraser, fillColor, fillAlpha, outline });
+  st.current = { tool, color, width, dash, sides, eraser, fillColor, fillAlpha, outline };
 
   const raster = () => rasterRef.current!.getContext("2d", { willReadFrequently: true })!;
 
@@ -143,10 +148,11 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
     if (stageRef.current) ro.observe(stageRef.current);
 
     // box：拉的框（三角形、多邊形的預覽撐滿這個框；放開時用它做出圖形）
-    let drawing: { obj: FabricObject; x0: number; y0: number; box: Box } | null = null;
+    // last：指標最後的位置（沒有照 Shift 改過；拉到一半按下、放開 Shift 時重算）
+    let drawing: { obj: FabricObject; x0: number; y0: number; box: Box; last: { x: number; y: number } } | null = null;
     const pt = (opt: TPointerEventInfo) => opt.scenePoint ?? fc.getScenePoint(opt.e);
     fc.on("mouse:down", (opt) => {
-      const { tool: t, color: c, width: w, sides: n } = st.current;
+      const { tool: t, color: c, width: w, sides: n, dash: d } = st.current;
       if (!SHAPES.includes(t)) return;
       if (opt.target) {
         // 點到剛畫的形狀：拖曳頂點、移動；點到形狀本身（不是節點、小方塊）時取消選取節點
@@ -166,22 +172,35 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
               ? // 拉的時候就畫出三角形、多邊形（原本只有虛線外框，2026-11-29 手動測試 11.7）
                 polyPreview(t, n, p, { stroke: c, strokeWidth: w })
               : new Rect({ ...origin, left: p.x, top: p.y, width: 1, height: 1, fill: "transparent", stroke: c, strokeWidth: w, selectable: false, evented: false });
+      // 拉的時候就看得到線型（曲環的預覽本來就是細虛線，照舊）
+      if (t !== "loop" && d !== "solid") obj.set({ strokeDashArray: dashArray(d, w, obj.strokeLineCap === "round") });
       fc.add(obj);
-      drawing = { obj, x0: p.x, y0: p.y, box: dragBox(p.x, p.y, p) };
+      drawing = { obj, x0: p.x, y0: p.y, box: dragBox(p.x, p.y, p), last: p };
     });
-    fc.on("mouse:move", (opt) => {
+    /** 拉到 p：按住 Shift 時畫正的（正方形、正圓、正三角形、正多邊形、水平／垂直／45° 的線；和圖案視窗一樣） */
+    const dragTo = (p: { x: number; y: number }, shift: boolean) => {
       if (!drawing) return;
-      const p = pt(opt);
+      drawing.last = p;
       const { obj, x0, y0 } = drawing;
-      const box = (drawing.box = dragBox(x0, y0, p));
       const t = st.current.tool;
-      if (obj instanceof Line) obj.set({ x2: p.x, y2: p.y });
+      const q = shift ? constrainPoint(t as DragTool, st.current.sides, x0, y0, p) : p;
+      const box = (drawing.box = dragBox(x0, y0, q));
+      if (obj instanceof Line) obj.set({ x2: q.x, y2: q.y });
       else if (obj instanceof Ellipse) obj.set({ left: box.left, top: box.top, rx: box.width / 2, ry: box.height / 2 });
       else if (obj instanceof Polygon && (t === "triangle" || t === "polygon")) updatePolyPreview(obj, t, st.current.sides, box);
       else obj.set(box);
       obj.setCoords();
       fc.requestRenderAll();
+    };
+    fc.on("mouse:move", (opt) => {
+      if (drawing) dragTo(pt(opt), !!(opt.e as MouseEvent).shiftKey);
     });
+    // 拉到一半按下或放開 Shift：立刻照新的樣子重畫
+    const onShiftKey = (e: KeyboardEvent) => {
+      if (e.key === "Shift" && drawing) dragTo(drawing.last, e.shiftKey);
+    };
+    window.addEventListener("keydown", onShiftKey);
+    window.addEventListener("keyup", onShiftKey);
     fc.on("mouse:up", () => {
       if (!drawing) return;
       const { obj, box: dragged } = drawing;
@@ -189,7 +208,7 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
       fc.remove(obj);
       const tiny = obj instanceof Line ? Math.hypot((obj.x2 ?? 0) - (obj.x1 ?? 0), (obj.y2 ?? 0) - (obj.y1 ?? 0)) < 4 : dragged.width < 3 && dragged.height < 3;
       if (tiny) return;
-      const { tool: t, color: c, width: w, sides: n, fillColor: fc0, fillAlpha: fa, outline: ol } = st.current;
+      const { tool: t, color: c, width: w, sides: n, dash: d, fillColor: fc0, fillAlpha: fa, outline: ol } = st.current;
       const style = { stroke: c, strokeWidth: w };
       // 封閉圖形：目前的填色、框線（沒有填色時一定有框線）
       const closedStyle = { ...style, ...shapeStyle(fc0 ? { color: fc0, alpha: fa } : null, ol, c) };
@@ -208,6 +227,9 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
         if (obj instanceof Rect) addSlantControl(obj);
         created = obj;
       }
+      // 目前的線型（曲環的預覽是細虛線，做出來的形狀照目前的線型）
+      created.set({ strokeDashArray: null });
+      applyDash([created], d);
       fc.add(created);
       fc.setActiveObject(created);
       fc.requestRenderAll();
@@ -233,6 +255,8 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
     });
     return () => {
       ro.disconnect();
+      window.removeEventListener("keydown", onShiftKey);
+      window.removeEventListener("keyup", onShiftKey);
       void fc.dispose();
       fabricRef.current = null;
     };
@@ -379,6 +403,24 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
     setOutline(on);
     const fc = fabricRef.current;
     if (fc && applyOutline(fc.getActiveObjects(), on, color)) restyled(fc);
+  };
+  // ---- 線型、粗細、變正（SPEC §11.2.4）：改選取中的形狀，也記成之後畫的形狀的設定（和圖案視窗一樣）----
+  const shownDash = sel?.stroke?.dash ?? dash;
+  const shownWidth = sel?.stroke?.width ?? width;
+  const pickDash = (k: DashKind) => {
+    setDash(k);
+    const fc = fabricRef.current;
+    if (fc && applyDash(fc.getActiveObjects(), k)) restyled(fc);
+  };
+  const pickWidth = (w: number) => {
+    setWidth(w);
+    const fc = fabricRef.current;
+    if (fc && applyWidth(fc.getActiveObjects(), w)) restyled(fc);
+  };
+  const pickRegular = (a: RegularAction) => {
+    const fc = fabricRef.current;
+    const o = fc?.getActiveObject();
+    if (fc && o && regularize(o, a)) restyled(fc);
   };
 
   /**
@@ -541,10 +583,11 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
                   </button>
                 ))
               : WIDTHS.map((w, i) => (
-                  <button key={w} type="button" className={`fe-tool ${width === w ? "on" : ""}`} onClick={() => setWidth(w)} title={`${WIDTH_NAMES[i]}的筆畫`}>
+                  <button key={w} type="button" className={`fe-tool ${shownWidth === w ? "on" : ""}`} onClick={() => pickWidth(w)} title={`${WIDTH_NAMES[i]}的筆畫（選到形狀時改它）`}>
                     {WIDTH_NAMES[i]}
                   </button>
                 ))}
+            {tool !== "eraser" && <LineStyleControls dash={shownDash} onDash={pickDash} />}
           </div>
           <div className="sketch-group">
             <button type="button" className={`fe-tool ${panel === "axes2d" ? "on" : ""}`} onClick={() => setPanel("axes2d")} title="2D 坐標軸：設定範圍、軸名稱後放到畫布，可以拖曳、縮放">
@@ -582,7 +625,7 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
         </div>
         <div className="sketch-body">
           {/* 一直放著（沒選取時是空的一條），換工具時畫布不會上下跳 */}
-          <SelectionBar info={sel} onDelete={deleteSelected} poly={polyActions} />
+          <SelectionBar info={sel} onDelete={deleteSelected} onRegular={pickRegular} poly={polyActions} />
           <div className={`sketch-stage ${grid ? "grid" : ""}`} ref={stageRef} style={{ aspectRatio: `${W} / ${H}` }}>
             <canvas
               ref={rasterRef}
@@ -602,7 +645,7 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
           </div>
           {panel && <DslPanel key={panel} preset={panel} defaultGrid={false} onCancel={() => setPanel(null)} onOk={insertAxes} />}
         </div>
-        <p className="muted small">形狀畫好後可以拖曳頂點、調整大小；在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；矩形上邊的小菱形左右拖曳變成平行四邊形；坐標軸可以拖曳、拉四個角縮放。點到其他地方、換工具或按「完成」就定下來。</p>
+        <p className="muted small">形狀畫好後可以拖曳頂點、調整大小；在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；矩形上邊的小菱形左右拖曳變成平行四邊形；按住 Shift 拉出正方形、正圓、正三角形、正多邊形和水平、垂直、45° 的線；坐標軸可以拖曳、拉四個角縮放。點到其他地方、換工具或按「完成」就定下來。</p>
       </div>
     </Modal>
   );
@@ -633,7 +676,10 @@ function infoOf(fc: Canvas): SelectionInfo | null {
   const o = fc.getActiveObject();
   if (!o) return null;
   const fill = fillState([o]) ?? undefined;
-  return o instanceof WbPoly ? { count: 1, poly: polyInfo(o), fill } : { count: 1, fill };
+  // 線型、粗細；變正的按鈕（SPEC §11.2.4）
+  const stroke = strokeState([o]) ?? undefined;
+  const regular = regularActions(o);
+  return o instanceof WbPoly ? { count: 1, poly: polyInfo(o), fill, stroke, regular } : { count: 1, fill, stroke, regular: regular.length ? regular : undefined };
 }
 
 /** 橡皮擦的游標：實際大小（螢幕像素）的圓圈，白、深兩圈在深淺底上都看得到；瀏覽器的游標最大 128px */

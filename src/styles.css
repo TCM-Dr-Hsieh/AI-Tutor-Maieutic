@@ -2043,6 +2043,16 @@ input.big {
   background: none;
   min-height: 34px;
 }
+/* 線型那一組（實線、短虛線、長虛線；圖案視窗、手寫草稿共用，figure/LineStyleControls.tsx；SPEC §11.2.4） */
+.fe-dash {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  align-items: center;
+  margin-left: 4px;
+  padding-left: 4px;
+  border-left: 1px solid var(--line);
+}
 /* 文字的字級數字框（SPEC §11） */
 .fe-size-input {
   width: 56px;

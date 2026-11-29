@@ -275,7 +275,7 @@ describe("手寫草稿", () => {
   it("形狀的編輯和圖案視窗一樣：按兩下加點／刪點、選取工具列、矩形的斜度把手", () => {
     const pad = src("src/components/SketchPad.tsx");
     expect(pad).toContain("editPointAt(opt.target, pt(opt))");
-    expect(pad).toContain("<SelectionBar info={sel} onDelete={deleteSelected} poly={polyActions} />");
+    expect(pad).toContain("<SelectionBar info={sel} onDelete={deleteSelected} onRegular={pickRegular} poly={polyActions} />");
     expect(pad).toContain("if (obj instanceof Rect) addSlantControl(obj);");
     // 圖案視窗也改用同一份（兩邊不會各改各的）
     const fe = src("src/figure/FigureEditor.tsx");

@@ -76,7 +76,8 @@ describe("繪圖 DSL 的科學繪圖", () => {
       ],
     });
     expect(r.warnings).toEqual([]);
-    expect(r.svg).toContain('stroke-dasharray="6 4"');
+    // 短虛線的長度跟著線寬（SPEC §11.2.4：線寬 1.8、圓的線頭）
+    expect(r.svg).toContain('stroke-dasharray="6.2 7.8"');
     expect(r.svg).toMatch(/<g opacity="0.28"/);
   });
   it("寫錯的式子給清楚的警告，不會整張壞掉", () => {

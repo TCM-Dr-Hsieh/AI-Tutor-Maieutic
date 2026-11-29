@@ -16,7 +16,7 @@ draw_figure 的基本寫法（點、線段、多邊形、圓、函數、文字�
 
 ## 3. 配色與漸層
 - 一張圖用 2～5 個色系；區域、背景用 1～3 階，線、重點、文字用 5～7 階；同一類東西用同一個色系；一層比一層深（濃度、深度、層次）時沿著同一個色系的階數排，例如 blue-1、blue-3、blue-5。
-- 漸層填色（只用在 polygon、circle、ellipse、rect）：`style.fill` 寫成物件——`{type:"linear", angle:90（度：0 由左到右、90 由下到上）, colors:["blue-1","blue-6"]}` 或 `{type:"radial", colors:["yellow-1","orange-5"], center?:[0.5,0.5]（0～1，圖形範圍內的位置）}`，2～5 個顏色。適合溫度、濃度、光照、深淺的變化。
+- 漸層填色（只用在 polygon、regular、circle、ellipse、rect）：`style.fill` 寫成物件——`{type:"linear", angle:90（度：0 由左到右、90 由下到上）, colors:["blue-1","blue-6"]}` 或 `{type:"radial", colors:["yellow-1","orange-5"], center?:[0.5,0.5]（0～1，圖形範圍內的位置）}`，2～5 個顏色。適合溫度、濃度、光照、深淺的變化。
 
 ## 4. 常見圖的畫法（下面的 spec 都實際畫過）
 力圖（自由體圖）：物體用 rect，力從作用點畫有箭頭的線段，長度表示大小，標籤寫在箭頭旁。
@@ -27,9 +27,9 @@ draw_figure 的基本寫法（點、線段、多邊形、圓、函數、文字�
 ```json
 {"view":{"xMin":-1,"xMax":7,"yMin":-1,"yMax":5},"elements":[{"type":"segment","from":[0,0],"to":[6,0]},{"type":"segment","from":[6,0],"to":[6,4]},{"type":"segment","from":[6,4],"to":[3.6,4]},{"type":"segment","from":[2.4,4],"to":[0,4]},{"type":"segment","from":[0,4],"to":[0,2.4]},{"type":"segment","from":[0,1.6],"to":[0,0]},{"type":"rect","from":[2.4,3.7],"to":[3.6,4.3],"style":{"fill":"white"}},{"type":"text","at":[3,4.8],"text":"$R$"},{"type":"segment","from":[-0.6,2.4],"to":[0.6,2.4],"style":{"width":2}},{"type":"segment","from":[-0.3,1.6],"to":[0.3,1.6],"style":{"width":4}},{"type":"text","at":[-0.9,2],"text":"$E$"}]}
 ```
-光路（凸透鏡）：透鏡用 `curve:true` 的封閉曲線，光軸用虛線，光線用有箭頭的線段，焦點用點。
+光路（凸透鏡）：透鏡用 `curve:true` 的封閉曲線，光軸用長虛線，光線用有箭頭的線段，焦點用點。
 ```json
-{"view":{"xMin":-6,"xMax":6,"yMin":-3,"yMax":3},"elements":[{"type":"segment","from":[-6,0],"to":[6,0],"style":{"dashed":true,"color":"gray-5"}},{"type":"polygon","points":[[0,2.4],[0.35,0],[0,-2.4],[-0.35,0]],"curve":true,"style":{"fill":"teal-1","color":"teal-6"}},{"type":"point","at":[-2,0],"label":"$F$","labelPos":"s"},{"type":"point","at":[2,0],"label":"$F'$","labelPos":"s"},{"type":"segment","from":[-5,1.2],"to":[0,1.2],"arrow":"end","style":{"color":"orange-6"}},{"type":"segment","from":[0,1.2],"to":[5,-1.8],"arrow":"end","style":{"color":"orange-6"}}]}
+{"view":{"xMin":-6,"xMax":6,"yMin":-3,"yMax":3},"elements":[{"type":"segment","from":[-6,0],"to":[6,0],"style":{"dashed":"long","color":"gray-5"}},{"type":"polygon","points":[[0,2.4],[0.35,0],[0,-2.4],[-0.35,0]],"curve":true,"style":{"fill":"teal-1","color":"teal-6"}},{"type":"point","at":[-2,0],"label":"$F$","labelPos":"s"},{"type":"point","at":[2,0],"label":"$F'$","labelPos":"s"},{"type":"segment","from":[-5,1.2],"to":[0,1.2],"arrow":"end","style":{"color":"orange-6"}},{"type":"segment","from":[0,1.2],"to":[5,-1.8],"arrow":"end","style":{"color":"orange-6"}}]}
 ```
 數線：一條有箭頭的線段，刻度用點的標籤；解集合用粗的色段，端點用空心（白底小圓）或實心的點。
 ```json
@@ -47,6 +47,10 @@ draw_figure 的基本寫法（點、線段、多邊形、圓、函數、文字�
 ```json
 {"view":{"xMin":-5,"xMax":6,"yMin":-3.5,"yMax":3.5},"elements":[{"type":"polygon","points":[[-3.5,0],[-2.5,2.4],[0,3],[2.8,2.2],[3.6,0],[2.6,-2.3],[0,-3],[-2.7,-2.2]],"curve":true,"style":{"fill":"green-1","color":"green-6"}},{"type":"ellipse","center":[0.3,0.2],"rx":1.2,"ry":0.9,"style":{"fill":"purple-2","color":"purple-6"}},{"type":"ellipse","center":[-1.8,-1.2],"rx":0.6,"ry":0.3,"rotate":30,"style":{"fill":"orange-2","color":"orange-6"}},{"type":"segment","from":[3.4,1.6],"to":[0.9,0.6],"arrow":"end"},{"type":"text","at":[4.6,1.8],"text":"細胞核"},{"type":"segment","from":[-3.8,-2.8],"to":[-2.2,-1.4],"arrow":"end"},{"type":"text","at":[-4.2,-3.2],"text":"粒線體"}]}
 ```
+正三角形與高（正多邊形）：頂點不用自己算，用 regular 畫、names 替頂點命名再引用；高、輔助線用短虛線。
+```json
+{"view":{"xMin":-2.6,"xMax":2.6,"yMin":-1.7,"yMax":2.6},"elements":[{"type":"regular","sides":3,"center":[0,0],"radius":2,"names":["A","B","C"],"style":{"fill":"blue-1","color":"blue-6"}},{"type":"point","at":"A","label":"A","labelPos":"sw"},{"type":"point","at":"B","label":"B","labelPos":"se"},{"type":"point","at":"C","label":"C","labelPos":"n"},{"type":"point","at":[0,-1],"name":"H","label":"H","labelPos":"s"},{"type":"segment","from":"C","to":"H","style":{"dashed":true,"color":"gray-6"}},{"type":"angle","vertex":"H","from":"B","to":"C","right":true}]}
+```
 愛心（混合曲線的尖角）：曲線一定通過每個點，尖端與凹口用 corners。
 ```json
 {"view":{"xMin":-3,"xMax":3,"yMin":-3,"yMax":3},"elements":[{"type":"polygon","points":[[0,-2.5],[2.2,0.4],[1.2,2],[0,1],[-1.2,2],[-2.2,0.4]],"curve":true,"corners":[0,3],"style":{"fill":"pink-3","color":"red-6"}}]}
@@ -63,5 +67,6 @@ draw_figure 的基本寫法（點、線段、多邊形、圓、函數、文字�
 ## 5. 注意
 - 幾何圖用 `aspect:"equal"`（預設），資料圖兩軸尺度差很多時用 `"fit"`。
 - 標籤重疊時用 labelPos 換方向；作圖用的點用 `hidden:true`，只留名稱。
+- 虛線：高、輔助線、3D 被擋住的邊用短虛線（`dashed:true`）；對稱軸、中心線、光軸，以及要和輔助線分開的第二種線用長虛線（`dashed:"long"`）。
 - 文字只放短的名稱或數值；長的說明寫在白板，不放在圖上。
 - 畫完一定看回傳的圖，位置、標籤錯了就用 replace_path 重畫。

@@ -15,11 +15,14 @@ import ImageDialog from "../components/ImageDialog";
 import { contentBox } from "./trim";
 import { addSlantControl, NODE_EVENT, prepareObject, WbPoly } from "./shapes";
 import { ellipsePoints, initialCurve, isoTriangle, type Box } from "./curves";
-import { dragBox, dragShapePoints, polyPreview, updatePolyPreview } from "./shapePreview";
+import { constrainPoint, dragBox, dragShapePoints, polyPreview, updatePolyPreview, type DragTool } from "./shapePreview";
 import SelectionBar, { type SelectionInfo } from "./SelectionBar";
 import { clearActiveNode, deleteActiveNode, editPointAt, makePolyActions, polyInfo } from "./polyEdit";
 import { applyFill, applyFillAlpha, applyOutline, DEFAULT_FILL_ALPHA, fillState, shapeStyle } from "./fill";
 import FillControls from "./FillControls";
+import { applyDash, applyWidth, dashArray, strokeState, type DashKind } from "./lineStyle";
+import LineStyleControls from "./LineStyleControls";
+import { regularActions, regularize, type RegularAction } from "./regularize";
 import { bakeTextScaleOnResize, BOX_FILLS, clampTextSize, isText, setTextSize, sharedTextBox, sharedTextSize, TEXT_FONT, TEXT_SIZE_RANGE, TEXT_SIZES, upgradeTextObjects, WbText } from "./textBox";
 import SciencePanel from "./SciencePanel";
 import DslPanel from "./DslPanel";
@@ -252,8 +255,11 @@ function selectionInfo(canvas: Canvas): SelectionInfo | null {
   const o = objs.length === 1 ? objs[0] : null;
   const fill = fillState(objs) ?? undefined;
   if (croppable(o)) return { count: 1, image: true };
-  if (o instanceof WbPoly) return { count: 1, poly: polyInfo(o), fill };
-  return { count: objs.length, fill };
+  // 線型、線寬（看第一個圖形）；只選一個圖形時的變正按鈕（SPEC §11.2.4）
+  const stroke = strokeState(objs) ?? undefined;
+  const regular = regularActions(o);
+  if (o instanceof WbPoly) return { count: 1, poly: polyInfo(o), fill, stroke, regular };
+  return { count: objs.length, fill, stroke, regular: regular.length ? regular : undefined };
 }
 
 /** 文字的字級與方框（新放的文字用；SPEC §11） */
@@ -351,6 +357,8 @@ export default function FigureEditor(props: FigureEditorProps) {
   const [tool, setTool] = useState<Tool>("pen");
   const [color, setColor] = useState("#1f2937");
   const [width, setWidth] = useState(3);
+  /** 之後畫的圖形的線型（SPEC §11.2.4） */
+  const [dash, setDash] = useState<DashKind>("solid");
   /** 文字的字級與方框：新放的文字沿用上一次的設定（記在這台裝置；SPEC §11） */
   const [textStyle, setTextStyle] = useState<TextStyle>(loadTextStyle);
   const textStyleRef = useRef(textStyle);
@@ -404,9 +412,9 @@ export default function FigureEditor(props: FigureEditorProps) {
   const restoring = useRef(false);
   const aiAbort = useRef<AbortController | null>(null);
   const toolRef = useRef<Tool>(tool);
-  const styleRef = useRef({ color, width, fillColor, fillAlpha, outline });
+  const styleRef = useRef({ color, width, dash, fillColor, fillAlpha, outline });
   toolRef.current = tool;
-  styleRef.current = { color, width, fillColor, fillAlpha, outline };
+  styleRef.current = { color, width, dash, fillColor, fillAlpha, outline };
 
   // ---- 畫布大小、縮放（SPEC §11.2）----
   /** 符合視窗的倍數：整張畫布放得下，最大 100%（不放大）；還沒排版（量不到大小）時 100% */
@@ -780,7 +788,8 @@ export default function FigureEditor(props: FigureEditorProps) {
 
     // ---- 畫形狀 ----
     // box：拉的框（多邊形的預覽撐滿這個框；放開時用它做出圖形）
-    let drawing: { obj: FabricObject; x0: number; y0: number; box: Box } | null = null;
+    // last：指標最後的位置（沒有照 Shift 改過；拉到一半按下、放開 Shift 時重算）
+    let drawing: { obj: FabricObject; x0: number; y0: number; box: Box; last: { x: number; y: number } } | null = null;
     const pt = (opt: TPointerEventInfo) => opt.scenePoint ?? canvas.getScenePoint(opt.e);
     /**
      * 這一筆擦掉的物件與原本的順序（被系統取消時放回去）；deferred：擦的時候有別的變更，還沒記復原步驟；
@@ -899,7 +908,7 @@ export default function FigureEditor(props: FigureEditorProps) {
       if (t === "select" || t === "pen") return;
       if (opt.target && t === "text") return;
       const p = pt(opt);
-      const { color: c, width: w } = styleRef.current;
+      const { color: c, width: w, dash: d } = styleRef.current;
       let obj: FabricObject | null = null;
       // Fabric 7 預設以中心為原點；拖曳畫形狀時用左上角比較直觀
       const origin = { originX: "left" as const, originY: "top" as const };
@@ -922,27 +931,41 @@ export default function FigureEditor(props: FigureEditorProps) {
         return;
       }
       if (!obj) return;
+      // 拉的時候就看得到線型（曲環的預覽本來就是細虛線，照舊）
+      if (t !== "loop" && d !== "solid") obj.set({ strokeDashArray: dashArray(d, w, obj.strokeLineCap === "round") });
       // 拉形狀時的預覽：不記進復原步驟、不存進圖檔（拉的時候剛好有圖片放上畫布，那一步不會帶著預覽；
       // 復原再重做也不會多出一個 1×1 的形狀。2026-11-23 複查）。拉完時才變成真的形狀
       obj.excludeFromExport = true;
       restoring.current = true; // 拖曳過程不要記 undo
       canvas.add(obj);
       restoring.current = false;
-      drawing = { obj, x0: p.x, y0: p.y, box: dragBox(p.x, p.y, p) };
+      drawing = { obj, x0: p.x, y0: p.y, box: dragBox(p.x, p.y, p), last: p };
     });
-    canvas.on("mouse:move", (opt) => {
-      if (erasing) return eraseAt(opt);
+    /** 拉到 p：按住 Shift 時畫正的（正方形、正圓、正三角形、正多邊形、水平／垂直／45° 的線；SPEC §11.2.4） */
+    const dragTo = (p: { x: number; y: number }, shift: boolean) => {
       if (!drawing) return;
-      const p = pt(opt);
+      drawing.last = p;
       const { obj, x0, y0 } = drawing;
-      const box = (drawing.box = dragBox(x0, y0, p));
-      if (obj instanceof Line) obj.set({ x2: p.x, y2: p.y });
+      const q = shift ? constrainPoint(toolRef.current as DragTool, sidesRef.current, x0, y0, p) : p;
+      const box = (drawing.box = dragBox(x0, y0, q));
+      if (obj instanceof Line) obj.set({ x2: q.x, y2: q.y });
       else if (obj instanceof Ellipse) obj.set({ left: box.left, top: box.top, rx: box.width / 2, ry: box.height / 2 });
       else if (obj instanceof Polygon) updatePolyPreview(obj, "polygon", sidesRef.current, box);
       else obj.set(box);
       obj.setCoords();
       canvas.requestRenderAll();
+    };
+    canvas.on("mouse:move", (opt) => {
+      if (erasing) return eraseAt(opt);
+      if (!drawing) return;
+      dragTo(pt(opt), !!(opt.e as MouseEvent).shiftKey);
     });
+    // 拉到一半按下或放開 Shift：立刻照新的樣子重畫（不用等滑鼠動）。照 shiftKey：兩個 Shift 都按著、放開一個時還算按著
+    const onShiftKey = (e: KeyboardEvent) => {
+      if (e.key === "Shift" && drawing) dragTo(drawing.last, e.shiftKey);
+    };
+    window.addEventListener("keydown", onShiftKey);
+    window.addEventListener("keyup", onShiftKey);
     canvas.on("mouse:up", () => {
       if (erasing) {
         const { removed, deferred } = erasing;
@@ -983,6 +1006,9 @@ export default function FigureEditor(props: FigureEditorProps) {
         obj.set(closedStyle);
         if (obj instanceof Rect) addSlantControl(obj);
       }
+      // 目前的線型（曲環的預覽是細虛線，做出來的圖形照目前的線型）
+      created.set({ strokeDashArray: null });
+      applyDash([created], s.dash);
       canvas.add(created);
       // 畫完一個形狀就回到「選取」並選中它（同 Excalidraw / PowerPoint），
       // 這樣接著按住它是移動，而不是又畫出一個新的形狀。
@@ -1092,6 +1118,8 @@ export default function FigureEditor(props: FigureEditorProps) {
       canvas.upperCanvasEl.removeEventListener("pointermove", onPointer, true);
       window.removeEventListener("paste", onPaste);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onShiftKey);
+      window.removeEventListener("keyup", onShiftKey);
       aiAbort.current?.abort(); // 關掉視窗：還沒完成的 AI 產圖／美化一併取消
       void canvas.dispose();
       canvasRef.current = null;
@@ -1164,6 +1192,32 @@ export default function FigureEditor(props: FigureEditorProps) {
     setOutline(on);
     const canvas = canvasRef.current;
     if (canvas && applyOutline(canvas.getActiveObjects(), on, color)) changedStyle(canvas);
+  };
+
+  // ---- 線型、線寬（SPEC §11.2.4）：有選到圖形就改它們（虛線照新的線寬重算），也記成之後畫的圖形的設定 ----
+  const shownDash = sel?.stroke?.dash ?? dash;
+  const shownWidth = sel?.stroke?.width ?? width;
+  const widthOptions = [1, 2, 3, 5, 8, 12].includes(shownWidth) ? [1, 2, 3, 5, 8, 12] : [...[1, 2, 3, 5, 8, 12], shownWidth].sort((a, b) => a - b);
+  const pickDash = (k: DashKind) => {
+    setDash(k);
+    const canvas = canvasRef.current;
+    if (canvas && applyDash(canvas.getActiveObjects(), k)) changedStyle(canvas);
+  };
+  const pickWidth = (w: number) => {
+    setWidth(w);
+    const canvas = canvasRef.current;
+    if (!canvas || !applyWidth(canvas.getActiveObjects(), w)) return;
+    const active = canvas.getActiveObject();
+    if (active instanceof ActiveSelection) active.triggerLayout(); // 多選的外框跟著線寬
+    active?.setCoords();
+    changedStyle(canvas);
+  };
+  /** 變正（選取工具列；只選一個圖形時）：一個復原步驟，本來就是正的不記 */
+  const pickRegular = (a: RegularAction) => {
+    const canvas = canvasRef.current;
+    const o = canvas?.getActiveObject();
+    if (!canvas || !o || !regularize(o, a)) return;
+    changedStyle(canvas);
   };
 
   // ---- 文字的字級與方框（SPEC §11）：有選到文字就改它們（多選一次改全部），也記成之後放的文字的設定 ----
@@ -1682,13 +1736,13 @@ export default function FigureEditor(props: FigureEditorProps) {
           {toolBtn("select", "↖ 選取", "選取、移動；在空白處拖曳可以拉框多選")}
           {toolBtn("pen", "✎ 筆", "手繪（觸控筆會跟著壓力變粗細）")}
           {toolBtn("eraser", "🧽 擦掉", "擦掉：碰到的筆跡、圖形、文字整個刪掉（按 ↶ 可以復原）")}
-          {toolBtn("line", "╱ 線", "線：畫好後可以加點變成折線、加箭頭、改成曲線")}
+          {toolBtn("line", "╱ 線", "線：畫好後可以加點變成折線、加箭頭、改成曲線；按住 Shift 只能水平、垂直或 45°")}
           {toolBtn("arrow", "➝ 箭頭", "箭頭（線＋終點箭頭）")}
           {toolBtn("curve", "〰 曲線", "曲線：平滑通過每一個點；3 個點時可以改成正圓弧")}
-          {toolBtn("rect", "▭ 矩形", "矩形：上邊的小菱形左右拖曳可以變成平行四邊形")}
-          {toolBtn("ellipse", "◯ 圓", "圓／橢圓")}
-          {toolBtn("triangle", "△ 三角形", "三角形：三個頂點都可以拖曳")}
-          {toolBtn("polygon", "⬠ 多邊形", "多邊形：先選邊數，拉框畫出正多邊形，再拖曳頂點；每一邊都可以改成曲線")}
+          {toolBtn("rect", "▭ 矩形", "矩形：上邊的小菱形左右拖曳可以變成平行四邊形；按住 Shift 畫正方形")}
+          {toolBtn("ellipse", "◯ 圓", "圓／橢圓；按住 Shift 畫正圓")}
+          {toolBtn("triangle", "△ 三角形", "三角形：三個頂點都可以拖曳；按住 Shift 畫正三角形")}
+          {toolBtn("polygon", "⬠ 多邊形", "多邊形：先選邊數，拉框畫出多邊形（按住 Shift 是正多邊形），再拖曳頂點；每一邊都可以改成曲線")}
           {tool === "polygon" && (
             <select value={sides} onChange={(e) => setSides(Number(e.target.value))} aria-label="多邊形的邊數" title="多邊形的邊數">
               {Array.from({ length: 9 }, (_, i) => i + 4).map((n) => (
@@ -1736,13 +1790,14 @@ export default function FigureEditor(props: FigureEditorProps) {
           {COLORS.map((c) => (
             <button key={c} type="button" className={`fe-swatch ${color === c ? "on" : ""}`} style={{ background: c }} onClick={() => applyColor(c)} aria-label={`顏色 ${c}`} />
           ))}
-          <select value={width} onChange={(e) => setWidth(Number(e.target.value))} aria-label="線寬">
-            {[1, 2, 3, 5, 8, 12].map((w) => (
+          <select value={shownWidth} onChange={(e) => pickWidth(Number(e.target.value))} aria-label="線寬" title="線寬：有選到圖形時改它們">
+            {widthOptions.map((w) => (
               <option key={w} value={w}>
                 線寬 {w}
               </option>
             ))}
           </select>
+          <LineStyleControls dash={shownDash} onDash={pickDash} />
         </div>
         <FillControls className="fe-group" colors={COLORS} fill={shownFill} alpha={shownAlpha} outline={shownOutline} onFill={pickFill} onAlpha={pickAlpha} onOutline={pickOutline} />
         {(tool === "text" || activeTexts.length > 0) && (
@@ -1810,6 +1865,7 @@ export default function FigureEditor(props: FigureEditorProps) {
         onFront={() => reorder("front")}
         onBack={() => reorder("back")}
         onCrop={startCrop}
+        onRegular={pickRegular}
         poly={polyActions}
       />
       {/* 畫布區：佔滿視窗剩下的高度；放大後在 host 裡捲動，「AI 產圖中」蓋住看得到的範圍 */}
@@ -1819,7 +1875,7 @@ export default function FigureEditor(props: FigureEditorProps) {
         </div>
         {busy && <div className="fe-busy">{busy}</div>}
       </div>
-      <p className="fe-hint">提示：雙擊公式、坐標軸、科學繪圖可以重新設定；線與多邊形在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；可以直接貼上（Ctrl/⌘+V）圖片。</p>
+      <p className="fe-hint">提示：雙擊公式、坐標軸、科學繪圖可以重新設定；線與多邊形在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；按住 Shift 拉出正方形、正圓、正三角形、正多邊形和水平、垂直、45° 的線；可以直接貼上（Ctrl/⌘+V）圖片。</p>
 
       {error && (
         <div className="fe-error" role="alert">

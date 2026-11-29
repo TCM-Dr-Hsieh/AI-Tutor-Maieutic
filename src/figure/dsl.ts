@@ -16,6 +16,7 @@ import { compile } from "mathjs";
 import { texHasError, texToSvg } from "./tex";
 import { endDirections, normalizePath, pathD as mixedPathD, type JoinKind, type MixedPath, type SegKind } from "./curves";
 import { resolveColor } from "./palette";
+import { dashArray } from "./dash";
 import { textAdvance } from "./measure";
 import { parseGradients, type GradientMap } from "./gradient";
 import { svgPaints, type PaintContext } from "./visible";
@@ -53,7 +54,8 @@ export interface Style {
   /** 線（框線）的顏色；"none" 不畫框線（只留填色）。可以用色票名稱（palette.ts） */
   color?: string;
   width?: number;
-  dashed?: boolean;
+  /** 虛線：true 或 "short" 是短虛線，"long" 是長虛線（長度跟著線寬；SPEC §11.2.4） */
+  dashed?: boolean | "short" | "long";
   /** 填色：顏色或漸層 */
   fill?: string | Gradient;
   /** 只有填色的透明度（0～1）；opacity 是整個元素 */
@@ -96,6 +98,8 @@ export type FigureElement = (
   | { type: "function"; expr: string; domain?: [number, number]; label?: string; samples?: number; style?: Style }
   | { type: "text"; at: Pt; text: string; size?: number; anchor?: "start" | "middle" | "end"; style?: Style; box?: boolean; boxFill?: string }
   | { type: "rect"; from: Pt; to: Pt; style?: Style }
+  // 正多邊形（SPEC §11.2.4）：畫的時候換成同樣頂點的 polygon
+  | ({ type: "regular"; sides: number; center: Pt; radius?: number; side?: number; rotate?: number; names?: string[]; label?: string; style?: Style } & MixedOpt)
   | { type: "point3d"; at: Pt3; name?: string; label?: string; labelPos?: Dir; hidden?: boolean; style?: Style }
   | { type: "segment3d"; from: Pt3; to: Pt3; arrow?: "none" | "end" | "start" | "both"; label?: string; style?: Style }
   | { type: "polygon3d"; points: Pt3[]; style?: Style }
@@ -226,6 +230,7 @@ export function renderFigure(specIn: FigureSpec, opts: RenderOptions = {}): Rend
   const warnings: string[] = [];
   /** 式子的額外變數（動畫的時間與常數）；元素自己的變數（x、y、參數式的 t）優先 */
   const ex = opts.scope ?? {};
+  // 顏色、虛線先處理：提醒寫的是 AI 寫的元素（regular 還沒換成 polygon；第 1 輪複查）
   const spec: FigureSpec = resolveSpecColors({ ...specIn, elements: Array.isArray(specIn?.elements) ? specIn.elements : [] }, warnings);
   if (!Array.isArray(specIn?.elements)) warnings.push("spec.elements 必須是陣列");
   const W = clamp(spec.width ?? 480, 160, 1200);
@@ -278,6 +283,11 @@ export function renderFigure(specIn: FigureSpec, opts: RenderOptions = {}): Rend
       named.set(el.name, proj3(el.at));
     }
   }
+  // 正多邊形換成 polygon（序號不變）：中心可以用命名的點，3D 點用投影的位置（和圓一樣；另一個 AI 複查），
+  // 頂點的名稱加進命名點（和已經用過的名稱重複時不用、提醒）
+  const regular = expandRegular(spec.elements, warnings, named);
+  spec.elements = regular.elements;
+  for (const [name, at] of regular.names) named.set(name, at);
   const resolve = (p: Pt | undefined, ctx: string): Vec2 | null => {
     if (isVec2(p)) return p;
     if (typeof p === "string" && named.has(p)) return named.get(p)!;
@@ -967,7 +977,7 @@ function gradientPaint(g: Gradient, id: string, defs: string[]): string {
 }
 
 /** 可以用漸層填色的元素（其他元素給了漸層時改用第一個顏色） */
-const GRADIENT_TYPES = new Set(["polygon", "polygon3d", "circle", "ellipse", "rect"]);
+const GRADIENT_TYPES = new Set(["polygon", "polygon3d", "regular", "circle", "ellipse", "rect"]);
 
 /** 色票名稱換成色碼（背景、每個元素的線色、填色、漸層的顏色）；不改原本的 spec */
 function resolveSpecColors(spec: FigureSpec, warnings: string[]): FigureSpec {
@@ -984,6 +994,17 @@ function resolveSpecColors(spec: FigureSpec, warnings: string[]): FigureSpec {
     const s: Style = { ...style };
     const at = `elements[${i}]（${el.type}）`;
     if (typeof s.color === "string") s.color = color(s.color, `${at}.style.color`);
+    // 虛線：false、null、0、""、"solid"、"none"、"false" 是實線；"true" 是短虛線；"short"、"long" 大小寫不拘；其他不認得的提醒、改用短虛線（第 1、2 輪複查）
+    if (s.dashed !== undefined && s.dashed !== true) {
+      const d: unknown = typeof s.dashed === "string" ? s.dashed.trim().toLowerCase() : s.dashed;
+      if (d === false || d === null || d === 0 || d === "" || d === "solid" || d === "none" || d === "false") s.dashed = false;
+      else if (d === "true") s.dashed = "short";
+      else if (d === "short" || d === "long") s.dashed = d;
+      else {
+        warnings.push(`${at}.style.dashed：「${String(s.dashed)}」不認得，改用短虛線（true 或 "short" 是短虛線，"long" 是長虛線，false 是實線）`);
+        s.dashed = "short";
+      }
+    }
     if (typeof s.fill === "string") s.fill = color(s.fill, `${at}.style.fill`);
     else if (s.fill && typeof s.fill === "object") {
       // 漸層的色標不能用 none（瀏覽器會畫成黑色）：none 當作 transparent，和公式的處理一樣（第 8 輪審查）
@@ -993,7 +1014,7 @@ function resolveSpecColors(spec: FigureSpec, warnings: string[]): FigureSpec {
         .map((c) => (c.trim().toLowerCase() === "none" ? "transparent" : c));
       if (GRADIENT_TYPES.has(el.type)) s.fill = { ...s.fill, colors };
       else {
-        warnings.push(`elements[${i}]（${el.type}）：漸層只能用在封閉圖形（polygon、circle、ellipse、rect），這裡改用第一個顏色`);
+        warnings.push(`elements[${i}]（${el.type}）：漸層只能用在封閉圖形（polygon、regular、circle、ellipse、rect），這裡改用第一個顏色`);
         s.fill = colors[0];
       }
     }
@@ -1005,9 +1026,58 @@ function resolveSpecColors(spec: FigureSpec, warnings: string[]): FigureSpec {
 function strokeAttrs(style: Style | undefined): string {
   const color = style?.color ?? INK;
   const width = style?.width ?? 1.8;
-  const dash = style?.dashed ? ` stroke-dasharray="6 4"` : "";
+  // 虛線的長度跟著線寬，和圖案視窗一樣（圖形畫在線頭是圓的那一組裡：BODY_STYLE）
+  const d = style?.dashed ? dashArray(style.dashed === "long" ? "long" : "short", width, true) : null;
+  const dash = d ? ` stroke-dasharray="${d.join(" ")}"` : "";
   return `stroke="${esc(color)}" stroke-width="${fmt(width)}"${dash}`;
 }
+
+/**
+ * 正多邊形 regular（SPEC §11.2.4）換成同樣頂點的 polygon（序號不變），names 是頂點的名稱。
+ * 沒有 rotate 時底邊水平；頂點從底邊的左端開始逆時針排。radius 是外接圓半徑、side 是邊長（兩個都給時用 side）。
+ * 寫錯時換成沒有點的 polygon（不畫）並提醒 AI。
+ * known：已經命名的點（2D 點、3D 點的投影）：center 可以用，頂點的名稱和它們重複時不用（第 1 輪複查：3D 點也算）
+ */
+function expandRegular(elements: FigureElement[], warnings: string[], known: ReadonlyMap<string, Vec2>): { elements: FigureElement[]; names: Map<string, Vec2> } {
+  const names = new Map<string, Vec2>();
+  const positive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
+  const out = elements.map((el, i) => {
+    if (!el || typeof el !== "object" || el.type !== "regular") return el;
+    const at = `elements[${i}]（regular）`;
+    const { sides, center, radius, side, rotate, names: vertexNames, ...rest } = el;
+    const polygon = (pts: Vec2[]) => ({ ...rest, type: "polygon", points: pts }) as FigureElement;
+    if (!Number.isInteger(sides) || sides < 3 || sides > 12) {
+      warnings.push(`${at}：sides 要是 3～12 的整數（邊數）`);
+      return polygon([]);
+    }
+    const c = isVec2(center) ? center : typeof center === "string" ? (known.get(center) ?? names.get(center)) : undefined;
+    if (!c) {
+      warnings.push(`${at}：找不到中心 ${JSON.stringify(center)}（請用 [x, y] 或已命名的點）`);
+      return polygon([]);
+    }
+    if (side != null && radius != null) warnings.push(`${at}：radius 和 side 只要給一個，這裡用 side（邊長）`);
+    const r = side != null ? (positive(side) ? side / (2 * Math.sin(Math.PI / sides)) : NaN) : positive(radius) ? radius : NaN;
+    if (!Number.isFinite(r)) {
+      warnings.push(`${at}：要給正數的 radius（外接圓半徑）或 side（邊長）`);
+      return polygon([]);
+    }
+    const rot = ((Number(rotate) || 0) * Math.PI) / 180;
+    const pts = Array.from({ length: sides }, (_, k): Vec2 => {
+      const a = -Math.PI / 2 - Math.PI / sides + (2 * Math.PI * k) / sides + rot;
+      return [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)];
+    });
+    if (Array.isArray(vertexNames)) {
+      vertexNames.slice(0, sides).forEach((name, k) => {
+        if (typeof name !== "string" || !name) return;
+        if (known.has(name) || names.has(name)) warnings.push(`${at}：點的名稱「${name}」已經用過，這個頂點不再用這個名稱`);
+        else names.set(name, pts[k]);
+      });
+    }
+    return polygon(pts);
+  });
+  return { elements: out, names };
+}
+
 
 /** 不等式區域、曲面的 style.opacity 是填色的透明度（各自處理），不套在整個元素上 */
 const OWN_OPACITY_TYPES = new Set(["inequality", "surface"]);
@@ -1324,11 +1394,12 @@ export const FIGURE_DSL_GUIDE = `繪圖 spec（JSON）規則：
   - {type:"function", expr:"-(x+5)^2-20", domain:[-10,0], label:"$y=f(x)$"}（mathjs 語法：^ 次方、sqrt()、sin()）
   - {type:"text", at:[x,y], text:"文字或 $LaTeX$", size?:15, anchor?:"start|middle|end", box?:true（字的外面圍一個方框，框線用文字的顏色）, boxFill?:"#fef3c7"（方框的底色）}
   - {type:"rect", from:[x1,y1], to:[x2,y2]}
+  - 正多邊形：{type:"regular", sides:3（3～12）, center:[x,y], side:2（邊長）或 radius:1（外接圓半徑）, rotate?:0（度，逆時針；沒給時底邊水平）, names?:["A","B","C"]（頂點從底邊左端逆時針命名，之後可以引用）, label?, style?}；正三角形、正方形、正六邊形用它，不用自己算頂點
   - x = g(y)：{type:"xfunction", expr:"y^2-4", domain?:[yMin,yMax]}
   - 方程式（隱函數）：{type:"implicit", expr:"x^2+y^2=4"}（圓、橢圓、雙曲線等；需要給 view）
   - 不等式區域（交集塗色；< > 的邊界畫虛線、≤ ≥ 畫實線）：{type:"inequality", exprs:["x+y<=4","y>=0","x>=0"], label?:"可行解"}（需要給 view）
   - 參數式：{type:"parametric", x:"cos(t)", y:"sin(t)", t:[0, 2*pi]}
-- style: {color:"blue-6", width:2, dashed:true, fill:"yellow-2", fillOpacity:0.5（只有填色透明）, opacity:0.5（整個元素透明）}；color:"none" 不畫框線（只留填色）。
+- style: {color:"blue-6", width:2, dashed:true（短虛線；"long" 是長虛線）, fill:"yellow-2", fillOpacity:0.5（只有填色透明）, opacity:0.5（整個元素透明）}；color:"none" 不畫框線（只留填色）。
 - 顏色：任何色碼（#2563eb）都可以，也可以用色票：紅 red、橘 orange、黃 yellow、綠 green、青 teal、藍 blue、靛 indigo、紫 purple、粉 pink、灰 gray，各 7 階，寫成 "blue-1"（最淡）～"blue-7"（最深）或 "藍1"～"藍7"；另有 black、white。
 - 文字中 $...$ 會用 LaTeX 渲染，支援 \\ce{} 化學式；一般中文直接寫。
 - 進階功能用之前先呼叫 read_tool_guide(["figure"]) 讀「進階繪圖指引」（沒讀過時 draw_figure 會先回傳指引、這次不畫）：3D（axes3d、view3d、point3d、segment3d、polygon3d、surface、curve3d）、混合曲線（polygon、polyline 的 curve、corners、smooth、arc：細胞、透鏡、愛心、彎的箭頭）、漸層填色與配色原則。指引裡也有力圖、電路、光路、數線、尺規作圖、統計圖、生物輪廓的畫法。

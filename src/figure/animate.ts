@@ -209,8 +209,8 @@ export class Evaluator {
 }
 
 const POINT_KEYS = ["at", "from", "to", "center", "vertex"] as const;
-// 橢圓的 rx、ry、rotate 也可以寫成 t 的式子（混合環、混合線的點在 points 裡，和多邊形一樣）
-const NUMBER_KEYS = ["radius", "start", "end", "size", "opacity", "rx", "ry", "rotate"] as const;
+// 橢圓的 rx、ry、rotate、正多邊形的 side 也可以寫成 t 的式子（混合環、混合線的點在 points 裡，和多邊形一樣）
+const NUMBER_KEYS = ["radius", "side", "start", "end", "size", "opacity", "rx", "ry", "rotate"] as const;
 const CURVE_TYPES = new Set(["function", "parametric", "curve3d"]);
 
 /** 元素有沒有用到時間（只用來決定曲線預設的取樣點數；多估沒關係） */
