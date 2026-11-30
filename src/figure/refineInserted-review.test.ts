@@ -464,10 +464,11 @@ describe("[P2] 圖案視窗：刪圖後才收到 AI 的回覆，結果不放上�
 
   it("圖案視窗：送出產圖前、換上去前都看原圖還在不在；不在就說明原因、不放", () => {
     const src = readFileSync("src/figure/FigureEditor.tsx", "utf8");
-    const run = src.match(/const runRefine = async[\s\S]*?\n  \};/)![0];
-    expect(run).toMatch(/if \(!stillOnCanvas\(canvas, target\)\) \{\s+setError\(REFINE_TARGET_GONE\);[\s\S]*?const img = await props\.ai\.generate\(prompt, reference, signal\);/);
+    const run = src.match(/const runRefineNow = async[\s\S]*?\n  \};/)![0];
+    // 被復原換掉的說明按了復原（子 agent 第三輪複查）
+    expect(run).toMatch(/if \(!stillOnCanvas\(canvas, target\)\) \{\s+setError\(historyGen\.current !== genAtStart \? UNDO_DROPPED : REFINE_TARGET_GONE\);[\s\S]*?const img = await props\.ai\.generate\(prompt, reference, signal\);/);
     // 只關微調開始時的那一次面板（第 4、5 次複查；行為測試在 figureEditorPanels.test.ts）
-    expect(run).toMatch(/if \(placed\.result !== "placed"\) \{[\s\S]*?if \(placed\.result === "gone"\) \{\s+setError\(REFINE_TARGET_GONE\);\s+closeAiPanel\(myPanel\);\s+\}\s+return;\s+\}/);
+    expect(run).toMatch(/if \(placed\.result !== "placed"\) \{[\s\S]*?if \(placed\.result === "gone"\) \{[\s\S]*?setError\(historyGen\.current !== genAtStart \? UNDO_DROPPED : REFINE_TARGET_GONE\);\s+closeAiPanel\(myPanel\);\s+\}\s+return;\s+\}/);
     // closePanel() 只在開始前（還沒等任何東西、開著的就是這個面板）；等過 AI 之後只關自己那一次
     const afterFirstAwait = run.slice(run.indexOf("await "));
     expect(afterFirstAwait).not.toContain("closePanel()");
@@ -535,16 +536,24 @@ describe("[P3] 圖案視窗：按取消之後，載入比較慢的結果不換�
 
   it("圖案視窗：載入完才看取消、畫布；AI 產圖、AI 美化的結果也一樣（addImageUrl 載入完再看）", () => {
     const src = readFileSync("src/figure/FigureEditor.tsx", "utf8");
-    expect(src).toMatch(/const placed = await placeRefinedImage\(\{\s+canvas,\s+target,\s+load: \(\) => FabricImage\.fromURL\(img\.dataUrl\),\s+stillValid: \(\) => !signal\.aborted && canvasRef\.current === canvas,/);
-    expect(src).toMatch(/const img = await FabricImage\.fromURL\(url\);\s+if \(opts\.signal\?\.aborted \|\| canvasRef\.current !== canvas\) return false;/);
-    expect(src).toContain('if (!(await addImageUrl(img.dataUrl, { kind: "ai", prompt }, { signal }))) return;');
+    // 載入也帶著停止訊號（2026-11-30 另一個 AI 第 17 次複查）
+    // 換上去之前先等畫布準備好（SPEC §11.2.6）
+    expect(src).toMatch(/const placed = await placeRefinedImage\(\{\s+canvas,\s+target,\s+(\/\/[^\n]*\n\s+)*load: async \(\) => \{\s+const next = await FabricImage\.fromURL\(img\.dataUrl, \{ signal \}\);\s+await whenReady\(\);\s+return next;\s+\},\s+stillValid: \(\) => !signal\.aborted && canvasRef\.current === canvas,/);
+    // 載入完再看一次（2026-11-30 另一個 AI 第 7 次複查：也看載入的時候有沒有按過復原、重做）
+    // 停止訊號也交給載入、取消之後的錯誤不算失敗（2026-11-30 另一個 AI 第 16 次複查）
+    // 先等畫布準備好，再看還算不算數：視窗沒關、沒按過復原重做（settleEdit）、沒按取消（SPEC §11.2.6）
+    expect(src).toMatch(/img = await FabricImage\.fromURL\(url, \{ signal: opts\.signal \}\);\s+\} catch \(e\) \{\s+if \(opts\.signal\?\.aborted\) return false;\s+throw e;\s+\}\s+if \(!\(await settleEdit\(ticket, opts\.keepAfterUndo\)\) \|\| opts\.signal\?\.aborted\) \{[\s\S]*?return false;\s+\}/);
+    // ✨ AI 產圖、🪄 AI 美化的結果按了復原也照樣放上去（keepAfterUndo；2026-11-30 使用者同意）
+    expect(src).toMatch(/const settleEdit = async \(t: EditTicket, keepAfterUndo = false\): Promise<boolean> => \{\s+await whenReady\(\);\s+return canvasRef\.current === t\.canvas && \(keepAfterUndo \|\| t\.gen === historyGen\.current\);\s+\};/);
+    // 美化的新圖一放上去就在最底層（2026-11-30 另一個 AI 第 12 次複查）
+    expect(src).toContain('if (!(await addImageUrl(img.dataUrl, { kind: "ai", prompt }, { signal, back: mode === "beautify", keepAfterUndo: true, beforePlace }))) return;');
   });
 });
 
 describe("[P3] 沒有金鑰時，圖案視窗的微調說明原因", () => {
   it("和 ✨ AI 產圖一樣提示先設定金鑰；沒有產圖模型也說明（結構檢查：圖案視窗要真的畫布）", () => {
     const src = readFileSync("src/figure/FigureEditor.tsx", "utf8");
-    const run = src.match(/const runRefine = async[\s\S]*?\n  \};/)![0];
+    const run = src.match(/const runRefineNow = async[\s\S]*?\n  \};/)![0];
     expect(run).toMatch(/if \(!props\.ai\) \{\s+setError\("請先在「設定」輸入 API 金鑰，才能使用 AI 微調。"\);\s+return;\s+\}/);
     // 原因照 FigureAi 給的說（產圖服務還沒同意、沒有產圖模型；複查 P3）
     expect(run).toMatch(/if \(!props\.ai\.canGenerate\) \{\s+setError\(`不能 AI 微調。\$\{props\.ai\.cannotGenerate \?\? NO_IMAGE_TEXT\}`\);/);

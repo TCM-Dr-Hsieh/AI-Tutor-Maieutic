@@ -23,7 +23,8 @@ import FillControls from "./FillControls";
 import { applyDash, applyWidth, dashArray, strokeState, type DashKind } from "./lineStyle";
 import LineStyleControls from "./LineStyleControls";
 import { regularActions, regularize, type RegularAction } from "./regularize";
-import { bakeTextScaleOnResize, BOX_FILLS, clampTextSize, isText, setTextSize, sharedTextBox, sharedTextSize, TEXT_FONT, TEXT_SIZE_RANGE, TEXT_SIZES, upgradeTextObjects, WbText } from "./textBox";
+import { NUDGE_MERGE_MS, nudgeDelta, nudgeSelection, typingTarget } from "./nudge";
+import { bakeTextScale, bakeTextScaleOnResize, BOX_FILLS, clampTextSize, isText, setTextSize, sharedTextBox, sharedTextSize, TEXT_FONT, TEXT_SIZE_RANGE, TEXT_SIZES, upgradeTextObjects, WbText } from "./textBox";
 import SciencePanel from "./SciencePanel";
 import DslPanel from "./DslPanel";
 import { renderFigure, type FigureSpec } from "./dsl";
@@ -34,22 +35,77 @@ import { baseImageOf, coverFit } from "./imageFigure";
 import { PressureBrush, type PenProbe } from "./pressureBrush";
 import { pageFigure } from "../pdf/pageFigure";
 import { placeRefinedImage, selectionAfterSwap, stillOnCanvas } from "./swapImage";
+import { cloneParts, DecodedImages, imageSrcs, sceneLoader } from "./sceneLoad";
 import type { TranscribeContext } from "../pdf/transcribe";
 
 /** 微調等 AI 的時候原圖刪掉了 */
 const REFINE_TARGET_GONE = "原本的圖在等 AI 的時候刪掉了，微調的結果沒有放上去。";
+/** 插入、貼上的圖片讀不進來（另一個 AI 第 8 次複查：原本什麼都沒說） */
+const IMAGE_FAILED = "這張圖片讀不進來，沒有放上畫布（檔案可能損壞，或不是支援的圖片格式）。";
+/** 存檔時有還沒完成的動作失敗了：不存、留在視窗（另一個 AI 第 8 次複查：原本存成少了那張圖、視窗就關了） */
+const SAVE_BLOCKED = "剛剛的動作沒有完成（插入的圖片讀不進來，貼上、剪下、復原、重做、AI 產圖、微調失敗，或重新編輯的沒有換上去），所以還沒存檔。畫布上是目前的樣子，確認後再按一次「完成並存檔」。";
+/** 存檔等的時候失敗的那個動作有自己的說明：接在後面（另一個 AI 第 18 次複查：打開舊圖時讀不進來的說明原本會被蓋掉） */
+const SAVE_BLOCKED_TAIL = "所以還沒存檔。畫布上是目前的樣子，確認後再按一次「完成並存檔」。";
+/** 復原、重做載入失敗：畫面和復原紀錄都還是原本的（另一個 AI 第 9 次複查：原本沒有提示，存檔還存成復原之前的圖） */
+const HISTORY_FAILED = "復原（或重做）沒有完成：有東西讀不進來。畫面和復原紀錄都還是原本的樣子，可以再試一次。";
+/**
+ * 現在的說明是「復原沒有完成」（後面可能接著別的說明，例如 AI 的結果照樣放上去了）：之後的說明不蓋掉它
+ * （另一個 AI 第 23～25 次複查：原本只認原本那一句，接上別的說明之後就認不出來，被之後才作廢的公式蓋掉）
+ */
+const showsHistoryFailure = (shown: string | null): boolean => !!shown?.startsWith(HISTORY_FAILED);
+/** 剪下、複製、貼上、再製的複製有東西讀不進來：畫布和剪貼簿都不變（另一個 AI 第 10 次複查：原本剪下把原圖刪了、剪貼簿裡卻沒有它） */
+const COPY_FAILED = "剪下、複製、貼上或再製沒有完成：有東西讀不進來（例如損壞的圖片）。畫布和剪貼簿都沒有改變，可以再試一次。";
+/** 打開舊圖時有東西讀不進來（另一個 AI 第 10 次複查：原本什麼都沒說，一存檔就不見了） */
+const loadMissingText = (n: number) =>
+  `有 ${n} 個東西讀不進來（例如損壞的圖片），沒有放上畫布。現在存檔會存成少了它們的樣子；不想這樣就按「取消」，原本的圖不會變。`;
+/** 重新編輯公式、坐標軸、科學繪圖：換的時候原本那一個已經不在畫布上（另一個 AI 第 14 次複查：原本當成新的再放一個，兩個重疊） */
+const REPLACE_TARGET_GONE = "這次的修改沒有放上去：要換掉的那一個（公式、坐標軸或科學繪圖）在修改的時候已經不在畫布上了（刪掉了，或畫面重新載入過）。請再按兩下它重新編輯。";
+/** 公式、坐標軸、科學繪圖放不上畫布（產生的圖讀不進來）：面板留著可以再試（另一個 AI 第 16 次複查：原本沒有說明） */
+const PLACE_FAILED = "沒有放上畫布：產生出來的圖讀不進來。面板還開著，可以再按一次「放到畫布」。";
+/** 晚一點才完成的動作，這段時間按了復原、重做：不放上去（SPEC §11.2.6），說明（子 agent 複查：原本什麼都沒說） */
+const UNDO_DROPPED = "剛剛按了復原（或重做），所以這次的結果沒有放上去；需要的話再做一次。";
+/**
+ * ✨ AI 產圖、🪄 AI 美化的結果在按了復原、重做之後才回來：照樣放上去，說明（SPEC §11.2.6；2026-11-30 使用者同意：
+ * 付費產生的結果不丟掉）
+ */
+const aiLateText = (mode: "ai" | "beautify", hadRedo: boolean): string | null => {
+  // 只有真的有待重做的步驟才說不能重做；產圖沒有這件事就不用說（另一個 AI 第 23 次複查：原本 ↶ 再 ↷ 重做完了也這樣說）
+  if (mode !== "beautify" && !hadRedo) return null;
+  const head =
+    mode === "beautify"
+      ? "AI 美化的結果在你按了復原（或重做）之後才回來，照樣放上去了。它是照按「產生」時的畫面畫的，可能和現在的畫面不一樣。"
+      : "AI 產圖的結果在你按了復原（或重做）之後才回來，照樣放上去了。";
+  return `${head}${hadRedo ? "算新的一步：剛剛復原的步驟不能再按 ↷ 重做。" : ""}不要這張圖可以按 ↶。`;
+};
 /** 裁切視窗開著的時候，那張圖被換掉了 */
 const CROP_TARGET_GONE = "這次的裁切沒有套用：要裁切的那張圖在裁切的時候已經換成 AI 微調的結果（或不在畫布上了）。請選新的圖，再按一次「⬚ 裁切」。";
 
-FabricObject.customProperties = ["wbData"];
+/**
+ * wbId：圖案視窗給每個物件的穩定編號（放上畫布時給；跟著存進復原紀錄、圖檔）。復原只沿用編號和內容都一樣的物件
+ * （SPEC §11.2.6；另一個 AI 第 21 次複查：原本只比內容，兩個一模一樣的物件會對錯）
+ */
+FabricObject.customProperties = ["wbData", "wbId"];
+let wbIdSeq = 0;
+/** 新的物件編號（這個 App 開著時不會重複） */
+const newWbId = (): string => `o${Date.now().toString(36)}${(++wbIdSeq).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 type Tool = "select" | "pen" | "eraser" | "line" | "arrow" | "curve" | "rect" | "ellipse" | "triangle" | "polygon" | "loop" | "text";
 
 /** 拉框畫出的曲環有幾個點 */
 const LOOP_POINTS = 6;
 
-/** App 自己的剪貼簿（SPEC §11.2）：App 開著時有效，可以從一張圖複製、貼到另一張圖 */
-let clipboard: { obj: FabricObject; pastes: number } | null = null;
+/**
+ * App 自己的剪貼簿（SPEC §11.2）：App 開著時有效，可以從一張圖複製、貼到另一張圖。
+ * 一個物件一份、照畫布上的位置（多選拆開；SPEC §11.2.6）；圖片帶著讀進來的那一份，貼上時不重新解碼
+ */
+let clipboard: { objs: FabricObject[]; pastes: number } | null = null;
+/** 載入超過這麼久才蓋「載入中」、停用工具列：一瞬間就載完的（復原）不會閃（SPEC §11.2.6） */
+const LOADING_UI_DELAY_MS = 100;
+/**
+ * 複製、剪下的編號（App 共用，和剪貼簿一樣）：複製完發現後面又開始了別的複製、剪下（別的圖案視窗也算），這次作廢
+ * （另一個 AI 第 5、6 次複查：原本各視窗自己編號，關掉的視窗晚回來的複製會蓋掉另一個視窗剛剪下的）
+ */
+let copySerial = 0;
 
 /** ai 的 photo：從插入的圖片微調來的，再微調時照插入的圖片處理（SPEC §11.4） */
 type WbData = { kind: "latex"; tex: string } | { kind: "dsl"; spec: FigureSpec; preset: "axes2d" | "axes3d" | "function" | "science" } | { kind: "ai"; prompt: string; photo?: true };
@@ -374,6 +430,9 @@ export default function FigureEditor(props: FigureEditorProps) {
   const [fillAlpha, setFillAlpha] = useState(DEFAULT_FILL_ALPHA);
   const [outline, setOutline] = useState(true);
   const [caption, setCaption] = useState(props.initialCaption ?? "");
+  /** 現在的圖說：存檔要等進行中的動作，等完才讀（另一個 AI 第 9 次複查：原本存的是按下存檔時的圖說） */
+  const captionRef = useRef(caption);
+  captionRef.current = caption;
   /** 存檔時保留整張畫布（預設裁掉空白邊） */
   const [keepFull, setKeepFull] = useState(() => !!initialMeta?.fullCanvas);
   /** 現在的「保留整張畫布」（記復原步驟時馬上要用） */
@@ -383,6 +442,53 @@ export default function FigureEditor(props: FigureEditorProps) {
   const keepFullBeforeResize = useRef<boolean | null>(null);
   /** 正在裁切的圖片 */
   const [cropping, setCropping] = useState<{ img: FabricImage; src: string; size: { width: number; height: number }; initial?: CropRect } | null>(null);
+  /** 裁切視窗開著：方向鍵不移畫布上的東西（SPEC §11.2.5） */
+  const croppingRef = useRef(false);
+  croppingRef.current = !!cropping;
+  /**
+   * 正在用方向鍵連續移動時，這一段自己記的那一步（復原紀錄裡的內容；SPEC §11.2.5）：第一下記一個復原步驟，
+   * 之後 2 秒內的每一下（按住不放的自動重複、連點）更新這一步，但只在復原紀錄最上面還是它的時候（子 agent 複查：
+   * 復原載入中按住時，原本會改到別的步驟）。按別的鍵、點畫布、視窗失去焦點、記下別的步驟、復原、重做時結束（null）
+   */
+  const nudgeEntry = useRef<string | null>(null);
+  /** 上一次用方向鍵移動的時間（Date.now()）：隔超過 NUDGE_MERGE_MS 再按是新的一步 */
+  const nudgeAt = useRef(0);
+  /**
+   * 復原、重做正在載入（還沒載完的次數：按下去就算，還在排隊的也算；只有排隊的復原、重做設定）：這段時間不記新的步驟、不貼上、不刪除。
+   * 按下去就算：復原要到下一個微任務才開始，原本這段空檔裡按的再製照樣開始（另一個 AI 第 5 次複查）。
+   * 不能只看 restoring：貼上、刪除這些一次改好幾個的動作（batch）會把 restoring 設回 false，提早放開保護，
+   * 記下新的一步、清空重做（另一個 AI 第 3 次複查：載完後貼上的消失、刪掉的回來，↷ 看起來可以按卻沒作用）
+   */
+  const historyLoading = useRef(0);
+  /**
+   * 按了幾次復原、重做（按下去就加一，還在排隊的也算）：貼上、再製、剪下要先複製（非同步），
+   * 複製完發現這段時間按過復原、重做，畫布已經換過，就不放上去、不刪除（另一個 AI 第 4 次複查：
+   * 只看 historyLoading 時，復原在複製完之前就載完了，副本照樣放上去、清掉重做）
+   */
+  const historyGen = useRef(0);
+  /**
+   * 還沒完成的剪下、貼上、再製、插入圖片（要先複製、讀檔、載入圖片，非同步）：存檔先等它們完成
+   * （另一個 AI 第 7 次複查：剪下還在複製時按存檔，原本存成剪下之前的圖）
+   */
+  const pendingEdits = useRef(new Set<Promise<unknown>>());
+  /**
+   * 失敗過幾次（剪下、貼上、再製、插入圖片、復原、重做）：存檔開始時記下，等完發現變了就不存。
+   * 失敗的動作已經從 pendingEdits 拿掉，只看等候清單看不到（另一個 AI 第 9 次複查：等待中才加入、比較早失敗的圖片，原本照樣存）
+   */
+  const editFailures = useRef(0);
+  const track = <T,>(p: Promise<T>): Promise<T> => {
+    pendingEdits.current.add(p);
+    void p.then(
+      () => pendingEdits.current.delete(p),
+      () => {
+        editFailures.current++;
+        pendingEdits.current.delete(p);
+      },
+    );
+    return p;
+  };
+  /** 正在存檔（等復原、重做載完的這段時間）：再按「完成並存檔」不處理（另一個 AI 第 3 次複查：原本載完存兩次）；存完就放開 */
+  const savingRef = useRef(false);
   const [sides, setSides] = useState(5);
   const sidesRef = useRef(5);
   sidesRef.current = sides;
@@ -405,6 +511,33 @@ export default function FigureEditor(props: FigureEditorProps) {
   const [panelSeq, setPanelSeq] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * 最近一次失敗的說明，和那時候的失敗次數：存檔被擋下時說的是它（另一個 AI 第 19 次複查：原本比對畫面上的說明，
+   * 重試遇到同樣的錯誤時說明一樣，就換成通用的）
+   */
+  const failureNote = useRef<{ at: number; text: string } | null>(null);
+  /** 已經記過失敗的動作（track 記的）：說明，並記下這次的說明 */
+  const noteFailure = (text: string) => {
+    failureNote.current = { at: editFailures.current, text };
+    setError(text);
+  };
+  /** 記一次失敗並說明 */
+  const failWith = (text: string) => {
+    editFailures.current++;
+    noteFailure(text);
+  };
+  /**
+   * 載入中（打開舊圖；備用路徑要重新讀圖片的復原、重做、兩指縮放的撤回）超過一下子：畫布蓋著「載入中」、
+   * 改畫布和讀畫布的入口停用（SPEC §11.2.6）。按鍵、畫布事件看的是 historyLoading（馬上就準）
+   */
+  const [loadingView, setLoadingView] = useState(false);
+  const ready = !loadingView;
+  /** 載入中（一開始就是）：畫布蓋一層看不見的，擋住 Fabric 自己的筆和拖曳（子 agent 複查：原本前 0.1 秒擋不到） */
+  const [blocking, setBlocking] = useState(false);
+  /** 這個圖案視窗讀進來過的圖片：復原、重做、複製直接用，不重新解碼（SPEC §11.2.6；關窗就放掉） */
+  const [images] = useState(() => new DecodedImages());
+  /** 每一個復原步驟用到的圖片來源（清圖片快取時看） */
+  const historySrcs = useRef(new Map<string, string[]>());
   const [historyInfo, setHistoryInfo] = useState({ canUndo: false, canRedo: false });
   const editingRef = useRef<FabricObject | null>(null);
   const undoStack = useRef<string[]>([]);
@@ -490,13 +623,32 @@ export default function FigureEditor(props: FigureEditorProps) {
   /**
    * 復原步驟記下的內容：圖形加上畫布大小、那時候的「保留整張畫布」；改大小那一步另外記下改之前的勾選
    */
-  const historyJson = (canvas: Canvas) =>
-    JSON.stringify({
+  const historyJson = (canvas: Canvas) => {
+    const json = JSON.stringify({
       ...canvas.toObject(["wbData"]),
       wbSize: sizeRef.current,
       wbKeepFull: keepFullRef.current,
       ...(keepFullBeforeResize.current === null ? {} : { wbKeepFullBefore: keepFullBeforeResize.current }),
     });
+    // 這一步用到哪些圖片：清圖片快取時看（另一個 AI 第 21 次複查）
+    historySrcs.current.set(json, [...imageSrcs(canvas.getObjects())]);
+    return json;
+  };
+  /**
+   * 圖片快取只留畫布上和復原、重做紀錄裡用得到的。不知道某一步用到哪些圖片（不該發生）時這次不清，
+   * 之後要重新讀的照備用路徑讀（SPEC §11.2.6）
+   */
+  const pruneImages = (canvas: Canvas) => {
+    const keep = imageSrcs(canvas.getObjects());
+    const entries = new Set([...undoStack.current, ...redoStack.current]);
+    for (const e of entries) {
+      const srcs = historySrcs.current.get(e);
+      if (!srcs) return;
+      srcs.forEach((s) => keep.add(s));
+    }
+    for (const k of [...historySrcs.current.keys()]) if (!entries.has(k)) historySrcs.current.delete(k);
+    images.retain(keep);
+  };
   /** 復原步驟裡記的勾選 */
   const keepFullIn = (json: string, key: "wbKeepFull" | "wbKeepFullBefore"): boolean | undefined => {
     const v = (JSON.parse(json) as Record<string, unknown>)[key];
@@ -511,7 +663,9 @@ export default function FigureEditor(props: FigureEditorProps) {
     const { wbSize, ...scene } = JSON.parse(json) as Record<string, unknown> & { wbSize?: CanvasSize };
     delete scene.wbKeepFull;
     delete scene.wbKeepFullBefore;
-    await canvas.loadFromJSON(scene);
+    // 圖片用讀進來過的（不重新解碼，SPEC §11.2.6）。有東西讀不進來（備用路徑）：算失敗、畫布不換
+    // （另一個 AI 第 10 次複查：原本少了那張圖照樣算復原成功，存檔就少了它）
+    await sceneLoader.load(canvas, scene, { images, strict: true, alive: () => canvasRef.current === canvas });
     canvas.forEachObject(prepareObject);
     const s = wbSize ?? DEFAULT_CANVAS;
     if (s.width !== sizeRef.current.width || s.height !== sizeRef.current.height) {
@@ -554,6 +708,8 @@ export default function FigureEditor(props: FigureEditorProps) {
     if (import.meta.env.DEV) {
       const dev = ((window as unknown as { __aiTutorDev?: Record<string, unknown> }).__aiTutorDev ??= {});
       dev.figureCanvas = canvas;
+      dev.figureImages = images;
+      dev.figureHistorySrcs = historySrcs.current;
     }
     applyView();
     // 視窗大小變了：符合視窗時重新排（固定倍數時不變）
@@ -585,7 +741,9 @@ export default function FigureEditor(props: FigureEditorProps) {
       const anchor = pending?.anchor.clientX === e.clientX && pending.anchor.clientY === e.clientY ? pending.anchor : sceneAt(e.clientX, e.clientY);
       schedule(clampZoom(currentZoom() * Math.exp(-dy * 0.002), sizeRef.current), anchor);
     };
-    host.addEventListener("wheel", onWheel, { passive: false });
+    // 掛在畫布區（不是只有畫布）：蓋著「載入中」、「AI 產圖中」的時候 Ctrl＋滾輪照樣縮放（子 agent 複查）
+    const stage = host.parentElement ?? host;
+    stage.addEventListener("wheel", onWheel, { passive: false });
 
     /**
      * 兩指縮放（觸控螢幕）：第二根手指放上去就是縮放、移動畫面，之後的手指移動不交給 Fabric；
@@ -614,7 +772,13 @@ export default function FigureEditor(props: FigureEditorProps) {
     const afterDispatch = (e: TouchEvent) => {
       fingerDispatch = false;
       // 沒有變成兩指縮放、手指都放開了：這次的手勢結束
-      if (!pinch && e.touches.length === 0) gesture = null;
+      if (!pinch && e.touches.length === 0) {
+        const ended = gesture;
+        gesture = null;
+        // 單指的操作做完了：補清圖片快取（手指在畫面上時先不清）。兩指縮放的撤回還在做（載入中）：撤回做完會清
+        // （另一個 AI 第 23 次複查：原本只用手指畫時一直不清）
+        if (ended && !historyLoading.current) pruneImages(canvas);
+      }
     };
     let pinch: { dist: number; zoom: number; anchor: ReturnType<typeof sceneAt> } | null = null;
     const touchPair = (t: TouchList) => {
@@ -665,12 +829,20 @@ export default function FigureEditor(props: FigureEditorProps) {
       pinch = null;
       fingerDispatch = true;
       const g = gesture;
-      setTimeout(() => void revertGesture(g), 0);
+      // 撤回要等 Fabric 收尾、可能要讀回原本的畫布：手指一放開就和復原、重做排同一個隊，算「載入中」——
+      // 存檔等撤回完才存（另一個 AI 第 12 次複查），之後按的 ↶ 等撤回完才做，這段時間貼上、刪除、方向鍵都不處理
+      // （第 13 次複查：原本兩個同時載入，晚完成的撤回蓋掉復原、貼上）。
+      // 不作廢已經在進行的貼上、插入圖片：撤回只拿掉手指做的，撤回做完之後才完成的照樣放上去（撤回途中完成的和復原時一樣不放）
+      void enqueueLoad(async () => {
+        await new Promise<void>((r) => setTimeout(r, 0));
+        await revertGesture(g);
+      }, false);
     };
     const revertGesture = async (g: Gesture | null) => {
       if (!g || canvasRef.current !== canvas) return;
       setTool(g.tool);
       if (!g.fingerEntries.size && !g.fingerAdded.length && !g.fingerMoves.length && !g.fingerErased.length) return; // 手指沒有改到東西
+      let reloaded = false;
       if (!g.otherChanges) {
         // 只有手指改了東西：復原、重做紀錄整個換回放下手指之前，畫布回到那時候
         undoStack.current = g.undo;
@@ -678,11 +850,15 @@ export default function FigureEditor(props: FigureEditorProps) {
         restoring.current = true;
         try {
           await loadHistory(canvas, g.undo[g.undo.length - 1]);
+          reloaded = true;
+        } catch {
+          // 有東西讀不進來（畫布沒有換）：改成下面一個一個撤回手指做的，其他的留著（另一個 AI 第 10 次複查）
         } finally {
           restoring.current = false;
         }
-      } else {
-        // 縮放時別的地方也放了東西：只拿掉手指加的、把手指移動的放回原位、手指擦掉的照原本的順序放回去，其他的留著。
+      }
+      if (!reloaded) {
+        // 縮放時別的地方也放了東西（或整個載入不成）：只拿掉手指加的、把手指移動的放回原位、手指擦掉的照原本的順序放回去，其他的留著。
         // 先拆開多選（圖片載入完改選新圖時多選已經拆開，成員停在拖曳後的位置），再把每一個物件放回原本在畫布上的位置
         restoring.current = true;
         try {
@@ -702,14 +878,18 @@ export default function FigureEditor(props: FigureEditorProps) {
           restoring.current = false;
         }
         // 復原紀錄：這段時間記下的步驟（裡面可能有手指還沒畫完的形狀、拖到一半的位置）合成一步，就是現在的樣子；
-        // 按一次復原回到放下手指之前（縮放時放上去的東西一起拿掉）。重做紀錄照新的動作清掉（2026-11-23 複查）
-        undoStack.current = [...g.undo, historyJson(canvas)];
-        if (undoStack.current.length > 60) undoStack.current.shift();
-        redoStack.current = [];
+        // 按一次復原回到放下手指之前（縮放時放上去的東西一起拿掉）。重做紀錄照新的動作清掉（2026-11-23 複查）。
+        // 只有手指改了東西（載入不成才走到這裡）：畫布已經回到放下手指之前，紀錄也照那時候（上面已經換回去了）
+        if (g.otherChanges) {
+          undoStack.current = [...g.undo, historyJson(canvas)];
+          if (undoStack.current.length > 60) undoStack.current.shift();
+          redoStack.current = [];
+        }
         canvas.requestRenderAll();
       }
       setSel(null);
       setHistoryInfo({ canUndo: undoStack.current.length > 1, canRedo: redoStack.current.length > 0 });
+      pruneImages(canvas); // 縮放時沒清的圖片快取：撤回做完再清
     };
     host.addEventListener("touchstart", onTouchStart, { capture: true, passive: false });
     host.addEventListener("touchmove", onTouchMove, { capture: true, passive: false });
@@ -728,7 +908,8 @@ export default function FigureEditor(props: FigureEditorProps) {
     });
 
     const snapshot = () => {
-      if (restoring.current) return;
+      if (restoring.current || historyLoading.current) return;
+      nudgeEntry.current = null; // 記下別的步驟：方向鍵連續移動的那一步到此為止
       // 擦到一半（還沒放開）時有東西放上畫布（圖片載入完）：先不記，擦完或被取消時再記
       // （2026-11-24 第三輪複查：原本這時記下的步驟少了還沒確認的擦除，取消後復原、重做，放回去的筆跡又不見）
       if (erasing) {
@@ -745,31 +926,51 @@ export default function FigureEditor(props: FigureEditorProps) {
       if (undoStack.current.length > 60) undoStack.current.shift();
       redoStack.current = [];
       setHistoryInfo({ canUndo: undoStack.current.length > 1, canRedo: false });
+      // 退出復原紀錄的圖片放掉。手指還在畫面上（可能變成兩指縮放、撤回後重做紀錄會回來）：撤回做完再清
+      // （另一個 AI 第 22 次複查：原本第一根手指放的東西清掉重做時，連圖片快取一起清了，撤回後重做要重新解碼）
+      if (!gesture) pruneImages(canvas);
     };
+    // 每個物件一放上畫布就有穩定的編號（在記下復原步驟之前；SPEC §11.2.6）
+    canvas.on("object:added", (opt) => {
+      const o = opt.target as FabricObject & { wbId?: string };
+      if (!o.wbId) o.wbId = newWbId();
+    });
     canvas.on("object:added", snapshot);
+    // 放上畫布的圖片記下來：之後復原、重做、複製直接用，不重新解碼（SPEC §11.2.6）
+    canvas.on("object:added", (opt) => images.remember(opt.target));
     // 拖拉縮放文字放開時、多選一起縮放後取消選取時：縮放換算回字級（在記下復原步驟之前；SPEC §11）
     bakeTextScaleOnResize(canvas, () => canvas.requestRenderAll());
     canvas.on("object:modified", snapshot);
     canvas.on("object:removed", snapshot);
 
-    // 載入既有圖
-    (async () => {
+    // 載入既有圖：和復原、重做排同一個隊、算載入中——存檔等載完才存（另一個 AI 第 18 次複查：原本舊圖還在載入時按存檔，
+    // 存成只有新加的東西），這段時間貼上、刪除、方向鍵不處理，按 ↶ 等載完。
+    // 讀不進來、少了幾個：算一次失敗，等著的存檔不存，先讓使用者看到說明（看過之後再按存檔就照樣存）
+    void enqueueLoad(async () => {
+      // 這張畫布已經不算數（視窗關了；開發模式 StrictMode 掛兩次時的第一張）：不載入、不算失敗（子 agent 複查：原本跳出假的「載入圖檔失敗」）
+      const alive = () => canvasRef.current === canvas;
+      if (!alive()) return;
       restoring.current = true;
       try {
         const meta = props.initialSvg ? readFigureMeta(props.initialSvg) : null;
+        /** 讀不進來、沒有放上畫布的（例如損壞的圖片）：說明，讓使用者決定要不要存 */
+        let missing = 0;
         if (page) {
           if (meta?.fabric) {
-            await canvas.loadFromJSON(upgradeTextObjects(meta.fabric as Record<string, unknown>));
+            missing = await sceneLoader.load(canvas, upgradeTextObjects(meta.fabric as Record<string, unknown>), { images, strict: false, alive });
+            if (!alive()) return;
             canvas.forEachObject(prepareObject);
           }
         } else if (meta?.origin === "editor" && meta.fabric) {
           // 舊圖的文字換成 WbText（才能加方框；SPEC §11）
-          await canvas.loadFromJSON(upgradeTextObjects(meta.fabric as Record<string, unknown>));
+          missing = await sceneLoader.load(canvas, upgradeTextObjects(meta.fabric as Record<string, unknown>), { images, strict: false, alive });
+          if (!alive()) return;
           canvas.forEachObject(prepareObject);
         } else if (props.initialSvg) {
           // agent 畫的圖或 AI 產圖：整張當成一個可移動、縮放的底圖
           const svg = stripFigureMeta(props.initialSvg);
           const img = await FabricImage.fromURL(svgDataUrl(svg));
+          if (!alive()) return;
           const { width: w, height: h } = sizeRef.current;
           const scale = Math.min(1, (w - 40) / (img.width || w), (h - 40) / (img.height || h));
           img.set({ left: w / 2, top: h / 2, originX: "center", originY: "center", scaleX: scale, scaleY: scale });
@@ -777,14 +978,17 @@ export default function FigureEditor(props: FigureEditorProps) {
         }
         canvas.backgroundColor = page ? "" : "#ffffff";
         canvas.requestRenderAll();
+        if (missing) failWith(loadMissingText(missing));
       } catch (e) {
-        setError(`載入圖檔失敗：${(e as Error).message}`);
+        if (alive()) failWith(`載入圖檔失敗：${(e as Error).message}`);
       } finally {
         restoring.current = false;
-        undoStack.current = [historyJson(canvas)];
-        setHistoryInfo({ canUndo: false, canRedo: false });
+        if (alive()) {
+          undoStack.current = [historyJson(canvas)];
+          setHistoryInfo({ canUndo: false, canRedo: false });
+        }
       }
-    })();
+    }, false);
 
     // ---- 畫形狀 ----
     // box：拉的框（多邊形的預覽撐滿這個框；放開時用它做出圖形）
@@ -897,6 +1101,9 @@ export default function FigureEditor(props: FigureEditorProps) {
     host.addEventListener("pointercancel", onCancel, true);
     host.addEventListener("touchcancel", onCancel, true);
     canvas.on("mouse:down", (opt) => {
+      nudgeEntry.current = null; // 點畫布：方向鍵連續移動的那一步到此為止
+      // 載入中（打開舊圖、復原、重做）：不開始畫、擦、打字（載完會被清掉；畫布上蓋著「載入中」，這裡是保險。另一個 AI 第 19 次複查）
+      if (historyLoading.current) return;
       if (toolRef.current === "eraser") {
         erasing = { removed: [] };
         eraseAt(opt);
@@ -1060,6 +1267,11 @@ export default function FigureEditor(props: FigureEditorProps) {
     const onPaste = async (e: ClipboardEvent) => {
       const active = canvas.getActiveObject() as (FabricObject & { isEditing?: boolean }) | undefined;
       if (active?.isEditing || (e.target as HTMLElement)?.closest?.("input,textarea,math-field")) return;
+      // 復原、重做還在載入：不貼上（載完會被換掉）
+      if (historyLoading.current) {
+        e.preventDefault();
+        return;
+      }
       const item = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith("image/"));
       if (item) {
         e.preventDefault();
@@ -1073,7 +1285,49 @@ export default function FigureEditor(props: FigureEditorProps) {
     window.addEventListener("paste", onPaste);
     const onKey = (e: KeyboardEvent) => {
       const active = canvas.getActiveObject() as (FabricObject & { isEditing?: boolean }) | undefined;
+      const d = nudgeDelta(e);
+      // 按了別的鍵（在輸入框、打字中按的也算）：方向鍵連續移動到此為止
+      // （另一個 AI 複查：原本輸入框裡的鍵在下一行就 return，沒有結束，之後再移會和前一段合成一步）
+      if (!d || active?.isEditing || typingTarget(e.target)) nudgeEntry.current = null;
       if (active?.isEditing || (e.target as HTMLElement)?.closest?.("input,textarea,math-field")) return;
+      // 方向鍵微調（SPEC §11.2.5）：焦點在下拉選單等輸入的地方、裁切視窗開著時不移；不讓畫面捲動
+      if (d) {
+        if (typingTarget(e.target) || croppingRef.current) return;
+        // 復原、重做還在載入（畫布上有圖片時要等）：不移，也不記（子 agent 複查）
+        if (restoring.current || historyLoading.current) {
+          e.preventDefault();
+          return;
+        }
+        if (!nudgeSelection(canvas, d.dx, d.dy)) return;
+        e.preventDefault();
+        canvas.requestRenderAll();
+        // 連續按（按住不放、2 秒內連點）的算一個復原步驟：第一下記一步（記的時候會結束上一段），
+        // 之後只在最上面還是這一段記的那一步、而且是按住不放的重複（e.repeat，程式卡住隔很久也算；另一個 AI 複查）
+        // 或離上一下不到 2 秒時更新它
+        const stack = undoStack.current;
+        const now = Date.now();
+        const merge = e.repeat || now - nudgeAt.current <= NUDGE_MERGE_MS;
+        nudgeAt.current = now;
+        if (merge && nudgeEntry.current !== null && stack[stack.length - 1] === nudgeEntry.current) {
+          const json = historyJson(canvas);
+          stack[stack.length - 1] = json;
+          nudgeEntry.current = json;
+          // 換掉的那一份不再用：每一步用到哪些圖片的紀錄跟著換（另一個 AI 第 22 次複查：原本連按 70 下留 70 份）
+          pruneImages(canvas);
+        } else {
+          const before = undoStack.current[undoStack.current.length - 1];
+          canvas.fire("object:modified", { target: active } as never);
+          const after = undoStack.current[undoStack.current.length - 1];
+          // 沒有記到（例如擦到一半，用手指擦的也是：擦完才記）：不算一段，下一下再試著記
+          nudgeEntry.current = after !== undefined && after !== before ? after : null;
+        }
+        return;
+      }
+      // 復原、重做還在載入：刪除、剪下、再製這些改圖的鍵不處理（載完舊的東西會被換掉，刪掉的又出現；另一個 AI 複查）
+      if (restoring.current || historyLoading.current) {
+        if (e.key === "Delete" || e.key === "Backspace") e.preventDefault();
+        return;
+      }
       if ((e.key === "Delete" || e.key === "Backspace") && active) {
         e.preventDefault();
         // 選了一個節點：刪掉那個點（不是整個圖形）
@@ -1104,9 +1358,15 @@ export default function FigureEditor(props: FigureEditorProps) {
       }
     };
     window.addEventListener("keydown", onKey);
+    // 視窗失去焦點：連續移動到此為止（放開方向鍵不算：2 秒內連點合成一步）
+    const onBlur = () => {
+      nudgeEntry.current = null;
+    };
+    window.addEventListener("blur", onBlur);
     return () => {
+      window.removeEventListener("blur", onBlur);
       ro.disconnect();
-      host.removeEventListener("wheel", onWheel);
+      stage.removeEventListener("wheel", onWheel);
       host.removeEventListener("touchstart", onTouchStart, { capture: true });
       host.removeEventListener("touchmove", onTouchMove, { capture: true });
       host.removeEventListener("touchend", onTouchEnd, { capture: true });
@@ -1253,31 +1513,113 @@ export default function FigureEditor(props: FigureEditorProps) {
     changedTexts(canvas);
   };
 
-  const undo = async () => {
+  /**
+   * 復原、重做依序載入（另一個 AI 複查）：連按兩次時兩次載入原本同時進行，畫布上有圖片時慢的那次最後才載完、蓋掉畫面，
+   * 先載完的那次又提早放開「載入中」（restoring），方向鍵移了之後被蓋回去。排隊之後一次載完一個，中間沒有空檔
+   */
+  const historyQueue = useRef<Promise<void>>(Promise.resolve());
+  /** 排進載入的隊（復原、重做、兩指縮放的撤回）；invalidate：作廢還在進行的剪下、貼上、再製、插入圖片（historyGen） */
+  const enqueueLoad = (op: () => Promise<void>, invalidate: boolean) => {
+    if (invalidate) historyGen.current++;
+    historyLoading.current++;
+    // 一開始就蓋一層看不見的擋住畫布；超過一下子還沒載完才顯示「載入中」、停用工具列（一瞬間就載完的不會閃；SPEC §11.2.6）
+    setBlocking(true);
+    const showLoading = setTimeout(() => {
+      if (historyLoading.current) setLoadingView(true);
+    }, LOADING_UI_DELAY_MS);
+    const run = historyQueue.current.then(async () => {
+      try {
+        await op();
+      } catch {
+        // 載入失敗（復原紀錄已經放回原樣）：說明，存檔看得到這次失敗（另一個 AI 第 9 次複查）
+        failWith(HISTORY_FAILED);
+      } finally {
+        historyLoading.current--;
+        clearTimeout(showLoading);
+        if (!historyLoading.current) {
+          setLoadingView(false);
+          setBlocking(false);
+        }
+      }
+    });
+    historyQueue.current = run;
+    return run;
+  };
+  const queued = (op: () => Promise<void>) => () => enqueueLoad(op, true);
+  /** 等畫布準備好（沒有在載入；載入中又排了新的也一起等） */
+  const whenReady = async () => {
+    while (historyLoading.current) await historyQueue.current;
+  };
+  /**
+   * 晚一點才完成的動作（插入圖片、公式、坐標軸、科學繪圖、AI 的結果、剪下複製貼上再製；SPEC §11.2.6）：
+   * 開始時記下哪一張畫布、按過幾次復原重做（gen）
+   */
+  type EditTicket = { canvas: Canvas; gen: number };
+  const editTicket = (canvas: Canvas): EditTicket => ({ canvas, gen: historyGen.current });
+  /**
+   * 完成時：先等畫布準備好（兩指縮放的撤回、打開舊圖還在載入：等它做完再放，原本不放），
+   * 再看還算不算數——視窗沒關、這段時間沒有按過復原或重做
+   */
+  const settleEdit = async (t: EditTicket, keepAfterUndo = false): Promise<boolean> => {
+    await whenReady();
+    return canvasRef.current === t.canvas && (keepAfterUndo || t.gen === historyGen.current);
+  };
+  /**
+   * 沒放上去是因為這段時間按了復原、重做（同一張畫布、復原次數變了）：說明（子 agent 複查：原本什麼都沒說）。
+   * 剛說「復原沒有完成」的不蓋掉（備用路徑的復原失敗時，進行中的動作照樣作廢；子 agent 第二輪複查）
+   */
+  const noteDropped = (t: EditTicket) => {
+    if (canvasRef.current === t.canvas && t.gen !== historyGen.current) setError((prev) => (showsHistoryFailure(prev) ? prev : UNDO_DROPPED));
+  };
+  /** 跑一個晚一點才完成的動作：存檔等它；失敗時說明 failText（存檔看得到這次失敗），回傳 fallback */
+  const runEdit = <T,>(p: Promise<T>, failText: string, fallback: T): Promise<T> =>
+    track(p).catch(() => {
+      noteFailure(failText);
+      return fallback;
+    });
+  const undo = queued(async () => {
     const canvas = canvasRef.current;
     if (!canvas || undoStack.current.length < 2) return;
+    nudgeEntry.current = null;
     const undone = undoStack.current.pop()!;
     redoStack.current.push(undone);
     restoring.current = true;
-    // 復原改大小那一步：「保留整張畫布」回到改之前
-    await loadHistory(canvas, undoStack.current[undoStack.current.length - 1], keepFullIn(undone, "wbKeepFullBefore"));
-    restoring.current = false;
+    try {
+      // 復原改大小那一步：「保留整張畫布」回到改之前
+      await loadHistory(canvas, undoStack.current[undoStack.current.length - 1], keepFullIn(undone, "wbKeepFullBefore"));
+    } catch (e) {
+      // 載入失敗：Fabric 先讀完東西才換畫布，畫面還是原本的；復原紀錄也放回去，和畫面一致
+      redoStack.current.pop();
+      undoStack.current.push(undone);
+      throw e;
+    } finally {
+      // 載入失敗也要放開：不然之後記不到復原步驟、方向鍵也不能用（子 agent 複查）
+      restoring.current = false;
+    }
     setSel(null);
     setHistoryInfo({ canUndo: undoStack.current.length > 1, canRedo: true });
     setTool((t) => t);
-  };
-  const redo = async () => {
+  });
+  const redo = queued(async () => {
     const canvas = canvasRef.current;
     if (!canvas || !redoStack.current.length) return;
+    nudgeEntry.current = null;
     const next = redoStack.current.pop()!;
     undoStack.current.push(next);
     restoring.current = true;
-    // 重做改大小那一步：「保留整張畫布」照改之後
-    await loadHistory(canvas, next, keepFullIn(next, "wbKeepFull"));
-    restoring.current = false;
+    try {
+      // 重做改大小那一步：「保留整張畫布」照改之後
+      await loadHistory(canvas, next, keepFullIn(next, "wbKeepFull"));
+    } catch (e) {
+      undoStack.current.pop();
+      redoStack.current.push(next);
+      throw e;
+    } finally {
+      restoring.current = false;
+    }
     setSel(null);
     setHistoryInfo({ canUndo: true, canRedo: redoStack.current.length > 0 });
-  };
+  });
 
   /** 一次加入或移除好幾個圖形時只算一個 undo 步驟 */
   function batch(canvas: Canvas, fn: () => void) {
@@ -1291,7 +1633,7 @@ export default function FigureEditor(props: FigureEditorProps) {
   }
   function deleteSelected() {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || historyLoading.current) return; // 復原、重做還在載入：不刪（載完又會回來）
     const objs = canvas.getActiveObjects();
     if (!objs.length) return;
     canvas.discardActiveObject();
@@ -1302,7 +1644,7 @@ export default function FigureEditor(props: FigureEditorProps) {
   /** 移到最上層／最下層（多選時整組一起移） */
   const reorder = (dir: "front" | "back") => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || historyLoading.current) return;
     const objs = canvas.getActiveObjects();
     if (!objs.length) return;
     const ordered = [...objs].sort((a, b) => canvas.getObjects().indexOf(a) - canvas.getObjects().indexOf(b));
@@ -1311,56 +1653,113 @@ export default function FigureEditor(props: FigureEditorProps) {
     canvas.requestRenderAll();
     canvas.fire("object:modified", { target: objs[0] } as never);
   };
-  /** 複製到 App 的剪貼簿；cut 時一併刪除 */
-  async function copyShapes(cut = false) {
+  /**
+   * 複製到 App 的剪貼簿；cut 時一併刪除。回傳有沒有複製成（作廢的不算）。
+   * 復原、重做還在載入時不開始（選到的是載完就會被換掉的東西；另一個 AI 第 5 次複查）
+   */
+  function copyShapes(cut = false): Promise<boolean> {
+    // 有東西讀不進來（群組裡的圖片，備用路徑）：說明；存檔看得到這次失敗
+    return runEdit(copyShapesNow(cut), COPY_FAILED, false);
+  }
+  async function copyShapesNow(cut: boolean): Promise<boolean> {
     const canvas = canvasRef.current;
     const active = canvas?.getActiveObject();
-    if (!canvas || !active) return;
-    clipboard = { obj: await active.clone(["wbData"]), pastes: 0 };
+    if (!canvas || !active || historyLoading.current) return false;
+    // 剪下：刪掉的是按下去那時候選的（另一個 AI 第 4 次複查）
+    const picked = canvas.getActiveObjects();
+    const ticket = editTicket(canvas);
+    const seq = ++copySerial;
+    const objs = await clonePartsBaked(active);
+    // 複製的時候按了復原、重做，或又開始了別的複製、剪下（別的視窗也算），或這個視窗關掉了：這次作廢，不寫剪貼簿、不刪
+    // （另一個 AI 第 5、6 次複查：原本先寫剪貼簿才檢查，作廢的剪下晚回來會蓋掉後一次剪下的內容）
+    if (!(await settleEdit(ticket))) {
+      noteDropped(ticket);
+      return false;
+    }
+    if (seq !== copySerial) return false;
+    clipboard = { objs, pastes: 0 };
     setCanPaste(true);
-    if (cut) deleteSelected();
+    if (cut) removePicked(canvas, picked, ticket.gen);
+    return true;
   }
-  /** 貼上（每次往右下多偏移一點），並選取貼上的圖形 */
-  async function pasteShapes() {
-    const canvas = canvasRef.current;
-    if (!canvas || !clipboard) return;
-    clipboard.pastes++;
-    const offset = 20 * clipboard.pastes;
-    const copy = await clipboard.obj.clone(["wbData"]);
-    canvas.discardActiveObject();
-    copy.set({ left: (copy.left ?? 0) + offset, top: (copy.top ?? 0) + offset, evented: true, selectable: true });
-    const added: FabricObject[] = [];
-    batch(canvas, () => {
-      if (copy instanceof ActiveSelection) {
-        copy.canvas = canvas;
-        copy.forEachObject((o) => {
-          prepareObject(o);
-          canvas.add(o);
-          added.push(o);
-        });
-        copy.setCoords();
-      } else {
-        prepareObject(copy);
-        canvas.add(copy);
-        added.push(copy);
-      }
-    });
-    setTool("select");
-    canvas.setActiveObject(added.length > 1 ? new ActiveSelection(added, { canvas }) : added[0]);
+  /**
+   * 複製選到的（cloneParts）。多選拉寬、拉扁過還選著：副本的文字照取消選取時一樣換算回字級（子 agent 複查：原本副本的字被拉長，
+   * 原本的字取消選取時才換算）。只看開始複製時多選有沒有縮放：單獨一段拉扁過的舊文字照樣複製成一樣的
+   */
+  async function clonePartsBaked(active: FabricObject): Promise<FabricObject[]> {
+    const scaled = active instanceof ActiveSelection && (Math.abs(active.scaleX - 1) > 1e-6 || Math.abs(active.scaleY - 1) > 1e-6);
+    const copies = await cloneParts(active);
+    if (scaled) copies.forEach((c) => bakeTextScale(c));
+    return copies;
+  }
+  /** 剪下時刪掉按下去那時候選的（還在畫布上的）；這段時間按過復原、重做時不刪（畫布換過了） */
+  function removePicked(canvas: Canvas, picked: FabricObject[], gen: number) {
+    if (historyLoading.current || gen !== historyGen.current) return;
+    const still = picked.filter((o) => canvas.getObjects().includes(o));
+    if (!still.length) return;
+    if (canvas.getActiveObjects().some((o) => still.includes(o))) canvas.discardActiveObject();
+    batch(canvas, () => still.forEach((o) => canvas.remove(o)));
     canvas.requestRenderAll();
     setSel(selectionInfo(canvas));
   }
-  /** 再製：複製並貼上 */
-  async function duplicateShapes() {
-    const saved = clipboard;
-    await copyShapes();
-    await pasteShapes();
-    // 再製不改變剪貼簿裡原本的東西
-    if (saved) clipboard = saved;
+  /** 貼上（每次往右下多偏移一點），並選取貼上的圖形。複製完發現按過復原、重做，或視窗關掉了，就不放上去 */
+  function pasteShapes(): Promise<void> {
+    return runEdit(pasteShapesNow(), COPY_FAILED, undefined);
+  }
+  async function pasteShapesNow() {
+    const canvas = canvasRef.current;
+    if (!canvas || !clipboard || historyLoading.current) return; // 載入中：不貼上
+    const ticket = editTicket(canvas);
+    clipboard.pastes++;
+    const offset = 20 * clipboard.pastes;
+    const copies = (await Promise.all(clipboard.objs.map((o) => cloneParts(o)))).flat();
+    if (!(await settleEdit(ticket))) return noteDropped(ticket); // 複製的時候按了復原、重做，或視窗關了
+    placeCopy(canvas, copies, offset);
+  }
+  /** 把複製好的圖形（畫布上的位置）往右下偏移放上去、選起來（好幾個時是多選），記一個復原步驟 */
+  function placeCopy(canvas: Canvas, copies: FabricObject[], offset: number) {
+    if (!copies.length) return;
+    canvas.discardActiveObject();
+    // 先放上去（不記步驟），選好之後才記一步（另一個 AI 第 5 次複查：多選的副本要用畫布上的座標記）
+    const before = restoring.current;
+    restoring.current = true;
+    try {
+      for (const c of copies) {
+        (c as FabricObject & { wbId?: string }).wbId = newWbId(); // 副本是新的物件：新的編號
+        c.set({ left: (c.left ?? 0) + offset, top: (c.top ?? 0) + offset, evented: true, selectable: true });
+        c.setCoords();
+        prepareObject(c);
+        canvas.add(c);
+      }
+    } finally {
+      restoring.current = before;
+    }
+    setTool("select");
+    canvas.setActiveObject(copies.length > 1 ? new ActiveSelection(copies, { canvas }) : copies[0]);
+    canvas.fire("object:modified", {} as never); // 一個復原步驟
+    canvas.requestRenderAll();
+    setSel(selectionInfo(canvas));
+  }
+  /**
+   * 再製：複製一份放在旁邊（往右下 20）。不經過剪貼簿，剪貼簿裡原本的東西不變
+   * （另一個 AI 第 6 次複查：原本借用剪貼簿、最後還原成再製之前的，這段時間剪下的東西被蓋掉，貼不回來）。
+   * 復原、重做還在載入時不開始；複製的時候按了復原、重做，或視窗關掉了，就不放上去
+   */
+  function duplicateShapes(): Promise<void> {
+    return runEdit(duplicateShapesNow(), COPY_FAILED, undefined);
+  }
+  async function duplicateShapesNow() {
+    const canvas = canvasRef.current;
+    const active = canvas?.getActiveObject();
+    if (!canvas || !active || historyLoading.current) return;
+    const ticket = editTicket(canvas);
+    const copies = await clonePartsBaked(active);
+    if (!(await settleEdit(ticket))) return noteDropped(ticket);
+    placeCopy(canvas, copies, 20);
   }
   function selectAll() {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || historyLoading.current) return; // 載入中：載完會換掉（SPEC §11.2.6）
     setTool("select");
     const objs = canvas.getObjects();
     if (!objs.length) return;
@@ -1382,22 +1781,73 @@ export default function FigureEditor(props: FigureEditorProps) {
   };
   const polyActions = makePolyActions(editPoly);
 
-  async function addImageFile(file: Blob) {
-    const raw = await readFileAsDataUrl(file);
-    const { dataUrl } = await compressImage(raw, 1400, 0.88);
-    await addImageUrl(dataUrl);
+  function addImageFile(file: Blob): Promise<boolean> {
+    const canvas = canvasRef.current;
+    if (!canvas) return Promise.resolve(false);
+    // 從讀檔就開始算：讀檔、壓縮、載入的時候按了復原、重做，就不放上去
+    const ticket = editTicket(canvas);
+    // 讀不進來：說明原因；存檔看得到這次失敗，不存
+    return runEdit(
+      (async () => {
+        const raw = await readFileAsDataUrl(file);
+        const { dataUrl } = await compressImage(raw, 1400, 0.88);
+        return addImageUrl(dataUrl, undefined, { ticket });
+      })(),
+      IMAGE_FAILED,
+      false,
+    );
   }
 
-  /** 回傳有沒有放上去：signal 停止了（按了取消）、畫布換了就不放（載入圖片要時間，載入完再看一次） */
-  async function addImageUrl(url: string, data?: WbData, opts: { replace?: FabricObject | null; maxFrac?: number; signal?: AbortSignal } = {}): Promise<boolean> {
+  /**
+   * 放上一張圖片（或換掉 replace），回傳有沒有放上去：signal 停止了（按了取消）、畫布換了（視窗關掉了）、
+   * 載入的時候（插入檔案、貼上時從讀檔就開始算：ticket）按了復原、重做，就不放（載入圖片要時間，載入完再看一次；
+   * 另一個 AI 第 7 次複查：貼圖片時按 ↶，原本讀完照樣放上去、清掉重做）。畫布還在載入：等載完再看（SPEC §11.2.6）
+   */
+  /**
+   * keepAfterUndo：這段時間按了復原、重做也照樣放上去（✨ AI 產圖、🪄 AI 美化的結果；SPEC §11.2.6）。
+   * beforePlace：確定要放、放上畫布之前（這時還看得到有沒有待重做的步驟）
+   */
+  type ImageOpts = {
+    replace?: FabricObject | null;
+    maxFrac?: number;
+    signal?: AbortSignal;
+    ticket?: EditTicket;
+    back?: boolean;
+    keepAfterUndo?: boolean;
+    beforePlace?: () => void;
+  };
+  function addImageUrl(url: string, data?: WbData, opts: ImageOpts = {}): Promise<boolean> {
+    return track(addImageUrlNow(url, data, opts));
+  }
+  async function addImageUrlNow(url: string, data: WbData | undefined, opts: ImageOpts): Promise<boolean> {
     const canvas = canvasRef.current;
     if (!canvas) return false;
-    const img = await FabricImage.fromURL(url);
-    if (opts.signal?.aborted || canvasRef.current !== canvas) return false;
+    const ticket = opts.ticket ?? editTicket(canvas);
+    // 停止訊號也交給載入：按了取消，載入馬上停，存檔不用等它；取消之後才回來的錯誤不算失敗（另一個 AI 第 16 次複查）
+    let img: FabricImage;
+    try {
+      img = await FabricImage.fromURL(url, { signal: opts.signal });
+    } catch (e) {
+      if (opts.signal?.aborted) return false;
+      throw e;
+    }
+    if (!(await settleEdit(ticket, opts.keepAfterUndo)) || opts.signal?.aborted) {
+      // 這段時間按了復原、重做（不是取消、也不是關窗）：說明沒有放上去（子 agent 複查：原本什麼都沒說）
+      if (!opts.signal?.aborted) noteDropped(ticket);
+      return false;
+    }
     const frac = opts.maxFrac ?? 0.9;
     const { width: w, height: h } = sizeRef.current;
     const scale = Math.min(1, (w * frac) / (img.width || w), (h * frac) / (img.height || h));
     const prev = opts.replace;
+    // 要換掉的已經不在畫布上（刪掉了，或兩指縮放的撤回重新載入了畫布，裡面是另一個物件）：不放、說明
+    // （另一個 AI 第 14 次複查：原本當成新的再放一個，留下重疊的舊的和新的）
+    if (prev && !canvas.getObjects().includes(prev)) {
+      failWith(REPLACE_TARGET_GONE); // 存檔看得到這次沒有換上去，不存（第 15 次複查：原本存成舊的、關窗，看不到提示）
+      return false;
+    }
+    // 要換掉的在多選裡（例如按了全選）：先放開，位置才是畫布上的（第 14 次複查：原本拿多選群組裡的座標當畫布座標，跑到別處）
+    if (prev?.group instanceof ActiveSelection) canvas.discardActiveObject();
     // 新放的放在畫面中間（放大後捲到別處時，放在看得到的地方）
     const at = prev ? null : placeCenter();
     img.set({
@@ -1409,34 +1859,85 @@ export default function FigureEditor(props: FigureEditorProps) {
       scaleY: scale,
     });
     if (data) (img as FabricObject & { wbData?: WbData }).wbData = data;
-    if (prev) canvas.remove(prev);
-    canvas.add(img);
+    // 換掉（重新編輯公式、坐標軸）：放在原本那一層，算一個復原步驟
+    // （另一個 AI 第 13 次複查：原本拿掉舊的、放上新的各記一步，要按兩次 ↶ 才回到舊的；新的還跑到最上面）
+    opts.beforePlace?.();
+    if (prev) {
+      const idx = canvas.getObjects().indexOf(prev);
+      const before = restoring.current;
+      restoring.current = true;
+      try {
+        canvas.remove(prev);
+        canvas.insertAt(idx, img);
+      } finally {
+        restoring.current = before;
+      }
+    } else if (opts.back) {
+      // back（🪄 AI 美化）：一放上去就在最底層，記下的復原步驟也是這個順序
+      // （另一個 AI 第 12 次複查：原本記下步驟之後才移到底層，↶ 再 ↷ 跑到最上面、遮住筆跡）
+      canvas.insertAt(0, img);
+    } else canvas.add(img);
     setTool("select");
     canvas.setActiveObject(img);
+    if (prev) canvas.fire("object:modified", { target: img } as never); // 換掉：一個復原步驟
     canvas.requestRenderAll();
     return true;
   }
 
   // ---- 完成並存檔 ----
   const save = async () => {
+    if (savingRef.current) return; // 正在存（等復原、重做載完）：再按不處理，只存一次
+    savingRef.current = true;
+    try {
+      await saveNow();
+    } finally {
+      savingRef.current = false;
+    }
+  };
+  /** 存檔；回傳有沒有存 */
+  const saveNow = async (): Promise<boolean> => {
+    // 還沒完成的剪下、貼上、再製、插入圖片：等它們完成；復原、重做還在載入：等載完再存（另一個 AI 複查：原本存成復原之前的樣子）。
+    // 等的時候又開始的也一起等，存下的就是按過的每一個動作的結果（第 8 次複查：原本等完再製就存、關窗，後來的剪下作廢）。
+    // 有失敗的（例如圖片讀不進來）：不存、留在視窗說明（第 8 次複查）。「保留整張畫布」照載完之後的（keepFullRef）
+    // 失敗次數：按下存檔之後失敗的（等待中才開始的也算）就不存
+    const failures = editFailures.current;
+    for (;;) {
+      const pending = [...pendingEdits.current];
+      if (pending.length) await Promise.allSettled(pending);
+      else if (historyLoading.current) await historyQueue.current;
+      else break;
+    }
+    if (editFailures.current !== failures) {
+      // 等的時候失敗的那個動作的說明：留著，後面接著說還沒存檔（第 18 次複查）；看的是記下的說明和失敗次數，
+      // 重試遇到同樣的錯誤也一樣（第 19 次複查）。沒有記下說明才用通用的
+      const note = failureNote.current;
+      setError((shown) => {
+        if (!note || note.at <= failures) return SAVE_BLOCKED;
+        // 畫面上是這次失敗的說明、後面又接了別的（例如 AI 的結果照樣放上去了）：整段留著（另一個 AI 第 26 次複查：原本只剩失敗的那一句）
+        const base = shown?.startsWith(note.text) ? shown : note.text;
+        return `${base}${/[。！？]$/.test(base) ? "" : "。"}${SAVE_BLOCKED_TAIL}`;
+      });
+      return false;
+    }
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas) return false;
+    const keepFull = keepFullRef.current;
     canvas.discardActiveObject();
     canvas.requestRenderAll();
     if (page && initialMeta) {
       // PDF 的頁：整頁＋筆跡（擦光了也可以存：就是原頁）；顯示範圍、來源照舊
       const s = sizeRef.current;
       const annotations = canvas.getObjects().length ? canvas.toSVG(fullSvgOptions(s) as never) : undefined;
-      const cap = caption.trim() || initialMeta.caption || "頁面";
+      const cap = captionRef.current.trim() || initialMeta.caption || "頁面";
       props.onSave(
         pageFigure(page, { caption: cap, from: initialMeta.from ?? { kind: "pdf", path: "" }, annotations, fabric: annotations ? canvas.toObject(["wbData"]) : undefined, crop: initialMeta.crop, createdBy: initialMeta.createdBy }),
         cap,
       );
-      return;
+      return true;
     }
     if (canvas.getObjects().length === 0) {
       setError("畫布是空的，沒有東西可以存。");
-      return;
+      return false;
     }
     // 預設裁掉空白邊：只存內容的範圍（加一點留白）；畫布本身照舊，按兩下重新編輯時內容不變。
     // 寬高、範圍都是畫布單位：和目前放大幾倍無關
@@ -1447,7 +1948,7 @@ export default function FigureEditor(props: FigureEditorProps) {
       format: "wb-figure",
       version: 1,
       origin: "editor",
-      caption: caption.trim() || "圖",
+      caption: captionRef.current.trim() || "圖",
       ...(keepFull ? { fullCanvas: true } : {}),
       canvas: { width: s.width, height: s.height },
       fabric: canvas.toObject(["wbData"]),
@@ -1455,16 +1956,24 @@ export default function FigureEditor(props: FigureEditorProps) {
       createdAt: new Date().toISOString(),
     };
     props.onSave(wrapFigure(svg, meta), meta.caption!);
+    return true;
   };
 
   /**
    * 📐 畫布大小：已經畫好的東西位置、大小都不動（從左上角算）；超出畫布的照樣留著，存檔時看不到，提示有幾個。
    * 改了就勾選「保留整張畫布」（要的是固定大小；可以再取消）。算一個復原步驟
    */
-  const resizeCanvas = (next: CanvasSize) => {
+  /** 等載完的這段時間也算進行中的動作：存檔等它改好才存（子 agent 第二輪複查：原本存檔搶先） */
+  const resizeCanvas = (next: CanvasSize) => void track(resizeCanvasNow(next));
+  const resizeCanvasNow = async (next: CanvasSize) => {
     const canvas = canvasRef.current;
     setPanel(null);
     if (!canvas) return;
+    // 載入中（備用路徑要重新讀圖片的復原、重做）：等載完再改（子 agent 複查：原本關了視窗、沒改；SPEC §11.2.6）
+    if (historyLoading.current) {
+      await whenReady();
+      if (canvasRef.current !== canvas) return;
+    }
     const s = { width: clampSide(next.width, sizeRef.current.width), height: clampSide(next.height, sizeRef.current.height) };
     if (s.width === sizeRef.current.width && s.height === sizeRef.current.height) return;
     applySize(s);
@@ -1486,11 +1995,17 @@ export default function FigureEditor(props: FigureEditorProps) {
     setCropping({ img: o, src: o.getSrc(), size, initial: cropped ? { x: o.cropX ?? 0, y: o.cropY ?? 0, width: o.width, height: o.height } : undefined });
   };
 
-  const applyCrop = (c: CropRect | undefined) => {
+  const applyCrop = (c: CropRect | undefined) => void track(applyCropNow(c));
+  const applyCropNow = async (c: CropRect | undefined) => {
     const canvas = canvasRef.current;
     const t = cropping;
     setCropping(null);
     if (!canvas || !t) return;
+    // 載入中：等載完再看（載完圖被換掉了就照下面說明；子 agent 複查：原本套在馬上會被換掉的舊圖上，載完裁切不見）
+    if (historyLoading.current) {
+      await whenReady();
+      if (canvasRef.current !== canvas) return;
+    }
     const img = t.img;
     // 裁切視窗開著的時候，這張圖被 AI 微調換成新圖了（或已經不在畫布上）：不套用，說明原因
     // （第 66 輪後第 7 次複查：套用到換下來的舊圖，視窗關掉、沒有提示，還把舊圖設成選取、多記一個復原步驟）
@@ -1545,22 +2060,65 @@ export default function FigureEditor(props: FigureEditorProps) {
     if (panelOpening.current === opening) closePanel();
   };
 
-  const insertLatex = async (tex: string, size: number) => {
-    const { svg } = texImageSvg(tex, size, color);
+  /**
+   * 正在放到畫布的那一次面板：載入中再按一次「放到畫布」不處理
+   * （另一個 AI 第 14 次複查：原本又放一個；重新編輯時第二次找不到舊的，留下兩個新的）
+   */
+  const placing = useRef<{ opening: number; controller: AbortController } | null>(null);
+  const placeFromPanel = async (place: (signal: AbortSignal) => Promise<boolean>) => {
     const mine = panelOpening.current;
-    await addImageUrl(svgDataUrl(svg), { kind: "latex", tex }, { replace: editingRef.current, maxFrac: 1 });
+    if (placing.current?.opening === mine) return;
+    const now = { opening: mine, controller: new AbortController() };
+    placing.current = now;
+    const gen = historyGen.current;
+    let placed = false;
+    try {
+      placed = await place(now.controller.signal);
+    } catch {
+      // 放不上去：說明，面板留著可以再試（存檔看得到這次失敗：addImageUrl 記的是原本的結果）
+      noteFailure(PLACE_FAILED);
+      return;
+    } finally {
+      if (placing.current === now) placing.current = null;
+    }
+    // 這段時間按了復原、重做，沒有放上去：面板留著，打好的內容還在，可以再按一次（子 agent 複查）。
+    // 要換掉的那一個被復原換過了（不在畫布上）：再按也換不了，關掉面板、說明要再按兩下（子 agent 第二輪複查）
+    if (!placed && historyGen.current !== gen && !now.controller.signal.aborted) {
+      const target = editingRef.current;
+      const canvas = canvasRef.current;
+      if (!target || !canvas || canvas.getObjects().includes(target)) return;
+      setError(REPLACE_TARGET_GONE);
+    }
     closePanelOf(mine);
   };
-
-  const insertDsl = async (spec: FigureSpec, preset: "axes2d" | "axes3d" | "function" | "science") => {
-    const r = renderFigure({ ...spec, background: "none" });
-    if (r.warnings.length) setError(r.warnings.join("；"));
-    const mine = panelOpening.current;
-    await addImageUrl(svgDataUrl(r.svg), { kind: "dsl", spec, preset }, { replace: editingRef.current, maxFrac: 0.8 });
-    closePanelOf(mine);
+  /**
+   * 公式、坐標軸、科學繪圖面板的「取消」：這個面板正在放到畫布的也停下來，不換、不放
+   * （另一個 AI 第 15 次複查：原本只關面板，晚到的修改照樣套用）。別的面板正在放的不管
+   */
+  const cancelPanel = () => {
+    if (placing.current?.opening === panelOpening.current) placing.current.controller.abort();
+    closePanel();
   };
 
-  const runAi = async (description: string, mode: "ai" | "beautify") => {
+  const insertLatex = (tex: string, size: number) =>
+    placeFromPanel((signal) => {
+      const { svg } = texImageSvg(tex, size, color);
+      return addImageUrl(svgDataUrl(svg), { kind: "latex", tex }, { replace: editingRef.current, maxFrac: 1, signal });
+    });
+
+  const insertDsl = (spec: FigureSpec, preset: "axes2d" | "axes3d" | "function" | "science") =>
+    placeFromPanel((signal) => {
+      const r = renderFigure({ ...spec, background: "none" });
+      if (r.warnings.length) setError(r.warnings.join("；"));
+      return addImageUrl(svgDataUrl(r.svg), { kind: "dsl", spec, preset }, { replace: editingRef.current, maxFrac: 0.8, signal });
+    });
+
+  /**
+   * ✨ AI 產圖、🪄 AI 美化。記進進行中的動作：存檔等它做完、放上畫布才存；失敗了就不存
+   * （另一個 AI 第 10 次複查：存檔等待中開始的產圖，原本等完別的就存、關窗，產圖被中止）
+   */
+  const runAi = (description: string, mode: "ai" | "beautify") => track(runAiNow(description, mode));
+  const runAiNow = async (description: string, mode: "ai" | "beautify") => {
     if (!props.ai) {
       setError("請先在「設定」輸入 API 金鑰，才能使用 AI 產圖。");
       return;
@@ -1572,13 +2130,19 @@ export default function FigureEditor(props: FigureEditorProps) {
     const controller = new AbortController();
     aiAbort.current = controller;
     const { signal } = controller;
+    /** 送出時按過幾次復原、重做（美化從截圖時算）：結果回來時變了，說明照樣放上去了（SPEC §11.2.6） */
+    let genAtSend = historyGen.current;
     try {
       let reference: string | undefined;
       if (mode === "beautify") {
-        const canvas = canvasRef.current!;
+        // 畫布準備好才截圖：送出去的是載完的畫面（另一個 AI 第 20 次複查：原本會截到還沒載完的畫布；SPEC §11.2.6）
+        await whenReady();
+        if (signal.aborted || !canvasRef.current) return;
+        const canvas = canvasRef.current;
         canvas.discardActiveObject();
         // 整張畫布照 100% 送出（和目前放大幾倍無關）
         const svg = canvas.toSVG(fullSvgOptions(sizeRef.current) as never);
+        genAtSend = historyGen.current;
         reference = (await svgToPngDataUrl(svg, 1)) ?? undefined;
       }
       if (signal.aborted) return;
@@ -1593,15 +2157,19 @@ export default function FigureEditor(props: FigureEditorProps) {
       const img = await props.ai.generate(prompt, reference, signal);
       if (signal.aborted || !canvasRef.current) return;
       // 結果圖載入完之前按了取消：不放上去（第 66 輪後第 3 次複查，和微調同一個問題）
-      if (!(await addImageUrl(img.dataUrl, { kind: "ai", prompt }, { signal }))) return;
-      if (mode === "beautify") {
-        const canvas = canvasRef.current!;
-        const top = canvas.getActiveObject();
-        if (top) canvas.sendObjectToBack(top);
-      }
+      // 美化的新圖放在最底層（原本的筆跡在上面）。等的時候按了復原、重做也照樣放上去：付費產生的結果不丟掉（SPEC §11.2.6）
+      /** 放上去之前有沒有待重做的步驟（放上去算新的一步，會清掉它們） */
+      let hadRedo = false;
+      const beforePlace = () => void (hadRedo = redoStack.current.length > 0);
+      if (!(await addImageUrl(img.dataUrl, { kind: "ai", prompt }, { signal, back: mode === "beautify", keepAfterUndo: true, beforePlace }))) return;
+      const late = historyGen.current !== genAtSend ? aiLateText(mode, hadRedo) : null;
+      // 剛說「復原沒有完成」的不蓋掉，後面接著說新圖放上去了（另一個 AI 第 23、24 次複查：原本只剩前一句，看不出重做紀錄已經清掉）
+      if (late) setError((prev) => (showsHistoryFailure(prev) ? `${prev}另外，${late}` : late));
       closeAiPanel(myPanel);
     } catch (e) {
-      if (!signal.aborted) setError(`AI 產圖失敗：${(e as Error).message}`);
+      if (!signal.aborted) {
+        failWith(`AI 產圖失敗：${(e as Error).message}`); // 存檔看得到這次失敗
+      }
     } finally {
       if (aiAbort.current === controller) aiAbort.current = null;
       setBusy(null);
@@ -1613,7 +2181,9 @@ export default function FigureEditor(props: FigureEditorProps) {
    * 插入的圖片（SPEC §11.4）沒有原始 prompt：送出看得到的範圍（裁切過的就是裁切後的），先讓模型看圖寫描述；
    * keepText：圖上原本的文字保留
    */
-  const runRefine = async (request: string, keepText: boolean) => {
+  /** 和 ✨ AI 產圖一樣記進進行中的動作：存檔等換好圖才存（另一個 AI 第 10 次複查） */
+  const runRefine = (request: string, keepText: boolean) => track(runRefineNow(request, keepText));
+  const runRefineNow = async (request: string, keepText: boolean) => {
     const canvas = canvasRef.current;
     const target = refineTarget as (FabricImage & { wbData?: WbData }) | null;
     if (!canvas || !target || !croppable(target)) return;
@@ -1635,11 +2205,26 @@ export default function FigureEditor(props: FigureEditorProps) {
     /** 這次開始時的那一次面板（做完只關它） */
     const myPanel = panelOpening.current;
     setError(null);
+    // 從按下「開始微調」就可以取消：等載入的時候按「取消」也算（另一個 AI 第 22 次複查：原本載完才建立取消控制，取消了照樣送出）
     aiAbort.current?.abort();
     const controller = new AbortController();
     aiAbort.current = controller;
     const { signal } = controller;
+    /** 開始時按過幾次復原、重做：原圖被復原換掉時說明是按了復原（不是刪掉了）；等過載入的從載完算 */
+    let genAtStart = historyGen.current;
     try {
+      // 畫布還在載入（備用路徑的復原、重做）：等載完才看原圖、送出（另一個 AI 第 21 次複查：原本載入中按得下去，
+      // 用復原之前的圖送出請求，結果最後被丟掉，卻可能已經付費）。等的時候按了取消：不送出；原圖被剛剛的復原換掉了：不送出、說明
+      if (historyLoading.current) {
+        await whenReady();
+        if (signal.aborted || canvasRef.current !== canvas) return;
+        if (!stillOnCanvas(canvas, target)) {
+          setError(UNDO_DROPPED);
+          closeAiPanel(myPanel);
+          return;
+        }
+        genAtStart = historyGen.current;
+      }
       // 從插入的圖片微調來的（photo）照插入的圖片處理：看圖寫 prompt、預設保留圖上的字（SPEC §11.4）
       const ai = target.wbData?.kind === "ai" && !target.wbData.photo ? target.wbData : null;
       const reference = ai ? target.getSrc() : visibleImagePng(target);
@@ -1648,9 +2233,10 @@ export default function FigureEditor(props: FigureEditorProps) {
         ? await props.ai.refinePrompt(ai.prompt, caption.trim(), request, props.subjectHint, signal)
         : await props.ai.refineFromImage(reference, caption.trim(), request, props.subjectHint, keepText, signal);
       if (signal.aborted) return;
-      // 寫描述的時候原圖刪掉了：不送出產圖請求（第 66 輪後的審查）
+      // 寫描述的時候原圖刪掉了：不送出產圖請求（第 66 輪後的審查）。是被復原換掉的（復原的正好是這張圖的變更）：說明按了復原
+      // （子 agent 第三輪複查：原本說「刪掉了」）
       if (!stillOnCanvas(canvas, target)) {
-        setError(REFINE_TARGET_GONE);
+        setError(historyGen.current !== genAtStart ? UNDO_DROPPED : REFINE_TARGET_GONE);
         closeAiPanel(myPanel);
         return;
       }
@@ -1663,7 +2249,13 @@ export default function FigureEditor(props: FigureEditorProps) {
       const placed = await placeRefinedImage({
         canvas,
         target,
-        load: () => FabricImage.fromURL(img.dataUrl),
+        // 停止訊號也交給載入：按了取消，結果圖的解碼馬上停，不用等（另一個 AI 第 17 次複查：原本還顯示「AI 微調中」，存檔也要等）
+        // 換上去之前先等畫布準備好（SPEC §11.2.6）
+        load: async () => {
+          const next = await FabricImage.fromURL(img.dataUrl, { signal });
+          await whenReady();
+          return next;
+        },
         stillValid: () => !signal.aborted && canvasRef.current === canvas,
         // 等的時候全選了（原圖在多選裡）：先放開，原圖的位置、大小、角度回到畫布上的實際值
         release: () => {
@@ -1689,7 +2281,8 @@ export default function FigureEditor(props: FigureEditorProps) {
       if (placed.result !== "placed") {
         // 按了取消（面板已經關了）：什麼都不做；原圖在等的時候刪掉了：說明原因
         if (placed.result === "gone") {
-          setError(REFINE_TARGET_GONE);
+          // 復原換掉了原圖（復原的正好是這張圖的變更；沒有變的照樣是同一個，SPEC §11.2.6）：說明是按了復原
+          setError(historyGen.current !== genAtStart ? UNDO_DROPPED : REFINE_TARGET_GONE);
           closeAiPanel(myPanel);
         }
         return;
@@ -1704,7 +2297,9 @@ export default function FigureEditor(props: FigureEditorProps) {
       canvas.requestRenderAll();
       closeAiPanel(myPanel);
     } catch (e) {
-      if (!signal.aborted) setError(`AI 微調失敗：${(e as Error).message}`);
+      if (!signal.aborted) {
+        failWith(`AI 微調失敗：${(e as Error).message}`); // 存檔看得到這次失敗
+      }
     } finally {
       if (aiAbort.current === controller) aiAbort.current = null;
       setBusy(null);
@@ -1732,6 +2327,8 @@ export default function FigureEditor(props: FigureEditorProps) {
   return (
     <div className="fe">
       <div className="fe-toolbar">
+        {/* 畫布還沒準備好（打開舊圖載入中）：改畫布、讀畫布的入口一起停用（SPEC §11.2.6）；縮放、方格照常 */}
+        <fieldset className="fe-fieldset" disabled={!ready}>
         <div className="fe-group">
           {toolBtn("select", "↖ 選取", "選取、移動；在空白處拖曳可以拉框多選")}
           {toolBtn("pen", "✎ 筆", "手繪（觸控筆會跟著壓力變粗細）")}
@@ -1819,11 +2416,14 @@ export default function FigureEditor(props: FigureEditorProps) {
             ))}
           </div>
         )}
+        </fieldset>
         <div className="fe-group">
-          <button type="button" className="fe-tool" onClick={() => void undo()} disabled={!historyInfo.canUndo}>↶ 復原</button>
-          <button type="button" className="fe-tool" onClick={() => void redo()} disabled={!historyInfo.canRedo}>↷ 重做</button>
-          <button type="button" className="fe-tool" onClick={selectAll} title="全選（Ctrl+A）">☐ 全選</button>
-          <button type="button" className="fe-tool" onClick={() => void pasteShapes()} disabled={!canPaste} title="貼上（Ctrl+V）">📋 貼上</button>
+          <fieldset className="fe-fieldset" disabled={!ready}>
+            <button type="button" className="fe-tool" onClick={() => void undo()} disabled={!historyInfo.canUndo}>↶ 復原</button>
+            <button type="button" className="fe-tool" onClick={() => void redo()} disabled={!historyInfo.canRedo}>↷ 重做</button>
+            <button type="button" className="fe-tool" onClick={selectAll} title="全選（Ctrl+A）">☐ 全選</button>
+            <button type="button" className="fe-tool" onClick={() => void pasteShapes()} disabled={!canPaste} title="貼上（Ctrl+V）">📋 貼上</button>
+          </fieldset>
           <button
             type="button"
             className={`fe-tool ${grid !== "off" ? "on" : ""}`}
@@ -1835,7 +2435,7 @@ export default function FigureEditor(props: FigureEditorProps) {
         </div>
         <div className="fe-group">
           {!page && (
-            <button type="button" className="fe-tool" onClick={() => setPanel("size")} title="畫布大小：存成圖檔的大小">
+            <button type="button" className="fe-tool" onClick={() => setPanel("size")} disabled={!ready} title="畫布大小：存成圖檔的大小">
               📐 {size.width}×{size.height}
             </button>
           )}
@@ -1854,6 +2454,7 @@ export default function FigureEditor(props: FigureEditorProps) {
         </div>
       </div>
 
+      <fieldset className="fe-fieldset" disabled={!ready}>
       <SelectionBar
         info={sel}
         canPaste={canPaste}
@@ -1868,14 +2469,21 @@ export default function FigureEditor(props: FigureEditorProps) {
         onRegular={pickRegular}
         poly={polyActions}
       />
+      </fieldset>
       {/* 畫布區：佔滿視窗剩下的高度；放大後在 host 裡捲動，「AI 產圖中」蓋住看得到的範圍 */}
       <div className="fe-stage">
         <div className="fe-canvas-host" ref={hostRef}>
           <canvas ref={canvasElRef} />
         </div>
+        {/* 載入中：蓋住畫布、暫停編輯（載完會清掉畫布上的東西；另一個 AI 第 19 次複查）。超過 0.3 秒才顯示字 */}
+        {blocking && (
+          <div className={`fe-loading${loadingView ? " shown" : ""}`} aria-busy="true">
+            <span>載入中…</span>
+          </div>
+        )}
         {busy && <div className="fe-busy">{busy}</div>}
       </div>
-      <p className="fe-hint">提示：雙擊公式、坐標軸、科學繪圖可以重新設定；線與多邊形在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；按住 Shift 拉出正方形、正圓、正三角形、正多邊形和水平、垂直、45° 的線；可以直接貼上（Ctrl/⌘+V）圖片。</p>
+      <p className="fe-hint">提示：雙擊公式、坐標軸、科學繪圖可以重新設定；線與多邊形在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；按住 Shift 拉出正方形、正圓、正三角形、正多邊形和水平、垂直、45° 的線；方向鍵微調選到的東西（Shift 一次移 10）；可以直接貼上（Ctrl/⌘+V）圖片。</p>
 
       {error && (
         <div className="fe-error" role="alert">
@@ -1885,14 +2493,14 @@ export default function FigureEditor(props: FigureEditorProps) {
 
       {panel === "size" && <CanvasSizePanel size={size} onCancel={closePanel} onOk={resizeCanvas} />}
       {panel === "latex" && (
-        <LatexPanel key={`latex-${panelSeq}`} initial={editing?.wbData?.kind === "latex" ? editing.wbData.tex : ""} onCancel={closePanel} onOk={(tex, size) => void insertLatex(tex, size)} />
+        <LatexPanel key={`latex-${panelSeq}`} initial={editing?.wbData?.kind === "latex" ? editing.wbData.tex : ""} onCancel={cancelPanel} onOk={(tex, size) => void insertLatex(tex, size)} />
       )}
       {(panel === "axes2d" || panel === "axes3d" || panel === "function") && (
         <DslPanel
           key={`${panel}-${panelSeq}`}
           preset={panel}
           initial={editing?.wbData?.kind === "dsl" ? editing.wbData.spec : undefined}
-          onCancel={closePanel}
+          onCancel={cancelPanel}
           onOk={(spec) => void insertDsl(spec, panel)}
         />
       )}
@@ -1900,7 +2508,7 @@ export default function FigureEditor(props: FigureEditorProps) {
         <SciencePanel
           key={`science-${panelSeq}`}
           initial={editing?.wbData?.kind === "dsl" ? editing.wbData.spec : undefined}
-          onCancel={closePanel}
+          onCancel={cancelPanel}
           onOk={(spec) => void insertDsl(spec, "science")}
         />
       )}
@@ -1910,6 +2518,8 @@ export default function FigureEditor(props: FigureEditorProps) {
           key={panel === "refine" ? `refine-${refineOpening}` : panel}
           mode={panel}
           busy={!!busy}
+          // 畫布還沒準備好（載入中）：送出鈕停用（SPEC §11.2.6）
+          disabled={!ready}
           // 插入的圖片：可以選要不要保留圖上的文字（AI 產的圖本來就沒有字）；看的是面板替它開的那一張
           photo={panel === "refine" && !!refineTarget && refinesAsPhotoObject(refineTarget)}
           onCancel={() => {
@@ -1944,7 +2554,7 @@ export default function FigureEditor(props: FigureEditorProps) {
           <span className="muted small">頁面是鎖住的底：畫的東西疊在上面，原頁不變（🧽 擦掉、↶ 復原都只動你畫的）。</span>
         ) : (
           <label className="inline-check small" title="不勾：存檔時自動裁掉內容外面的空白邊。勾選：照整張畫布存（例如要固定大小對齊）">
-            <input type="checkbox" checked={keepFull} onChange={(e) => setKeepFull(e.target.checked)} /> 保留整張畫布
+            <input type="checkbox" checked={keepFull} disabled={!ready} onChange={(e) => setKeepFull(e.target.checked)} /> 保留整張畫布
           </label>
         )}
         <div className="spacer" />
@@ -2045,7 +2655,7 @@ function LatexPanel(props: { initial: string; onOk(tex: string, size: number): v
   );
 }
 
-function AiPanel(props: { mode: "ai" | "beautify" | "refine"; busy: boolean; photo?: boolean; onOk(desc: string, keepText: boolean): void; onCancel(): void }) {
+function AiPanel(props: { mode: "ai" | "beautify" | "refine"; busy: boolean; disabled?: boolean; photo?: boolean; onOk(desc: string, keepText: boolean): void; onCancel(): void }) {
   const [desc, setDesc] = useState("");
   const [keepText, setKeepText] = useState(true);
   const { mode, photo } = props;
@@ -2073,7 +2683,7 @@ function AiPanel(props: { mode: "ai" | "beautify" | "refine"; busy: boolean; pho
       )}
       <div className="fe-row end">
         <button type="button" className="btn" onClick={props.onCancel}>取消</button>
-        <button type="button" className="btn primary" disabled={props.busy || (needText && !desc.trim())} onClick={() => props.onOk(desc.trim(), keepText)}>
+        <button type="button" className="btn primary" disabled={props.busy || props.disabled || (needText && !desc.trim())} onClick={() => props.onOk(desc.trim(), keepText)}>
           {props.busy ? "產生中…" : mode === "refine" ? "開始微調" : "產生"}
         </button>
       </div>

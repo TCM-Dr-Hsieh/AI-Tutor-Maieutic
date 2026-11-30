@@ -26,6 +26,7 @@ import FillControls from "../figure/FillControls";
 import { applyDash, applyWidth, dashArray, strokeState, type DashKind } from "../figure/lineStyle";
 import LineStyleControls from "../figure/LineStyleControls";
 import { regularActions, regularize, type RegularAction } from "../figure/regularize";
+import { nudgeDelta, nudgeSelection, typingTarget } from "../figure/nudge";
 import DslPanel from "../figure/DslPanel";
 import { renderFigure, type FigureSpec } from "../figure/dsl";
 
@@ -480,6 +481,15 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
         return;
       }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      // 方向鍵微調剛畫的形狀、剛放的坐標軸（SPEC §11.2.5；還沒定下來，沒有復原步驟）；選了節點時只移那個點
+      const d = nudgeDelta(e);
+      if (d) {
+        const fc = fabricRef.current;
+        if (!fc || panelOpen.current || typingTarget(e.target) || !nudgeSelection(fc, d.dx, d.dy)) return;
+        e.preventDefault();
+        fc.requestRenderAll();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) doRedo();
@@ -645,7 +655,7 @@ export default function SketchPad(props: { onDone(png: Blob): void; onCancel(): 
           </div>
           {panel && <DslPanel key={panel} preset={panel} defaultGrid={false} onCancel={() => setPanel(null)} onOk={insertAxes} />}
         </div>
-        <p className="muted small">形狀畫好後可以拖曳頂點、調整大小；在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；矩形上邊的小菱形左右拖曳變成平行四邊形；按住 Shift 拉出正方形、正圓、正三角形、正多邊形和水平、垂直、45° 的線；坐標軸可以拖曳、拉四個角縮放。點到其他地方、換工具或按「完成」就定下來。</p>
+        <p className="muted small">形狀畫好後可以拖曳頂點、調整大小；在線上按兩下加點、在點上按兩下刪點，每一段中間的小方塊點一下切換直線／曲線，點一下節點可以設尖角／圓順；矩形上邊的小菱形左右拖曳變成平行四邊形；按住 Shift 拉出正方形、正圓、正三角形、正多邊形和水平、垂直、45° 的線；方向鍵微調剛畫的形狀、剛放的坐標軸（Shift 一次移 10）；坐標軸可以拖曳、拉四個角縮放。點到其他地方、換工具或按「完成」就定下來。</p>
       </div>
     </Modal>
   );

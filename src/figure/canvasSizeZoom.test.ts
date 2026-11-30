@@ -20,6 +20,7 @@ vi.mock("./browser", async (orig) => ({
 
 const { default: FigureEditor, clampZoom, gridBackgroundSize, stepZoom, zoomLimit, DEFAULT_CANVAS } = await import("./FigureEditor");
 const { readFigureMeta, stripFigureMeta } = await import("./svgFile");
+const { DecodedImages, sceneLoader } = await import("./sceneLoad");
 type FigureAi = import("./FigureEditor").FigureAi;
 
 beforeAll(() => {
@@ -233,6 +234,144 @@ describe("縮放", () => {
     expect((spy.mock.results[0].value as HTMLCanvasElement).width).toBe(860);
   });
 
+  it("[P2] 🪄 AI 美化等畫布準備好才截圖：按了 ↶ 馬上按「產生」，送出去的是復原之後的畫面（另一個 AI 第 20 次複查：原本會截到還沒載完的畫布）", async () => {
+    const ai: FigureAi = {
+      canGenerate: true,
+      expandPrompt: vi.fn(async () => "a clean diagram"),
+      refinePrompt: vi.fn(),
+      refineFromImage: vi.fn(),
+      generate: vi.fn(async () => ({ dataUrl: "data:image/png;base64,RESULT", width: 512, height: 512 })),
+      relabel: vi.fn(),
+    };
+    await openEditor({ ai });
+    await insertPhoto();
+    await act(async () => button("🪄 AI 美化")!.click());
+    svgToPng.mockClear();
+    await act(async () => {
+      button("↶ 復原")!.click(); // 拿掉照片
+      button("產生")!.click();
+    });
+    await flush();
+    await flush();
+    expect(svgToPng).toHaveBeenCalled();
+    expect(svgToPng.mock.calls[0][0]).not.toContain("<image"); // 復原之後：沒有照片
+  });
+  it("🪄 AI 美化等 AI 回覆時按 ↶：結果照樣放上去（最底層），說明是照按「產生」時的畫面畫的（SPEC §11.2.6，2026-11-30 使用者同意）", async () => {
+    let finish!: (v: { dataUrl: string; width: number; height: number }) => void;
+    const ai: FigureAi = {
+      canGenerate: true,
+      expandPrompt: vi.fn(async () => "a clean diagram"),
+      refinePrompt: vi.fn(),
+      refineFromImage: vi.fn(),
+      generate: vi.fn(() => new Promise<{ dataUrl: string; width: number; height: number }>((r) => (finish = r))),
+      relabel: vi.fn(),
+    };
+    await openEditor({ ai });
+    await stroke(1, 50, 50);
+    await stroke(1, 200, 200);
+    await act(async () => button("🪄 AI 美化")!.click());
+    await act(async () => button("產生")!.click());
+    await flush();
+    await flush();
+    expect(ai.generate).toHaveBeenCalled();
+    await act(async () => button("↶ 復原")!.click()); // 拿掉第二筆
+    await flush();
+    await act(async () => finish({ dataUrl: "data:image/png;base64,RESULT", width: 512, height: 512 }));
+    await flush();
+    await flush();
+    const objs = fabricCanvas().getObjects();
+    expect(objs).toHaveLength(2);
+    expect((objs[0] as { wbData?: { kind?: string } }).wbData?.kind).toBe("ai"); // 最底層
+    const text = document.querySelector(".fe-error")?.textContent ?? "";
+    expect(text).toContain("照按「產生」時的畫面");
+    expect(text).toContain("不能再按 ↷ 重做");
+  });
+  /** 產圖要等 finish() 才回來的 AI */
+  function waitingAi() {
+    let finish!: (v: { dataUrl: string; width: number; height: number }) => void;
+    const ai: FigureAi = {
+      canGenerate: true,
+      expandPrompt: vi.fn(async () => "a clean diagram"),
+      refinePrompt: vi.fn(),
+      refineFromImage: vi.fn(),
+      generate: vi.fn(() => new Promise<{ dataUrl: string; width: number; height: number }>((r) => (finish = r))),
+      relabel: vi.fn(),
+    };
+    return { ai, finish: () => finish({ dataUrl: "data:image/png;base64,RESULT", width: 512, height: 512 }) };
+  }
+  it("🪄 AI 美化等 AI 回覆時按 ↶ 再按 ↷：照樣放上去，說明照按「產生」時的畫面畫的，但不說不能重做（另一個 AI 第 23 次複查）", async () => {
+    const { ai, finish } = waitingAi();
+    await openEditor({ ai });
+    await stroke(1, 50, 50);
+    await stroke(1, 200, 200);
+    await act(async () => button("🪄 AI 美化")!.click());
+    await act(async () => button("產生")!.click());
+    await flush();
+    await flush();
+    await act(async () => button("↶ 復原")!.click());
+    await flush();
+    await act(async () => button("↷ 重做")!.click());
+    await flush();
+    await act(async () => finish());
+    await flush();
+    await flush();
+    expect(fabricCanvas().getObjects()).toHaveLength(3);
+    const text = document.querySelector(".fe-error")?.textContent ?? "";
+    expect(text).toContain("照按「產生」時的畫面");
+    expect(text).not.toContain("不能再按 ↷ 重做");
+  });
+  it("🪄 AI 美化等 AI 回覆時按 ↶ 但復原沒有完成：說明的是復原沒有完成（不被蓋掉；另一個 AI 第 23 次複查）", async () => {
+    const { ai, finish } = waitingAi();
+    await openEditor({ ai });
+    await stroke(1, 50, 50);
+    await act(async () => button("🪄 AI 美化")!.click());
+    await act(async () => button("產生")!.click());
+    await flush();
+    await flush();
+    const broken = vi.spyOn(sceneLoader, "load").mockRejectedValue(new Error("圖片讀不進來"));
+    await act(async () => button("↶ 復原")!.click());
+    await flush();
+    broken.mockRestore();
+    await act(async () => finish());
+    await flush();
+    await flush();
+    expect(document.querySelector(".fe-error")?.textContent ?? "").toContain("復原（或重做）沒有完成");
+  });
+  it("[P3] 美化截圖時按了存檔、之後復原沒有完成：存檔被擋下時，合併的說明（復原沒有完成＋美化的結果放上去了）留著，後面接還沒存檔（另一個 AI 第 26 次複查）", async () => {
+    const { ai, finish } = waitingAi();
+    const onSave = await openEditor({ ai });
+    await stroke(1, 50, 50);
+    await stroke(1, 200, 200);
+    await act(async () => button("↶ 復原")!.click()); // 留下可以重做的步驟
+    await flush();
+    await act(async () => button("🪄 AI 美化")!.click());
+    await act(async () => {
+      button("產生")!.click();
+      button("完成並存檔")!.click(); // 存檔等美化做完
+    });
+    await flush();
+    await flush();
+    const broken = vi.spyOn(sceneLoader, "load").mockRejectedValue(new Error("圖片讀不進來"));
+    await act(async () => button("↶ 復原")!.click()); // 沒有完成
+    await flush();
+    broken.mockRestore();
+    await act(async () => finish());
+    await flush();
+    await flush();
+    expect(onSave).not.toHaveBeenCalled();
+    const text = document.querySelector(".fe-error")?.textContent ?? "";
+    expect(text).toContain("復原（或重做）沒有完成");
+    expect(text).toContain("照按「產生」時的畫面");
+    expect(text).toContain("還沒存檔");
+  });
+  it("[P2] 只用手指畫（觸控、一筆一筆放開）：每一步用到哪些圖片的紀錄照樣清（另一個 AI 第 23 次複查：原本手指在畫面上時不清，放開後也沒補清）", async () => {
+    await openEditor();
+    await insertPhoto();
+    await act(async () => button("✎ 筆")!.click());
+    for (let i = 0; i < 66; i++) await stroke(1, 20 + (i % 20) * 30, 20 + Math.floor(i / 20) * 60);
+    const srcs = (window as unknown as { __aiTutorDev: { figureHistorySrcs: Map<string, string[]> } }).__aiTutorDev.figureHistorySrcs;
+    expect(srcs.size).toBeLessThanOrEqual(61);
+  });
   it("放大時 🪄 AI 美化：送出去的草圖是整張畫布的 100%", async () => {
     const ai: FigureAi = {
       canGenerate: true,
@@ -253,7 +392,106 @@ describe("縮放", () => {
     expect(svgToPng).toHaveBeenCalled();
     expect(svgToPng.mock.calls.at(-1)![0]).toMatch(/<svg [^>]*width="860" height="560" viewBox="0 0 860 560"/);
   });
+  it("[P2] 🪄 AI 美化之後 ↶ 再 ↷：新圖照樣在最底層，存檔也是（另一個 AI 第 12 次複查：原本記下步驟之後才移到底層，↷ 之後跑到最上面、遮住筆跡）", async () => {
+    const ai: FigureAi = {
+      canGenerate: true,
+      expandPrompt: vi.fn(async () => "a clean diagram"),
+      refinePrompt: vi.fn(),
+      refineFromImage: vi.fn(),
+      generate: vi.fn(async () => ({ dataUrl: "data:image/png;base64,RESULT", width: 512, height: 512 })),
+      relabel: vi.fn(),
+    };
+    const onSave = await openEditor({ ai });
+    await insertPhoto();
+    await act(async () => button("🪄 AI 美化")!.click());
+    await act(async () => button("產生")!.click());
+    await flush();
+    await flush();
+    const kinds = () => fabricCanvas().getObjects().map((o) => (o as { wbData?: { kind?: string } }).wbData?.kind ?? "photo");
+    expect(kinds()).toEqual(["ai", "photo"]);
+    // jsdom 不載入圖片：復原、重做讀回的圖片用記憶體裡的畫布
+    const revive = vi.spyOn(FabricImage, "fromObject").mockImplementation((async (o: Record<string, unknown>) => {
+      const { type: _t, src: _s, filters: _f, resizeFilter: _r, crossOrigin: _c, ...rest } = o;
+      return new FabricImage(Object.assign(document.createElement("canvas"), { width: 120, height: 60 }), rest);
+    }) as never);
+    await act(async () => button("↶ 復原")!.click());
+    await flush();
+    expect(kinds()).toEqual(["photo"]);
+    await act(async () => button("↷ 重做")!.click());
+    await flush();
+    revive.mockRestore();
+    expect(kinds()).toEqual(["ai", "photo"]);
+    const svg = await save(onSave);
+    expect((readFigureMeta(svg)!.fabric as { objects: Array<{ wbData?: { kind?: string } }> }).objects.map((o) => o.wbData?.kind ?? "photo")).toEqual(["ai", "photo"]);
+  });
 
+  it("打開舊圖還在載入（蓋著「載入中」）時：Ctrl＋滾輪照樣縮放（子 agent 複查：原本被蓋住的那一層擋掉）", async () => {
+    const onSave = await openEditor();
+    await stroke(1, 50, 50);
+    const svg = await save(onSave);
+    act(() => root!.unmount());
+    root = null;
+    const load = sceneLoader.load;
+    const slow = vi.spyOn(sceneLoader, "load").mockImplementation(async (...args: Parameters<typeof sceneLoader.load>) => {
+      await new Promise((r) => setTimeout(r, 300));
+      return load.apply(sceneLoader, args);
+    });
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => root!.render(createElement(FigureEditor, { ai: null, initialSvg: svg, subjectHint: "數學", onSave: vi.fn(), onCancel: vi.fn() })));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 150))));
+    const cover = document.querySelector<HTMLElement>(".fe-loading")!;
+    expect(cover).not.toBeNull();
+    const before = fabricCanvas().getZoom();
+    const zoomWheel = new WheelEvent("wheel", { deltaY: -100, ctrlKey: true, bubbles: true, cancelable: true, clientX: 50, clientY: 50 });
+    cover.dispatchEvent(zoomWheel);
+    await frame();
+    expect(zoomWheel.defaultPrevented).toBe(true);
+    expect(fabricCanvas().getZoom()).toBeCloseTo(before * Math.exp(0.2));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 250))));
+    slow.mockRestore();
+  });
+  it("📐 視窗開著時按 ↶（要重新讀圖片、比較慢），載入中按「套用」：等載完再改大小（子 agent 複查：原本關了視窗、沒改）", async () => {
+    await openEditor();
+    await stroke(1, 50, 50); // 一個復原步驟
+    await act(async () => buttonStarting("📐")!.click());
+    await act(async () => buttonStarting("直式")!.click());
+    const load = sceneLoader.load;
+    const slow = vi.spyOn(sceneLoader, "load").mockImplementation(async (...args: Parameters<typeof sceneLoader.load>) => {
+      await new Promise((r) => setTimeout(r, 100));
+      return load.apply(sceneLoader, args);
+    });
+    await act(async () => {
+      button("↶ 復原")!.click();
+      button("套用")!.click();
+    });
+    await act(async () => void (await new Promise((r) => setTimeout(r, 200))));
+    slow.mockRestore();
+    expect(sizeLabel()).toBe("📐 560×860");
+    expect(fabricCanvas().getObjects()).toHaveLength(0); // 復原也做了
+  });
+  it("📐 視窗開著時按 ↶（比較慢），載入中按「套用」再按「完成並存檔」：存的是新的大小（子 agent 第二輪複查：原本存檔搶先）", async () => {
+    const onSave = await openEditor();
+    await stroke(1, 50, 50);
+    await stroke(1, 200, 200);
+    await act(async () => buttonStarting("📐")!.click());
+    await act(async () => buttonStarting("直式")!.click());
+    const load = sceneLoader.load;
+    const slow = vi.spyOn(sceneLoader, "load").mockImplementation(async (...args: Parameters<typeof sceneLoader.load>) => {
+      await new Promise((r) => setTimeout(r, 100));
+      return load.apply(sceneLoader, args);
+    });
+    await act(async () => {
+      button("↶ 復原")!.click();
+      button("套用")!.click();
+      button("完成並存檔")!.click();
+    });
+    await act(async () => void (await new Promise((r) => setTimeout(r, 200))));
+    slow.mockRestore();
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(readFigureMeta(onSave.mock.calls[0][0] as string)!.canvas).toEqual({ width: 560, height: 860 });
+  });
   it("Ctrl＋滾輪放大（不讓整個 App 縮放）；一般的滾輪不縮放", async () => {
     await openEditor();
     const host = document.querySelector<HTMLElement>(".fe-canvas-host")!;
@@ -336,6 +574,38 @@ describe("觸控螢幕兩指縮放", () => {
     expect(fabricCanvas().getObjects()).toHaveLength(62);
     const svg = await save(onSave);
     expect((readFigureMeta(svg)!.fabric as { objects: unknown[] }).objects).toHaveLength(62);
+  });
+  it("[P2] 撤回第一根手指的筆跡時有一張圖片讀不進來：照樣只撤回筆跡，圖片留著（另一個 AI 第 10 次複查同一個原因：Fabric 略過那張圖，圖片跟著不見）", async () => {
+    await openEditor();
+    await insertPhoto();
+    await act(async () => button("✎ 筆")!.click());
+    // 記憶體裡沒有那張圖、要重新讀（備用路徑；SPEC §11.2.6），又讀不進來
+    const miss = vi.spyOn(DecodedImages.prototype, "get").mockReturnValue(undefined);
+    const broken = vi.spyOn(FabricImage, "fromObject").mockRejectedValue(new Error("無法解碼"));
+    await pinchAfterStroke();
+    broken.mockRestore();
+    miss.mockRestore();
+    const objs = fabricCanvas().getObjects();
+    expect(objs).toHaveLength(1);
+    expect(objs[0]).toBeInstanceOf(FabricImage);
+  });
+
+  it("[P3] 復原拿掉照片後，第一根手指放上文字、第二根手指縮放：撤回之後按 ↷，照片不用重新解碼（另一個 AI 第 22 次複查：原本手指放的文字清掉重做時，連圖片快取一起清了）", async () => {
+    await openEditor();
+    await insertPhoto();
+    await act(async () => button("↶ 復原")!.click()); // 拿掉照片：重做紀錄裡有它
+    await flush();
+    expect(fabricCanvas().getObjects()).toHaveLength(0);
+    await act(async () => button("T 文字")!.click());
+    await pinchAfterStroke(); // 第一根手指一按就放上文字（記下一步、清掉重做）；縮放後撤回，重做紀錄回來
+    expect(fabricCanvas().getObjects()).toHaveLength(0);
+    const decode = vi.spyOn(FabricImage, "fromObject").mockRejectedValue(new Error("不應該重新解碼"));
+    await act(async () => button("↷ 重做")!.click());
+    await flush();
+    const calls = decode.mock.calls.length;
+    decode.mockRestore();
+    expect(calls).toBe(0);
+    expect(fabricCanvas().getObjects()).toHaveLength(1);
   });
 
   /** 圖片載入延後到 release() 才完成（縮放的時候才放上畫布） */

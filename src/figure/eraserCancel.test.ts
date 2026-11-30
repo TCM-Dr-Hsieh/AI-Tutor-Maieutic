@@ -8,7 +8,7 @@
  * 第四輪複查：擦到一半變成兩指縮放、縮放時有圖片放上畫布：手指擦掉的也放回去
  * 第五輪複查：照像素找時取樣用的小畫布照容差調整（原本停在 1×1，預設粗細的筆跡擦不掉）
  */
-import { config, FabricImage, Rect, type Canvas, type FabricObject } from "fabric";
+import { config, FabricImage, FabricObject, Rect, type Canvas } from "fabric";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -19,6 +19,8 @@ vi.mock("./browser", async (orig) => ({
 }));
 
 const { default: FigureEditor } = await import("./FigureEditor");
+const { readFigureMeta } = await import("./svgFile");
+const { sceneLoader } = await import("./sceneLoad");
 
 beforeAll(() => {
   vi.stubGlobal(
@@ -396,6 +398,118 @@ describe("擦到一半變成兩指縮放（2026-11-24 第四輪複查）", () =>
     expect(fabricCanvas().getObjects()).toEqual([a, b, photo]);
   });
 
+  /** 第一根手指擦掉 A、第二根手指縮放，再都放開；放開的同時 then()（撤回還沒做完） */
+  async function eraseAThenPinchAnd(a: FabricObject, then: () => void) {
+    act(() => button("🧽 擦掉")!.click());
+    fabricCanvas().perPixelTargetFind = false; // jsdom 的畫布沒有像素：照外框找碰到的物件
+    const c = a.getCenterPoint();
+    touch("touchstart", [[1, c.x, c.y]], [[1, c.x, c.y]]);
+    expect(fabricCanvas().getObjects()).not.toContain(a);
+    touch("touchstart", [[1, c.x, c.y], [2, c.x + 100, c.y]], [[2, c.x + 100, c.y]]);
+    touch("touchmove", [[1, c.x - 20, c.y], [2, c.x + 120, c.y]], [[1, c.x - 20, c.y], [2, c.x + 120, c.y]]);
+    await act(async () => {
+      touch("touchend", [[1, c.x - 20, c.y]], [[2, c.x + 120, c.y]]);
+      touch("touchend", [], [[1, c.x - 20, c.y]]);
+      then();
+    });
+    await flush();
+    await flush();
+  }
+  it("[P2] 兩指放開、撤回還沒做完時按 ↶：撤回做完才復原，拿掉的是最後畫的 B（另一個 AI 第 13 次複查：原本兩個同時載入，晚完成的撤回蓋掉復原）", async () => {
+    const { a } = await editorWithTwoStrokes();
+    await eraseAThenPinchAnd(a, () => button("↶ 復原")!.click());
+    expect(fabricCanvas().getObjects()).toHaveLength(1); // A 放回去之後，復原拿掉 B
+    await act(async () => button("↷ 重做")!.click());
+    await flush();
+    expect(fabricCanvas().getObjects()).toHaveLength(2);
+  });
+  it("[P2] 兩指放開、撤回還沒做完時貼上：不貼（和復原、重做載入中一樣；另一個 AI 第 13 次複查：原本先出現、撤回做完又被蓋掉）", async () => {
+    const { a, b } = await editorWithTwoStrokes();
+    await act(async () => {
+      fabricCanvas().setActiveObject(b);
+      fabricCanvas().fire("selection:created", { selected: [b] } as never);
+    });
+    await act(async () => button("⧉")!.click()); // B 複製到剪貼簿
+    await flush();
+    const clone = vi.spyOn(FabricObject.prototype, "clone");
+    await eraseAThenPinchAnd(a, () => button("📋 貼上")!.click());
+    const pasted = clone.mock.calls.length;
+    clone.mockRestore();
+    expect(pasted).toBe(0);
+    expect(fabricCanvas().getObjects()).toHaveLength(2); // A 放回去、沒有多出副本
+  });
+  it("縮放之前開始的貼上，在撤回還在載入時複製好：等撤回做完再貼上（SPEC §11.2.6：原本不貼、也沒有說明）", async () => {
+    const { a, b } = await editorWithTwoStrokes();
+    await act(async () => {
+      fabricCanvas().setActiveObject(b);
+      fabricCanvas().fire("selection:created", { selected: [b] } as never);
+    });
+    await act(async () => button("⧉")!.click());
+    await flush();
+    const original = FabricObject.prototype.clone;
+    const slowClone = vi.spyOn(FabricObject.prototype, "clone").mockImplementation(async function (this: FabricObject, ...args: Parameters<FabricObject["clone"]>) {
+      await new Promise((r) => setTimeout(r, 40));
+      return original.apply(this, args) as never;
+    });
+    const load = sceneLoader.load;
+    const slowLoad = vi.spyOn(sceneLoader, "load").mockImplementation(async (...args: Parameters<typeof sceneLoader.load>) => {
+      await new Promise((r) => setTimeout(r, 100)); // 撤回要重新讀（備用路徑）：複製在這段時間做完
+      return load.apply(sceneLoader, args);
+    });
+    await act(async () => button("📋 貼上")!.click());
+    await eraseAThenPinchAnd(a, () => undefined);
+    await act(async () => void (await new Promise((r) => setTimeout(r, 200))));
+    slowClone.mockRestore();
+    slowLoad.mockRestore();
+    expect(fabricCanvas().getObjects()).toHaveLength(3); // A 放回去、B、貼上的 B
+  });
+  it("對照組：縮放之前開始的貼上，撤回做完之後才複製好：照樣貼上（撤回不作廢它）", async () => {
+    const { a, b } = await editorWithTwoStrokes();
+    await act(async () => {
+      fabricCanvas().setActiveObject(b);
+      fabricCanvas().fire("selection:created", { selected: [b] } as never);
+    });
+    await act(async () => button("⧉")!.click());
+    await flush();
+    const original = FabricObject.prototype.clone;
+    const slow = vi.spyOn(FabricObject.prototype, "clone").mockImplementation(async function (this: FabricObject, ...args: Parameters<FabricObject["clone"]>) {
+      await new Promise((r) => setTimeout(r, 60));
+      return original.apply(this, args) as never;
+    });
+    await act(async () => button("📋 貼上")!.click());
+    await eraseAThenPinchAnd(a, () => undefined);
+    await act(async () => void (await new Promise((r) => setTimeout(r, 120))));
+    slow.mockRestore();
+    expect(fabricCanvas().getObjects()).toHaveLength(3); // A 放回去、B、貼上的 B
+  });
+  it("[P2] 兩指放開後、撤回還沒完成就按「完成並存檔」：等撤回完才存，擦掉的 A 照樣在（另一個 AI 第 12 次複查：原本存成 A 被擦掉的樣子）", async () => {
+    const onSave = vi.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => root!.render(createElement(FigureEditor, { ai: null, subjectHint: "數學", onSave, onCancel: vi.fn() })));
+    await flush();
+    await flush();
+    await stroke(40, 40); // A
+    await stroke(200, 120); // B
+    const [a] = fabricCanvas().getObjects();
+    act(() => button("🧽 擦掉")!.click());
+    fabricCanvas().perPixelTargetFind = false; // jsdom 的畫布沒有像素：照外框找碰到的物件
+    const c = a.getCenterPoint();
+    touch("touchstart", [[1, c.x, c.y]], [[1, c.x, c.y]]);
+    expect(fabricCanvas().getObjects()).not.toContain(a);
+    touch("touchstart", [[1, c.x, c.y], [2, c.x + 100, c.y]], [[2, c.x + 100, c.y]]);
+    touch("touchmove", [[1, c.x - 20, c.y], [2, c.x + 120, c.y]], [[1, c.x - 20, c.y], [2, c.x + 120, c.y]]);
+    await act(async () => {
+      touch("touchend", [[1, c.x - 20, c.y]], [[2, c.x + 120, c.y]]);
+      touch("touchend", [], [[1, c.x - 20, c.y]]);
+      button("完成並存檔")!.click(); // 撤回還沒做（要等 Fabric 收尾、載入）
+    });
+    await flush();
+    await flush();
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect((readFigureMeta(onSave.mock.calls[0][0] as string)!.fabric as { objects: unknown[] }).objects).toHaveLength(2);
+  });
   it("對照組：縮放時沒有別的變更，A 放回去、沒有多出復原步驟", async () => {
     const { a } = await editorWithTwoStrokes();
     await eraseThenPinch(a, () => undefined);

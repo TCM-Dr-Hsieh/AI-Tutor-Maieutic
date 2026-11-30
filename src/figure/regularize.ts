@@ -188,8 +188,8 @@ export function regularActions(o: FabricObject | null | undefined): RegularActio
   return [];
 }
 
-/** 新的頂點（畫布座標）放回 WbPoly：每一段、每個點的設定不變。每個頂點移動都不到 0.01 時不改，回傳 false */
-function placePoly(o: WbPoly, target: P[]): boolean {
+/** 新的頂點（畫布座標）放回 WbPoly：每一段、每個點的設定不變。每個頂點移動都不到 0.01 時不改，回傳 false（方向鍵移節點也用，nudge.ts） */
+export function placePoly(o: WbPoly, target: P[]): boolean {
   const before = o.points.map((_, i) => canvasPointOf(o, i));
   if (target.length !== before.length || target.every((p, i) => Math.hypot(p.x - before[i].x, p.y - before[i].y) < SAME)) return false;
   // 照目前的變換（旋轉、縮放）換回圖形自己的座標；setPath 會讓第 0 點留在原本的位置，再整個移到新的第 0 點
