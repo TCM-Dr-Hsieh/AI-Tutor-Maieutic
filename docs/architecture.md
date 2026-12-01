@@ -21,7 +21,7 @@
 │                    儲存 storage/（存檔佇列、垃圾桶）                                    │
 └────────────────────────┼───────────────────────────────────────────────────────────┘
                          ▼
-   Rust（src-tauri/）：檔案、Windows 認證管理員（金鑰）、OAuth 回呼、PDF、自我測試
+   Rust（src-tauri/）：檔案、Windows 認證管理員（金鑰）、OAuth 回呼、PDF、互動網頁的導覽防護與截螢幕、開本機檔案、自我測試
 ```
 
 - **沒有自己的伺服器**：所有 AI 請求從使用者的裝置直接送到 OpenRouter（或使用者填的服務），資料存在本機。
@@ -51,7 +51,8 @@
 | `src/lib/` | 設定、金鑰、朗讀、外觀等共用 | `settings.ts`、`secrets.ts` |
 | `src/components/` | 設定頁與各種視窗 | `SettingsDialog.tsx`、`Whiteboard.tsx` |
 | `src/figure/` | 繪圖 DSL、圖檔格式、圖案視窗、動畫 | `dsl.ts`、`svgFile.ts`、`FigureEditor.tsx` |
-| `src-tauri/src/` | Rust：金鑰、OAuth、PDF、自我測試 | `lib.rs`（指令註冊）、`secrets.rs` |
+| `src/interactive/` | 白板裡的互動網頁（第 3.7 節） | `page.ts`、`runtime.ts`、`block.ts`、`probe.ts` |
+| `src-tauri/src/` | Rust：金鑰、OAuth、PDF、互動網頁的導覽防護（`frames.rs`）與截螢幕（`capture.rs`）、開本機檔案（`localfiles.rs`）、自我測試 | `lib.rs`（指令註冊）、`secrets.rs` |
 | `skills/ai-tutor-skill/` | 產生學習包的 skill（Python，MIT） | `SKILL.md` |
 | `scripts/` | 用真的模型跑的 smoke 測試；打包時產生第三方授權清單 | `thirdPartyLicenses.ts` |
 
@@ -130,6 +131,17 @@
   - 各服務的網址欄：`changeServiceUrl`。
   - 上面的 AI 服務的網址：`withBaseUrl`（手動改、一鍵連結、還原預設模型都用它）。
 
+### 3.7 白板裡的互動網頁、白板的連結
+
+互動網頁（SPEC §9.3）是 AI 或學生放上白板的單一 HTML，在隔離的 iframe 裡跑：
+
+- **組網頁**：`interactive/page.ts` 的 `assemblePage`：加 CSP（不能連網、只認這一次的 nonce）、內附套件的 import map（套件的文字由 `libs.ts` 用到才載入；打包時由 `scripts/interactiveLibs.ts` 包成文字）、拿掉子框架（`stripLeaky`）、改寫 `javascript:` 連結（`rewriteJsLink`），最前面放 `wb` 小模組。
+- **`wb` 小模組**：`interactive/runtime.ts` 的 `interactiveRuntime`，在網頁裡、網頁的程式之前執行：滑桿、按鈕、手寫板、回報、存進度、起始值、防護（擋子框架、shadow DOM）、連結點了不開只說明；試玩那一份（`boot.probe`）另外有試玩執行器（`setupProbe`：模擬指標事件、讀值、截圖、計時器版的 `requestAnimationFrame`）。
+- **iframe 與訊息**：`interactive/frame.ts`（`mountFrame`、`dispatchFrameMessage`：網頁送來的一律當成不可信的資料）。桌面版用 asset 網址載入（另一個程序）；Rust 的 `frames.rs` 擋下 iframe 自己導到別的地方、子框架，防護裝不上就不執行（`interactive_guard`；前端在 `platform/frameGuard.ts` 問）。真的截螢幕：Rust 的 `capture.rs`，前端 `platform/capture.ts`。
+- **白板的區塊**：`interactive/block.ts` 的 `buildInteractiveBlock`（載入、同時最多 4 個、大視窗、底下的說明、存進度 `state.ts`）。
+- **AI**：`agent/tools.ts` 的 `make_interactive`、`try_interactive`；放上前的檢查 `interactive/check.ts`，試玩 `interactive/probe.ts`（`runAutoplay`、`runProbeSteps`）；給 AI 的指引 `agent/guides/interactive.md`。
+- **白板的連結**（SPEC §9.4）：`editor/linkTarget.ts`（`classifyLink` 決定開到哪裡；`linkAtCol` 是編輯時 Ctrl＋點；`boardLinkPath` 把 AI 讀檔用的 `/this/…` 當成這一刷的檔案，點連結和匯出共用），開檔案走 Rust 的 `open_local_file`（前端 `platform/openLocal.ts`）；整個 App 的連結防護在 `app/linkGuard.ts`。
+
 ## 4. 常見的修改怎麼做
 
 | 要做的事 | 改哪裡 |
@@ -153,7 +165,7 @@
 4. **更新文件**：SPEC 對應的段落、`docs/user-guide.md`（使用說明；學習總導師回答「怎麼用」時讀它）、`docs/manual-test-checklist.md`（手動檢查清單）。
 5. **審查文件**：`docs/review/xxx.md`，寫問題、原因、修法、測試、突變；之後每一輪複查加一節。
 6. **subagent 檢查，再交給另一個 AI 複查**；使用者說要提交才提交，說要推送才推送。
-7. **打包**：`npm run tauri:build`（幾分鐘；輸出 `src-tauri/target/release/bundle/nsis/`）。
+7. **打包**：`npm run tauri:build`（幾分鐘；輸出 `src-tauri/target/release/bundle/nsis/`）。打包後把 `dist/third-party-sources.md`、`dist/third-party-licenses.json` 複製到同一個資料夾（Release 要和安裝檔一起上傳，標題寫的提交要和安裝檔同一個），手動檢查清單開頭的安裝檔時間與提交跟著改。發布時從 Release 標籤的那個提交打包（「ℹ 關於」的提交編號才對得上；SPEC §17）。
 
 收尾原則：常見的問題要修，罕見但嚴重的要修；罕見的小問題好修就修，不好修就記下來，以免越修衍生越多問題。
 
@@ -170,6 +182,9 @@
 - **設定改了要能停**：新增一個會送資料出去的服務，要比照第 3.3 節，給它一個「設定版本」：撤回同意或換了服務時，送到一半的請求要停，晚回來的結果不用。
 - **還沒有真的使用者**：資料格式、設定預設值可以直接改，不做遷移（真的有使用者之後就要改成要做）。
 - **桌面版拖不進檔案**：Tauri 2 的視窗預設開啟原生的拖放（`dragDropEnabled`），Windows 上網頁就收不到檔案的拖放事件，白板、對話框、共用資源都拖不進去（只能 Ctrl+V）；瀏覽器開發模式沒有 Tauri，看不出來。`src-tauri/tauri.conf.json` 的視窗要設 `"dragDropEnabled": false`（`src/app/desktopConfig.test.ts` 會檢查）；新增視窗時也要設。拖放交給網頁之後，檔案拖到沒有處理拖放的地方會被打開、從瀏覽器拖來的連結放在不能輸入的地方會導向那個網址，都會換掉整個 App：`src/main.tsx` 掛了全域的防護（`app/dropGuard.ts`；連結放在文字輸入框、contenteditable（白板文字）照常插入網址；數字欄、唯讀或停用的欄位擋下）。新增會接檔案（或連結）拖放的區塊時，`dragover` 要 `preventDefault()`，不然會被防護擋下（不准放下）。白板的 drop 在捕獲階段把所有檔案攔下（`components/boardDrop.ts`），不收的類型不能往下傳給 CodeMirror：它會把整份檔案讀成文字插進白板。
+- **互動網頁的 iframe 裡看得到 Tauri 注入的程式**：Tauri、WebView2 注入到每一個 frame（`__TAURI_INTERNALS__`、opener 外掛接住 `target="_blank"` 連結的點擊）。呼叫不到 App（CSP 擋下 App 的通道、指令沒有回應），但會出現奇怪的副作用，例如原本點連結出現「想連網（ipc.localhost）」。改互動網頁的防護時，用桌面版自我測試（`interactive-isolation` 等）在真的 WebView2 裡驗證，jsdom 看不出來。
+- **AI 的試玩框看不見**：桌面版的試玩框在另一個程序、透明，實測它的 `requestAnimationFrame` 每秒只有約 3 格（推測是沒畫到畫面上，沒有證實），所以試玩那一份改用計時器（`runtime.ts` 的 `setupProbe`）。試玩送的指標事件是程式模擬的，盡量照 Chromium，網頁在手勢途中搬動 DOM 的少見組合可能不同（SPEC §9.3 記了，不再追）。
+- **安裝版開著時，桌面版自我測試跑不起來**：App 只允許開一個（`tauri-plugin-single-instance`），自我測試那一份啟動後就結束、沒有報告。先關掉安裝版。
 - **對話視窗會繼承外層的樣式**：`components/Modal.tsx` 不是 portal，視窗的 DOM 在打開它的元件裡面（例如訊息附件的檢視視窗在學生訊息的藍色泡泡裡）。會往下繼承的樣式（文字顏色、`white-space`、`overflow-wrap`）`.modal` 自己設定了（`src/components/modalStyle.test.ts` 檢查）。視窗的背景是 grid 置中，`.modal` 要有 `min-width: 0`，不然一長串沒有空格的字會把整欄撐寬、視窗推出畫面；`position: fixed` 的背景照常蓋滿畫面，但外層有 `opacity`、`transform`、`filter` 時視窗也會跟著變淡或被裁切；外層自成一層（`position: fixed` 加 `z-index`，例如窄畫面時抽屜狀態的對話框）時，視窗的 `z-index` 也只在那一層裡比（休息提醒橫條會疊在視窗背景上面）。這種地方要把視窗放到外面。
 
 ## 7. 開發環境
@@ -178,7 +193,7 @@
 |---|---|
 | `npm run dev` | 瀏覽器開發模式（http://localhost:5183；`.claude/launch.json` 的 `app-dev`） |
 | `npm run tauri:dev` | 桌面版開發模式 |
-| `npm test` | 全部單元測試（約 2,800 個） |
+| `npm test` | 全部單元測試（約 3,300 個） |
 | `npm run typecheck` | 型別檢查 |
 | `npm run tauri:build` | 打包 Windows 安裝檔（會執行 `cargo metadata`、`cargo tree` 產生第三方授權清單；新電腦第一次可能要連網下載 crate） |
 | `npm run agent:smoke` 等 | 用真的模型跑一次 Agent（`scripts/`，會花錢） |

@@ -1,6 +1,6 @@
 # AI-Tutor-Maieutic SPEC
 
-> 狀態：2026-11-17 整理自設計討論，之後隨實作更新：M1～M3 與桌面版加強已完成，M4 還沒開始（2026-11-25 全面對照過程式）。
+> 狀態：2026-11-17 整理自設計討論，之後隨實作更新：M1～M3、桌面版加強、白板裡的互動網頁與白板的連結（§9.3、§9.4）已完成，M4 還沒開始。2026-11-25 全面對照過程式；2026-12-02 發布 v1.0.0 前再對照一次。
 > Maieutic（產婆術）：蘇格拉底不直接給答案，而是用提問引導學生自己「生出」理解。這也是本 App 所有 AI agent 的教學原則。
 
 ---
@@ -84,7 +84,7 @@ M4 之前先做桌面版加強。2026-11-19 定案的部分分三個階段：
 | 2. 長上下文壓縮 | 依預算放對話、舊對話摘要（§12.8） |
 | 3. 白板裡的影片 | ① 學生自己插入 ② AI 插入片段或連結 ③ AI 看影片（§9.2） |
 
-**v1.0.0**（2026-11-29）：桌面版（Windows）的第一個正式版，在 GitHub Release 發布：安裝檔，加上打包產生的 `third-party-sources.md`、`third-party-licenses.json`（§16.1、§17）。M4（Android、同步、上架）之後再做。
+**v1.0.0**（2026-11-29 定版本號；2026-12-02 發布）：桌面版（Windows）的第一個正式版，在 GitHub Release 發布：安裝檔，加上打包產生的 `third-party-sources.md`、`third-party-licenses.json`（§16.1、§17）。比 11-29 定版本號時多了白板裡的互動網頁（§9.3）與白板的連結（§9.4）；版本號照舊 1.0.0（之前沒有發布過）。M4（Android、同步、上架）之後再做。
 
 **統一檢查之後再做**（2026-11-20 記下，參考 TCM-Meridian 的「每一步重組整份上下文」做法；上下文本身維持多則訊息往後加，不改）：
 
@@ -125,15 +125,16 @@ src/
   chem/        化學（反應式、機構圖、RDKit）
   attach/      對話附件、語音輸入
   pdf/         PDF 講義（§11.5）
+  interactive/ 白板裡的互動網頁（§9.3）：組網頁（隔離、CSP）、網頁裡的 wb 小模組、iframe 與訊息、白板的區塊、放上前的檢查、AI 試玩與截圖
   python/      Python（Pyodide）沙盒（§12.9）
   export/      md、PDF 匯出
   lib/         共用：設定、版本歷史、Markdown（含 Mermaid 的修正，elkStub.ts）、朗讀、外觀、OpenRouter 連結（OAuth PKCE）、第三方授權清單的格式…
-  platform/    開外部連結（系統瀏覽器；桌面版與瀏覽器版的其他差異在 storage/、lib/secrets.ts 等各自的地方）
+  platform/    開外部連結（系統瀏覽器）、開本機檔案（openLocal.ts）、互動網頁的防護狀態（frameGuard.ts）、真的截螢幕（capture.ts）；桌面版與瀏覽器版的其他差異在 storage/、lib/secrets.ts 等各自的地方
   i18n/        介面文字（zh-TW）
   components/  各種視窗與面板
 src-tauri/     Tauri（Rust）
 skills/ai-tutor-skill/   skill（MIT）
-scripts/      用真的模型跑的 smoke 測試；打包時產生第三方授權清單（thirdPartyLicenses.ts；licenses/：套件沒附的授權聲明，§16.1）
+scripts/      用真的模型跑的 smoke 測試；打包時產生第三方授權清單（thirdPartyLicenses.ts；licenses/：套件沒附的授權聲明，§16.1）；互動網頁內附的套件打包成文字（interactiveLibs.ts，§9.3）
 docs/          架構導覽（architecture.md：維護時從哪裡讀起）、化學格式（chem.md）、使用說明（user-guide.md）、手動檢查清單、各次修改的複查文件（review/）
 ```
 
@@ -1627,7 +1628,7 @@ C. 截圖：
 - 裁切、頁面、截圖的圖檔 metadata 記下 `from`：`kind`（pdf、video、image、docx、figure）、路徑、名稱、頁碼、時間、第幾張圖、範圍（0～1）、整理過的頁的拉直角度（`clean`）。圖說不自動加「出自…」，要的話學生自己寫。
 - 匯出見 §14.2：PDF 複製到 `pdf/`，Obsidian 用連結（不嵌入）。Obsidian 內建的 PDF 檢視器不能手寫（手寫在 App 的頁面圖片上做，匯出時筆跡畫進圖裡）。
 
-**還沒實測**：AI 轉寫（要 AI 的金鑰與同意）、家教真的呼叫 `insert_pdf_pages`（同上；瀏覽器裡實測了真的 pdf.js 畫頁面、文字層、進度、人用的「📄 插入 PDF」照常）、真的 iPhone HEIC 照片（測試環境做不出 HEIC 檔，解碼器在）、桌面版（WebView2）的觸控筆壓力。
+**還沒實測**：真的 iPhone HEIC 照片（測試環境做不出 HEIC 檔，解碼器在）。AI 轉寫、家教真的呼叫 `insert_pdf_pages`、桌面版（WebView2）的觸控筆壓力：2026-12-02 使用者實測正常。
 
 ### 11.6 動畫的旁白與對話（2026-11-25 定案）
 
