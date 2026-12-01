@@ -13,6 +13,7 @@ import animation from "./guides/animation.md?raw";
 import chem from "./guides/chem.md?raw";
 import figure from "./guides/figure.md?raw";
 import python from "./guides/python.md?raw";
+import interactive from "./guides/interactive.md?raw";
 import { isAnimatedSpec } from "../figure/animate";
 import { advancedFeatures } from "../figure/advanced";
 
@@ -35,6 +36,7 @@ export const GUIDES: Record<string, Guide> = {
   animation: guide(animation, "動畫製作技巧指引", "draw_figure", "做動畫（含旁白與對話）之前"),
   chem: guide(chem, "化學機構圖指引", "draw_chem", "每次用 draw_chem 之前"),
   python: guide(python, "Python 資料分析指引", "run_python", "每次用 run_python 之前"),
+  interactive: guide(interactive, "互動網頁指引", "make_interactive", "每次用 make_interactive 之前"),
 };
 
 /** 這一輪有的工具用得到哪些指引 */
@@ -47,6 +49,7 @@ export function requiredGuides(tool: string, spec?: unknown): string[] {
   if (tool === "draw_figure") return [...(advancedFeatures(spec).length ? ["figure"] : []), ...(isAnimatedSpec(spec) ? ["animation"] : [])];
   if (tool === "draw_chem") return ["chem"];
   if (tool === "run_python") return ["python"];
+  if (tool === "make_interactive" || tool === "try_interactive") return ["interactive"];
   return [];
 }
 

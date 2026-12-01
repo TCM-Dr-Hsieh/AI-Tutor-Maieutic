@@ -10,6 +10,8 @@ import { attrValue, isSvgRoot, rootTag, splitQName, startTag, xmlEncode } from "
 import { posterFrame } from "../figure/videoFrames";
 import { mermaidWithDirective, renderMermaid, renderSmiles } from "../lib/markdown";
 import type { ExportRenderer } from "./markdown";
+import { assemblePage } from "../interactive/page";
+import { loadLib } from "../interactive/libs";
 
 /** 寬高寫成像素：mermaid 的 SVG 是 width="100%" 加 viewBox，畫到 canvas 前要換成實際大小。 */
 export function withPixelSize(svg: string): string {
@@ -41,6 +43,10 @@ function dataUrlBytes(url: string): Uint8Array {
 }
 
 export const browserRenderer: ExportRenderer = {
+  // 互動網頁（SPEC §9.3）：內附的套件寫進檔案裡，雙擊就能用瀏覽器離線打開；在 App 外 wb.report、wb.save 不做事
+  async interactivePage(html) {
+    return (await assemblePage(html, { inApp: false, loadLib })).html;
+  },
   async videoFrame(url, start) {
     const png = await posterFrame(url, start);
     return png ? dataUrlBytes(png) : null;

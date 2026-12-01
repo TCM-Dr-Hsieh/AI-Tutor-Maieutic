@@ -19,6 +19,8 @@ import type { AgentTraceItem, ChatMessage, RedPenSummary } from "../session/type
 import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, summaryText } from "../session/annotations";
 import AssessmentCard from "./AssessmentCard";
 import { ComposerDivider } from "./PaneDivider";
+import { SimLogChip, SimLogView } from "../interactive/SimLogUi";
+import type { SimReports } from "../interactive/reports";
 
 export interface QuickAction {
   id: string;
@@ -77,6 +79,8 @@ export interface ChatPanelProps {
   speech?: MessageSpeech;
   /** 上下文用量與手動壓縮（SPEC §12.8）；沒給時不顯示 */
   context?: ContextStatus;
+  /** 互動模擬的紀錄（SPEC §9.3）：輸入框上方的「🧪 模擬的紀錄」，下一次送出時跟著訊息給 AI；沒給時不顯示 */
+  simReports?: SimReports;
 }
 
 /** 對話框最下面的上下文用量（SPEC §12.8，2026-11-25） */
@@ -437,6 +441,7 @@ export default function ChatPanel(p: ChatPanelProps) {
                     {m.quiz && <span className="mode-tag">🙋</span>}
                     {m.text}
                     {!!m.attachments?.length && <MessageAttachments items={m.attachments} access={p.attachments?.access} />}
+                    {!!m.simLog?.items.length && <SimLogView log={m.simLog} />}
                   </div>
                 ) : m.quiz ? (
                   // 口試官的題目、回饋與摘要
@@ -505,6 +510,7 @@ export default function ChatPanel(p: ChatPanelProps) {
         ))}
       </div>
       <PendingList files={files} onRemove={removeFile} />
+      {p.simReports && <SimLogChip reports={p.simReports} disabled={p.busy} />}
       {(notice || voice.error || voice.notice || p.speech?.error) && (
         <div className="composer-notice warn small" role="alert">
           <span>{notice ?? voice.error ?? voice.notice ?? p.speech?.error}</span>

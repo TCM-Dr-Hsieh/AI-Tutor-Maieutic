@@ -34,6 +34,8 @@ import { getStore } from "../storage";
 import { waitForAllSaves } from "../storage/saveQueue";
 import { toError } from "../storage/fs";
 import { emptyTrash, finishPendingDeletes, shouldDeferAutoCreate, type DeleteResult } from "../storage/trash";
+import { clearOpenCopies } from "../session/boardLinks";
+import { clearInteractiveRuns } from "../session/boardInteractive";
 import { guardClose } from "./closeGuard";
 import { flushUntilClean, leaveDeletedConversation, listApplier, openExistingConversation, openMentorConversation, openNewConversation, serialChain, type MentorSwitchDeps } from "./mentorSwitch";
 import { saveEverything, type SaveAllDeps } from "./saveEverything";
@@ -153,6 +155,10 @@ export default function App() {
   // 上次刪除時沒清掉的垃圾桶（檔案被其他程式占用）：開啟 App 時再清（第 62 輪審查）
   useEffect(() => {
     void ready.then(() => emptyTrash(store));
+    // 連結開的檔案的暫存複本（SPEC §9.4）：上次的清掉
+    void ready.then(() => clearOpenCopies(store));
+    // 桌面版互動網頁的暫存檔（SPEC §9.3）：上次的清掉
+    void ready.then(() => clearInteractiveRuns(store));
   }, [ready, store]);
   /**
    * 刪除的提示（失敗的原因、垃圾桶裡剩下的檔案、下次開啟時再搬）：自己一條提示，和其他提示（例如存檔提醒）分開

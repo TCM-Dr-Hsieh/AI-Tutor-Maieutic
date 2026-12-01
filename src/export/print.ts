@@ -13,6 +13,7 @@ import type { CollectedAttempt } from "./run";
 import { applyRedPen, printHtml } from "./redPen";
 import { onlineOpen, rangeText, type VideoRef } from "../figure/video";
 import { posterFrame } from "../figure/videoFrames";
+import { parseInteractiveRef, previewPathOf } from "../interactive/paths";
 import { isAnimatedFigure, stillFigureSvg } from "../figure/animate";
 import { figureNarration } from "../narration/control";
 import { captionText } from "../narration/render";
@@ -107,6 +108,34 @@ async function printVideos(root: HTMLElement, items: CollectedAttempt[]): Promis
   }
 }
 
+/**
+ * 白板裡的互動網頁（SPEC §9.3）：PDF 不能操作，換成預覽圖（沒有時只寫圖說）與「請在 App 裡開啟」。
+ * 預覽圖用 <img> 顯示（不執行 SVG 裡的程式、不載入外面的東西）
+ */
+async function printInteractive(root: HTMLElement, items: CollectedAttempt[]): Promise<void> {
+  for (const [i, it] of items.entries()) {
+    for (const slot of root.querySelectorAll<HTMLElement>(`#pr-${i} .wb-interactive-slot`)) {
+      const ref = parseInteractiveRef(slot.dataset.target ?? "");
+      const caption = slot.dataset.caption ?? "互動模擬";
+      let svg: string | null = null;
+      const pre = ref ? previewPathOf(ref.path) : null;
+      if (pre && it.media?.bytes && (await it.media.exists(pre).catch(() => false))) {
+        try {
+          const text = new TextDecoder().decode(await it.media.bytes(pre));
+          if (/<svg[\s>]/i.test(text)) svg = text;
+        } catch {
+          svg = null;
+        }
+      }
+      const box = document.createElement("span");
+      box.className = "pr-video";
+      const img = svg ? `<img src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}" alt="">` : "";
+      box.innerHTML = `${img}<span class="pr-video-cap">🧪 ${escapeHtml(caption)}<br><small>互動模擬：請在 App 裡開啟</small></span>`;
+      slot.replaceWith(box);
+    }
+  }
+}
+
 /** 建立列印版面，回傳根元素與清理函式（釋放圖檔網址、移除元素）。 */
 export async function buildPrintRoot(o: PrintOptions): Promise<{ root: HTMLElement; dispose(): void }> {
   document.getElementById("print-root")?.remove();
@@ -164,6 +193,7 @@ export async function buildPrintRoot(o: PrintOptions): Promise<{ root: HTMLEleme
   document.body.appendChild(root);
   await hydrate(root);
   await printVideos(root, o.items);
+  await printInteractive(root, o.items);
   // 等圖片與字型都好了再列印（每張最多等 10 秒，壞掉的圖不會卡住整個匯出）
   const wait = <T,>(p: Promise<T>) => Promise.race([p.catch(() => undefined), new Promise((r) => setTimeout(r, 10_000))]);
   await Promise.all([...root.querySelectorAll("img")].map((img) => wait(img.decode())));

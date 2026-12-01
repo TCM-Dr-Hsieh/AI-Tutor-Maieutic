@@ -106,7 +106,10 @@ import { boardVideo } from "../session/boardVideo";
 import { llmLink, narrationAccess, whiteboardNarration } from "../narration/host";
 import { attachmentUi, renderPdfPageForAi, savePending, videoAsr, voiceAccess } from "../attach/browser";
 import { videoViewer } from "../session/videoView";
-import { attachmentAccess, attachmentFileNames, turnAttachments, withAttachmentNames } from "../attach/agent";
+import { attachmentAccess, attachmentFileNames, turnAttachments, withAttachmentNames, withSimLog } from "../attach/agent";
+import { SimReports } from "../interactive/reports";
+import { boardInteractive, interactiveMount, interactiveToolAccess } from "../session/boardInteractive";
+import { boardLinks } from "../session/boardLinks";
 import { Vfs } from "../agent/vfs";
 import { courseMount, thisMount } from "../session/vfsMounts";
 import { videoCounts } from "../session/videoText";
@@ -580,6 +583,14 @@ export default function SessionView(props: SessionViewProps) {
     () => boardVideo({ store, dir, chat: () => attRef.current?.chat ?? [], pack: pack ? { projectId, json: pack, node: session.node } : undefined }),
     [store, dir, projectId, pack, session.node],
   );
+  /** 互動網頁的操作回報（SPEC §9.3）：每一刷一份（換刷就清掉沒送出的），送出時跟著訊息給 AI */
+  const simReports = useMemo(() => new SimReports(), [dir]);
+  /** 白板裡的互動網頁（SPEC §9.3）：網頁、預覽圖、存進度都在這一刷的 interactive/ */
+  const boardInteractiveAccess = useMemo(() => boardInteractive({ store, dir, reports: simReports }), [store, dir, simReports]);
+  /** 白板連到這個對話裡的檔案（SPEC §9.4）：圖、影片在 App 內看，其他檔案開一份複本 */
+  const boardLinkAccess = useMemo(() => boardLinks({ store, dir }), [store, dir]);
+  // 換刷、關掉這個畫面：等著寫的進度馬上寫
+  useEffect(() => () => void boardInteractiveAccess.states.flush(), [boardInteractiveAccess]);
   /** 動畫的旁白（SPEC §11.6）：讀這一刷 voice/ 的聲音、「🔄 配音」補上還沒配音的句子 */
   const boardNarration = useMemo(
     () =>
@@ -1070,7 +1081,12 @@ export default function SessionView(props: SessionViewProps) {
     }
     setBusyLabel(undefined);
     accepted?.();
-    updateChat((c) => [...c, { id: uid(), role: "user", text: text || t("attach.only"), mode, time: new Date().toISOString(), ...(saved.length ? { attachments: saved } : {}) }]);
+    // 互動模擬的紀錄（SPEC §9.3）：跟著這一則訊息給 AI（接在最後，前面的快取照樣有效）
+    const simLog = simReports.take();
+    updateChat((c) => [
+      ...c,
+      { id: uid(), role: "user", text: text || t("attach.only"), mode, time: new Date().toISOString(), ...(saved.length ? { attachments: saved } : {}), ...(simLog ? { simLog } : {}) },
+    ]);
     setLiveTrace([]);
     let startQuizAfter = false;
     /** 這一輪的步驟（停止時保留已經完成的部分） */
@@ -1188,6 +1204,7 @@ export default function SessionView(props: SessionViewProps) {
             : []),
           thisMount({ store, dir, chat: () => attRef.current?.chat ?? [], assistant: "家教", attachments: () => all, renderPdfPage: renderPdfPageForAi }),
           outputsMount(store, dir),
+          interactiveMount(store, dir),
           documentsMount(store, dir, { renderPdfPage: renderPdfPageForAi }),
         ],
         limit,
@@ -1195,6 +1212,8 @@ export default function SessionView(props: SessionViewProps) {
       host.vfs = vfs;
       // 從檔案裁出一塊放上白板（SPEC §11.5）
       host.imageRegion = imageRegionAccess(store);
+      // 白板裡的互動網頁（SPEC §9.3）：放上前在畫面外的隔離 iframe 先載入一次
+      host.interactive = interactiveToolAccess(boardInteractiveAccess, () => conn.llm.signal);
       // 一次放好幾頁 PDF（SPEC §11.5）：和「📄 插入 PDF」同一套；轉寫用這一輪的連線與家教的模型，進度顯示在對話裡
       host.pdfPages = agentPdfPages({
         pdf: boardPdfAccess,
@@ -1253,7 +1272,7 @@ export default function SessionView(props: SessionViewProps) {
         context: { system: buildSystemPrompt(input), text: ctx.text, ack: ctx.ack, images },
         history,
         mode,
-        userText: text,
+        userText: withSimLog(text, simLog),
         timeline: formatTimelineForAI(board.checkpoints),
         redPen: redPen || undefined,
         imageGen: imageReady(conn.settings),
@@ -1579,6 +1598,8 @@ export default function SessionView(props: SessionViewProps) {
           pdf={boardPdfAccess}
           voice={voice}
           narration={boardNarration}
+          interactive={boardInteractiveAccess}
+          links={boardLinkAccess}
           onChange={onBoardChange}
           onReady={onBoardReady}
         />
@@ -1599,6 +1620,7 @@ export default function SessionView(props: SessionViewProps) {
         modeIcon={MODE_ICON}
         onAction={onAction}
         onSend={(text, files, accepted) => void (quiz ? answerQuiz(text, accepted) : runTurn(text, "chat", files, accepted))}
+        simReports={quiz ? undefined : simReports}
         attachments={{ disabled: quiz ? t("attach.quizOff") : undefined, access: attachUi }}
         voice={voice}
         context={contextStatus}

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主視窗的權限：讀寫 app data 目錄、系統對話框、用系統瀏覽器開啟網址、匯出到使用者選的資料夾（由對話框授權範圍）",
+  "description": "主視窗的權限：讀寫 app data 目錄、系統對話框、用系統瀏覽器開啟網址、在檔案總管顯示（白板的連結；開本機檔案不在這裡：走 Rust 的 open_local_file，只開白名單上的文件類型，SPEC §9.4）、匯出到使用者選的資料夾（由對話框授權範圍）",
   "windows": [
     "main"
   ],

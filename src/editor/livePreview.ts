@@ -24,8 +24,9 @@ import { FIGURE_LINE_RE } from "../figure/svgFile";
 import { parseVideoLine, videoLine } from "../figure/video";
 import { buildVideoBlock } from "./videoBlock";
 import { animationControls, type NarrationControl } from "../figure/animPlayer";
+import { parseInteractiveLine } from "../interactive/paths";
 
-export type BlockKind = "figure" | "video" | "mermaid" | "smiles" | "reaction" | "math" | "table" | "inline-math";
+export type BlockKind = "figure" | "video" | "interactive" | "mermaid" | "smiles" | "reaction" | "math" | "table" | "inline-math";
 
 /** 圖片上的額外按鈕（SPEC §11）：✂ 裁切、🪄 AI 微調、🏷 請 AI 重新標註 */
 export type FigureAction = "crop" | "refine" | "relabel";
@@ -51,6 +52,11 @@ export interface PreviewHandlers {
   narration?(path: string): NarrationControl | null;
   /** 📷 截圖到白板（SPEC §11.5）：本機影片 src 在 time 秒的畫面，放在 after（影片那一行）之後 */
   videoSnapshot?(src: string, time: number, after: number): void;
+  /**
+   * 互動網頁（SPEC §9.3）：把隔離的區塊放進 el（target 是括號裡的寫法，含 #起始值）；回傳拿掉時要做的事。
+   * 沒有時只顯示圖說
+   */
+  interactive?(el: HTMLElement, target: string, caption: string): (() => void) | null;
 }
 
 export const previewHandlers = Facet.define<PreviewHandlers, PreviewHandlers | null>({
@@ -70,6 +76,8 @@ interface Block {
 const EDIT_LABEL: Record<BlockKind, string> = {
   figure: "✎ 編輯圖",
   video: "✎ 編輯影片",
+  // 互動網頁沒有編輯按鈕：人不編輯 HTML，要改請 AI 改（SPEC §9.3）
+  interactive: "",
   mermaid: "✎ 編輯工具圖",
   smiles: "✎ 編輯結構式",
   reaction: "",
@@ -157,6 +165,7 @@ class BlockWidget extends WidgetType {
     const b = this.block;
     const handlers = view.state.facet(previewHandlers);
     if (b.kind === "video") return outerBlock(view, videoDOM(view, b, handlers, this.key));
+    if (b.kind === "interactive") return outerBlock(view, interactiveDOM(b, handlers));
     const wrap: WithDestroy = document.createElement("div");
     wrap.className = `cm-preview-block cm-preview-${b.kind}`;
     const body = takeRendered(view, this.key) ?? renderBody(view, b, handlers);
@@ -228,7 +237,7 @@ class BlockWidget extends WidgetType {
     (dom as WithDestroy)._destroy?.();
   }
   get estimatedHeight(): number {
-    return this.block.kind === "figure" ? 320 : this.block.kind === "video" ? 300 : this.block.kind === "math" ? 60 : 160;
+    return this.block.kind === "figure" ? 320 : this.block.kind === "video" ? 300 : this.block.kind === "interactive" ? 410 : this.block.kind === "math" ? 60 : 160;
   }
 }
 
@@ -289,6 +298,19 @@ function renderBody(view: EditorView, b: Block, handlers: PreviewHandlers | null
     });
   }
   return body;
+}
+
+/**
+ * 互動網頁的區塊（SPEC §9.3）：隔離的 iframe 由白板提供（handlers.interactive）。不搬到重建的區塊：
+ * 搬動 iframe 會重新載入，重建時重新開始（接著存的進度）。點區塊不會把游標移進原始碼（才能操作網頁）
+ */
+function interactiveDOM(b: Block, handlers: PreviewHandlers | null): HTMLElement {
+  const wrap: WithDestroy = document.createElement("div");
+  wrap.className = "cm-preview-block cm-preview-interactive";
+  const release = handlers?.interactive?.(wrap, b.extra ?? "", b.content) ?? null;
+  if (!release) wrap.textContent = `🧪 ${b.content || "互動模擬"}`;
+  wrap._destroy = () => release?.();
+  return wrap;
 }
 
 /**
@@ -463,6 +485,13 @@ export function scanBlocks(state: EditorState): Block[] {
         blocks.push({ kind: "math", from: line.from, to: doc.line(region.end).to, content: region.content.trim() });
       }
       i = region.end + 1;
+      continue;
+    }
+    // 互動網頁（獨立一行，SPEC §9.3）：也符合圖檔的寫法，要在圖檔之前判斷
+    const inter = parseInteractiveLine(text);
+    if (inter) {
+      blocks.push({ kind: "interactive", from: line.from, to: line.to, content: inter.caption, extra: inter.target });
+      i++;
       continue;
     }
     // 影片（獨立一行，SPEC §9.2）：要在圖檔之前判斷（media/x.mp4#t=… 也符合圖檔的寫法）

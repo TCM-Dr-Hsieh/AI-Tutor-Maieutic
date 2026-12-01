@@ -34,6 +34,10 @@ import { SCRATCHPAD_SOFT_CHARS } from "../session/scratchpad";
 import { baseImageOf, canRefine, cleanLabels, derivedMeta, imageFigureSvg, photoFigure, refinedPhotoMeta, refinesAsPhoto, type Label } from "../figure/imageFigure";
 import { clock, isOnlineVideoUrl, parseClock, rangeText, videoLine, type VideoRef } from "../figure/video";
 import { explicitRange } from "../pack/onlineVideo";
+import { cleanCaption, interactiveMarkdown, parseInteractiveLine, parseInteractiveRef } from "../interactive/paths";
+import { checkReport, type InteractiveCheck } from "../interactive/check";
+import { decodeHtml } from "../interactive/encoding";
+import { parseSteps, probeReport, type ProbeRun, type ProbeStep } from "../interactive/probe";
 export { imageFigureSvg } from "../figure/imageFigure";
 
 /**
@@ -112,6 +116,20 @@ export interface WhiteboardHost {
   pdfPages?: PdfPagesAccess;
   /** 動畫的旁白（SPEC §11.6）：合成、對齊、存進這一刷的 voice/。沒有時旁白照系統語音估時間（播放時現唸） */
   narration?: NarrationAccess;
+  /** 白板裡的互動網頁（SPEC §9.3）：make_interactive、try_interactive。check 在看不見的隔離 iframe 先載入一次、自動試玩 */
+  interactive?: InteractiveAccess;
+}
+
+/** make_interactive、try_interactive 用到的（SPEC §9.3） */
+export interface InteractiveAccess {
+  /** 載入一次＋自動試玩（看不見的另一份） */
+  check(html: string, params: Record<string, string>): Promise<InteractiveCheck>;
+  /** 存進 interactive/（先存預覽圖再存網頁），回傳白板上的路徑 */
+  write(title: string, html: string, previewSvg?: string): Promise<string>;
+  /** 試玩（SPEC §9.3「AI 試玩與截圖」）：另開一份（看不見）跑 AI 給的步驟 */
+  probe(html: string, steps: ProbeStep[], opt: { params: Record<string, string>; saved: unknown; title: string; images: boolean }): Promise<ProbeRun>;
+  /** try_interactive：這一刷的網頁（interactive/… 或其他 .html）與那個嵌入存的進度（fresh 時不讀進度） */
+  open(path: string, fresh: boolean): Promise<{ path: string; html: string; params: Record<string, string>; saved: unknown; interactive: boolean } | null>;
 }
 
 /** 一張圖（data URL 與像素尺寸） */
@@ -201,6 +219,8 @@ export interface ToolOptions {
   imageRegion?: boolean;
   /** 一次放好幾頁 PDF（insert_pdf_pages，寫入模式；SPEC §11.5） */
   pdfPages?: boolean;
+  /** 白板裡的互動網頁（make_interactive，寫入模式；SPEC §9.3） */
+  interactive?: boolean;
   /** 每一輪畫圖、AI 產圖、動畫的次數上限（設定「🖼 圖片與動畫」；沒給時用預設 4、4、10） */
   limits?: RoundLimits;
 }
@@ -219,6 +239,8 @@ export interface TurnState extends ToolOptions {
   reviewRejects?: number;
   /** 這一輪的模型能直接看影片 */
   modelVideo?: boolean;
+  /** 這一輪的模型能看圖（試玩的截圖；看不到時不截） */
+  modelImages?: boolean;
   /** 這一輪執行了幾次 Python（SPEC §12.9） */
   pythonRuns?: number;
   /** insert_image_region 這一輪放上的圖 → 重裁了幾次（同一張最多重裁 MAX_RECROPS 次；SPEC §11.5） */
@@ -248,7 +270,30 @@ const MAX_STEP_EDITS = 2;
  * 每一輪畫圖、AI 產圖、動畫的次數上限在 turn.limits（設定「🖼 圖片與動畫」，roundLimits.ts）：
  * 避免 agent 為了完美一直重畫、學生等太久；AI 產圖要花錢，和本機畫的圖形分開算（2026-11-26 使用者定案）
  */
-const DRAW_TOOLS = new Set(["draw_figure", "draw_chem", "annotate_image"]);
+// 互動網頁也算一次畫圖（每一輪有上限，免得一直重做）
+/** 試玩的一步（make_interactive 的 test、try_interactive 的 steps；SPEC §9.3「AI 試玩與截圖」） */
+const PROBE_STEP_SCHEMA = {
+  type: "object",
+  properties: {
+    action: {
+      type: "string",
+      enum: ["set", "click", "pointer", "key", "wait", "read", "js", "screenshot"],
+      description: "set 設值、click 按、pointer 在元件上點或拖曳、key 按鍵、wait 等、read 讀值或文字、js 在網頁裡執行程式讀內部變數、screenshot 截圖",
+    },
+    target: { type: "string", description: "畫面上的字：wb 元件的標籤、按鈕上的字、aria-label、title、placeholder（和 selector 擇一）" },
+    selector: { type: "string", description: "CSS 選擇器，例如 #scene（和 target 擇一）" },
+    value: { description: "set 的值（數字、文字；勾選框 true/false；下拉選單填選項的字）" },
+    points: { type: "array", items: { type: "array", items: { type: "number" } }, description: "pointer：元件裡 0～1 的比例 [[x, y], …]；一點是點一下，多點是拖曳" },
+    key: { type: "string", description: "key：例如 ArrowLeft、Space、Enter、a" },
+    hold_ms: { type: "number", description: "key：按住多久（毫秒，選填）" },
+    ms: { type: "number", description: "wait：毫秒（最多 5000）" },
+    code: { type: "string", description: "js：在網頁裡執行的程式（運算式或有 return 的程式），回傳值轉成文字" },
+    real: { type: "boolean", description: "screenshot：true 時真的截螢幕（桌面版；截學生看得到的那一段），預設是網頁裡自己畫" },
+  },
+  required: ["action"],
+} as const;
+
+const DRAW_TOOLS = new Set(["draw_figure", "draw_chem", "annotate_image", "make_interactive", "try_interactive"]);
 const IMAGE_TOOLS = new Set(["generate_image", "edit_image"]);
 
 // ---------------------------------------------------------------------------
@@ -462,6 +507,50 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
       description:
         "開始口試：這一輪結束後，由口試官一次問一題（3～5 題）。只有學生在這一輪明確要求「考考我」「口試」「測驗我」時才呼叫。呼叫後用 reply 簡短告訴學生口試要開始了；不要自己出題，題目由口試官負責。",
       parameters: { type: "object", properties: {} },
+    },
+  },
+  make_interactive: {
+    type: "function",
+    function: {
+      name: "make_interactive",
+      description:
+        "在白板放一個互動網頁（SPEC §9.3）：學生自己拉滑桿改參數、按按鈕、拖東西、轉 3D 場景、先畫預測再對答案、玩物理小遊戲；有教學意義的操作會回報給你（跟著學生下一則訊息）。" +
+        "只看示範用 draw_figure 的動畫就好。用之前先讀指引（interactive）。html 是整份單一檔案的網頁（Three.js 等由 App 提供，照指引 import）；Python 產生的 .html 用 source。" +
+        "放上前 App 會先在背景載入一次、自動試玩一遍（滑桿拉到最小中間最大、按鈕都按一下…）：有執行錯誤時不放上、把錯誤回給你修。" +
+        "有計算的模擬（物理公式、對答案的判斷）用 test 驗證至少一組已知答案；要看畫面就在 test 裡截圖。學生要改時用 replace_path 換成新版（舊版留著，學生按 ↶ 回得去）。",
+      parameters: {
+        type: "object",
+        properties: {
+          caption: { type: "string", description: "圖說（15 字以內，例如「簡諧運動：振幅與週期」）" },
+          html: { type: "string", description: "整份網頁（單一檔案：<style>、<script> 寫在裡面；圖片用程式畫或 data: 網址）" },
+          source: { type: "string", description: "和 html 擇一：虛擬檔案系統裡的 .html（例如 Python 產生的 /this/outputs/run-…/x.html）" },
+          preview_svg: { type: "string", description: "靜態預覽圖（<svg …>，選填）：還沒開始跑、匯出時顯示" },
+          params: { type: "object", description: "起始值（選填），例如 {\"k\": \"8\"}；網頁用 wb.params 讀。同一份網頁在不同段落用不同的起始值" },
+          insert_before_line: { type: "integer", description: "插在原始第幾行之前（文末用 總行數+1）" },
+          replace_path: { type: "string", description: "換掉白板上的互動網頁（填 interactive/… 的路徑）：同一個網頁的每一個嵌入都換成新版（圖說都換成這次的 caption），各自保留起始值；給了 params 時每一個換掉的都用這組起始值，只想換一個就帶 #起始值。不用 insert_before_line" },
+          test: { type: "array", items: PROBE_STEP_SCHEMA, description: "試玩的步驟（選填，寫法同 try_interactive 的 steps）：放上前另開一份照做，回報每一步的結果；步驟期間網頁有執行錯誤時不放上" },
+        },
+        required: ["caption"],
+      },
+    },
+  },
+  try_interactive: {
+    type: "function",
+    function: {
+      name: "try_interactive",
+      description:
+        "試玩這一刷裡的互動網頁（SPEC §9.3）：另開一份看不見的（不動學生正在用的那一份），照 steps 操作，回報每一步的結果、網頁的錯誤與回報，需要時截圖給你看。" +
+        "學生說「按了沒反應、怪怪的」時先用它重現；驗證算出來的值對不對（讀值、js 讀內部變數）；看排版、3D 有沒有出現（screenshot）。" +
+        "預設接著那個嵌入存的進度（看到的就是學生看到的狀態），fresh: true 從頭開始。不存進度、不改白板。用之前先讀指引（interactive）。",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "白板上互動網頁的路徑（interactive/….html，可以帶 #起始值，照白板上那一行寫），或這一刷其他的 .html（例如 outputs/run-…/x.html、attachments/x.html）" },
+          steps: { type: "array", items: PROBE_STEP_SCHEMA, description: "操作的步驟（最多 60 步、40 秒）" },
+          fresh: { type: "boolean", description: "true：從頭開始（不接著存的進度）" },
+        },
+        required: ["path", "steps"],
+      },
     },
   },
   insert_video: {
@@ -737,6 +826,9 @@ function toolDefsForMode(mode: AgentMode, opts: ToolOptions): ToolDef[] {
     ...(opts.imageRegion && !readOnly ? [TOOL_DEFS.insert_image_region] : []),
     ...(opts.pdfPages && !readOnly ? [TOOL_DEFS.insert_pdf_pages] : []),
     ...(opts.video && !readOnly ? [TOOL_DEFS.insert_video] : []),
+    ...(opts.interactive && !readOnly ? [TOOL_DEFS.make_interactive] : []),
+    // 試玩不改白板：只能讀資料的模式也能用
+    ...(opts.interactive ? [TOOL_DEFS.try_interactive] : []),
     // Python：分析資料所有模式都能用；把結果放上白板要能寫白板（SPEC §12.9）
     ...(opts.python ? [TOOL_DEFS.run_python, ...(readOnly ? [] : [TOOL_DEFS.insert_result])] : []),
   ];
@@ -865,6 +957,8 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
                 ? "這個模式不能修改白板，不能把 PDF 放上白板。"
                 : name === "insert_video" && READ_ONLY_MODES.includes(turn.mode)
                 ? "這個模式不能修改白板，不能插入影片；可以在 reply 裡告訴學生影片的哪一講、第幾支、幾分幾秒。"
+                : name === "make_interactive" && READ_ONLY_MODES.includes(turn.mode)
+                ? "這個模式不能修改白板，不能放互動網頁；可以在 reply 裡說明。"
                 : name === "insert_result" && READ_ONLY_MODES.includes(turn.mode)
                 ? "這個模式不能修改白板，不能把結果放上白板；可以在 reply 裡說明分析的結果。"
                 : name === "run_python" || name === "insert_result"
@@ -911,7 +1005,12 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
     if (turn.drawCalls > limits.draw) {
       return {
         ok: false,
-        content: `錯誤：這一輪已經畫了 ${limits.draw} 次。請直接使用目前最好的版本（還沒插入白板的話用 edit_whiteboard 插入），然後 reply；需要的話告訴學生哪裡可以再改。`,
+        content:
+          name === "make_interactive"
+            ? `錯誤：這一輪已經畫了 ${limits.draw} 次（畫圖類工具合計，互動網頁也算，沒通過檢查的也算）。請直接使用白板上目前的版本，然後 reply；需要的話告訴學生下一輪可以再改。`
+            : name === "try_interactive"
+            ? `錯誤：這一輪已經畫了 ${limits.draw} 次（畫圖類工具合計，試玩也算）。請用目前知道的結果 reply；需要的話告訴學生下一輪可以再試。`
+            : `錯誤：這一輪已經畫了 ${limits.draw} 次。請直接使用目前最好的版本（還沒插入白板的話用 edit_whiteboard 插入），然後 reply；需要的話告訴學生哪裡可以再改。`,
         summary: "拒絕：本輪畫圖次數已達上限",
       };
     }
@@ -936,6 +1035,7 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
     name === "insert_lecture_image" ||
     name === "insert_chat_image" ||
     name === "insert_video" ||
+    name === "make_interactive" ||
     name === "insert_image_region" || // 2026-11-25 程式複查：原本漏了，「一步一步」「教我下一段」第三次裁圖照樣插入
     name === "insert_pdf_pages" || // 整批算一次
     ((name === "draw_figure" || name === "draw_chem" || name === "generate_image") && (args.insert_before_line != null || args.replace_path != null)));
@@ -1058,6 +1158,10 @@ async function runTool(name: string, args: Record<string, unknown>, host: Whiteb
         return countEdit(await insertChatImage(args, host, turn.mode), turn);
       case "insert_video":
         return countEdit(await insertVideo(args, host), turn);
+      case "make_interactive":
+        return countEdit(await makeInteractive(args, host, turn.mode, turn.modelImages !== false), turn);
+      case "try_interactive":
+        return await tryInteractive(args, host, turn.modelImages !== false);
       case "view_video":
         return await withGrid(await viewVideo(args, host, turn), args, host);
       case "insert_image_region": {
@@ -1589,6 +1693,143 @@ async function insertVideo(args: Record<string, unknown>, host: WhiteboardHost):
     modified: true,
     content: `已插入影片（${what}${range ? `，${range}` : ""}）：${line}。${r.placed}${ref.online ? "線上影片在白板上是卡片，學生按 ↗ 用瀏覽器打開。" : ""}\n\n${LATEST_BOARD_NOTE}`,
     summary: `插入影片：${caption || what}${range ? `（${range}）` : ""}`,
+  };
+}
+
+/** 起始值：只收字串、數字、布林（都轉成字串） */
+function paramsArg(v: unknown): Record<string, string> | null | undefined {
+  if (v == null) return undefined;
+  if (typeof v !== "object" || Array.isArray(v)) return null;
+  const out: Record<string, string> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (!k || !["string", "number", "boolean"].includes(typeof x)) return null;
+    out[k] = String(x);
+  }
+  return out;
+}
+
+/** 在白板放一個互動網頁（SPEC §9.3）：先在背景檢查，有執行錯誤時不放上 */
+async function makeInteractive(args: Record<string, unknown>, host: WhiteboardHost, mode: AgentMode, images = true): Promise<ToolOutcome> {
+  const fail = (content: string, summary = "互動網頁失敗"): ToolOutcome => ({ ok: false, content: `錯誤：${content}`, summary });
+  if (!host.interactive) return fail("這裡不能放互動網頁。");
+  const caption = cleanCaption(String(args.caption ?? ""));
+  if (!caption) return fail("caption（圖說）不可為空。");
+  const source = typeof args.source === "string" ? args.source.trim() : "";
+  let html = typeof args.html === "string" ? args.html : "";
+  if (html.trim() && source) return fail("html 和 source 只能給一個。");
+  if (!html.trim() && !source) return fail("要給 html（整份網頁）或 source（虛擬檔案系統裡的 .html）。");
+  if (source) {
+    if (!/\.html?$/i.test(source)) return fail(`${source} 不是 .html。`);
+    const f = host.vfs ? await host.vfs.file(source) : undefined;
+    if (!f) return fail(`找不到 ${source}。用 list 看檔案在哪裡（Python 產生的在 /this/outputs/）。`);
+    html = f.bytes ? decodeHtml(await f.bytes()) : f.text ? await f.text() : "";
+    if (!html.trim()) return fail(`${source} 是空的。`);
+  }
+  const preview = typeof args.preview_svg === "string" && args.preview_svg.trim() ? args.preview_svg.trim() : undefined;
+  if (preview && !/^(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(preview)) return fail("preview_svg 要是 <svg …> 開頭的 SVG（或不給）。");
+  const given = paramsArg(args.params);
+  if (given === null) return fail("params 要是物件，值是字串或數字，例如 {\"k\": \"8\"}。");
+  const test = args.test === undefined || args.test === null ? null : parseSteps(args.test);
+  if (test && "error" in test) return fail(`test：${test.error}`);
+  // 換掉白板上的：同一個網頁的每一個嵌入都換（各自保留起始值，給了 params 就用 params）；replace_path 帶 #起始值 時
+  // 只換起始值一樣的（子 agent 複查 P2：原本只換第一個，同一份網頁用不同起始值嵌在兩處時，第二處還指著舊檔）。
+  // 先找到（找不到、全部是學生放的就不做，不浪費檢查）
+  const replace = typeof args.replace_path === "string" ? args.replace_path.trim() : "";
+  const want = replace ? parseInteractiveRef(replace) : null;
+  const byKey = replace.includes("#");
+  const matches = (l: string) => {
+    const r = parseInteractiveLine(l)?.ref;
+    return !!r && !!want && r.path === want.path && (!byKey || r.paramsKey === want.paramsKey);
+  };
+  let firstParams: Record<string, string> = {};
+  let skipped: number[] = [];
+  if (replace) {
+    if (!want) return fail(`replace_path 要是白板上互動網頁的路徑（interactive/….html，可以帶 #起始值），不是 ${replace}。`);
+    const lines = splitLines(host.getMarkdown());
+    const hits = lines.map((l, i) => (matches(l) ? i : -1)).filter((i) => i >= 0);
+    if (!hits.length) return fail(`白板上找不到互動網頁 ${replace}。`);
+    skipped = hits.filter((i) => isStudentLine(host, mode, i));
+    const mine = hits.filter((i) => !skipped.includes(i));
+    if (!mine.length) return fail(`第 ${hits.map((i) => i + 1).join("、")} 行的互動網頁是學生放的，這個模式不能換掉。需要的話用 insert_before_line 放一個新的在旁邊。`);
+    firstParams = parseInteractiveLine(lines[mine[0]])!.ref.params;
+  } else if (args.insert_before_line == null) return fail("要給 insert_before_line（插在第幾行之前）或 replace_path（換掉白板上的互動網頁）。");
+  const params = given ?? firstParams;
+  const check = await host.interactive.check(html, params);
+  const report = checkReport(check);
+  if (check.errors.length) {
+    return fail(`網頁載入時有執行錯誤，這次沒有放上白板。請修好再呼叫一次：\n${report}`, "互動網頁有錯誤，沒有放上");
+  }
+  if (check.autoplay?.errors.length) {
+    return fail(`自動試玩時網頁有執行錯誤（載入沒問題，一操作就壞），這次沒有放上白板。請修好再呼叫一次：\n${report}`, "互動網頁試玩時有錯誤，沒有放上");
+  }
+  // test：另開一份照 AI 的步驟做；步驟期間網頁有執行錯誤也不放上
+  let tested: ProbeRun | null = null;
+  if (test) {
+    tested = await host.interactive.probe(html, test.steps, { params, saved: null, title: caption, images });
+    if (tested.load.errors.length || tested.pageErrors.length) {
+      return {
+        ok: false,
+        content: `錯誤：照 test 試玩時網頁有執行錯誤，這次沒有放上白板。請修好再呼叫一次：\n${probeReport(tested)}${shotNote(tested)}`,
+        summary: "互動網頁試玩時有錯誤，沒有放上",
+        images: tested.images.length ? tested.images : undefined,
+      };
+    }
+  }
+  const path = await host.interactive.write(caption, html, preview);
+  const mdLine = interactiveMarkdown(path, caption, params);
+  let placed: string;
+  if (replace) {
+    const board = host.getMarkdown();
+    const now = splitLines(board);
+    const at = now.map((l, i) => (matches(l) && !isStudentLine(host, mode, i) ? i : -1)).filter((i) => i >= 0);
+    if (!at.length) return fail(`白板上找不到互動網頁 ${replace}（剛剛被改掉了）。新的網頁已存成 ${path}，可以用 edit_whiteboard 插入這一行：${mdLine}`);
+    for (const i of at) now[i] = interactiveMarkdown(path, caption, given ?? parseInteractiveLine(now[i])!.ref.params);
+    host.applyAgentEdit(now.join("\n"), `AI 互動網頁：${caption}（取代 ${replace}）`, { base: board, kept: now.map((_, i) => (at.includes(i) ? null : i)) });
+    placed = `已換掉白板第 ${at.map((i) => i + 1).join("、")} 行的互動網頁（舊版留著，學生按 ↶ 回得去）。${skipped.length ? `第 ${skipped.map((i) => i + 1).join("、")} 行是學生放的，沒有換。` : ""}`;
+  } else {
+    const r = insertBlockLine(host, mdLine, args.insert_before_line, `AI 互動網頁：${caption}`);
+    if (!r.ok) return fail(`網頁已存成 ${path}，但插入失敗：${r.error}。可以用 edit_whiteboard 插入這一行：${mdLine}`);
+    placed = r.placed;
+  }
+  const problems = !!check.errors.length || !check.ready || !!check.files.length || !!check.frames.length || !!check.nets.length || !!check.consoles.length;
+  const warn = problems ? `\n\n⚠ 檢查發現（已經放上白板，請修好後用 replace_path: "${path}" 換掉）：\n${report}` : `\n檢查：載入正常，沒有錯誤。\n${report}`;
+  const tests = tested ? `\n\n照 test 試玩：\n${probeReport(tested)}${shotNote(tested)}` : "";
+  return {
+    ok: true,
+    modified: true,
+    content: `已建立互動網頁 ${path}：${mdLine}。${placed}${warn}${tests}\n學生操作時回報的內容會跟著他的下一則訊息給你。之後要再試玩，用 try_interactive（path: "${path}"）。\n\n${LATEST_BOARD_NOTE}`,
+    summary: `互動網頁：${caption}`,
+    images: tested?.images.length ? tested.images : undefined,
+  };
+}
+
+/** 截圖的提醒（網頁裡畫的看不到什麼） */
+function shotNote(run: ProbeRun): string {
+  return run.images.some((im) => im.label.includes("網頁裡畫的")) ? "\n（網頁裡畫的截圖看不到捲軸、CSS 動畫進行到一半的樣子、滑鼠移上去的效果；要看這些用 screenshot 的 real: true）" : "";
+}
+
+/** 試玩白板上的互動網頁（SPEC §9.3「AI 試玩與截圖」）：不存進度、不改白板 */
+async function tryInteractive(args: Record<string, unknown>, host: WhiteboardHost, images: boolean): Promise<ToolOutcome> {
+  const fail = (content: string): ToolOutcome => ({ ok: false, content: `錯誤：${content}`, summary: "試玩失敗" });
+  if (!host.interactive) return fail("這裡不能試玩互動網頁。");
+  const path = typeof args.path === "string" ? args.path.trim() : "";
+  if (!path) return fail("要給 path（白板上的 interactive/….html，可以帶 #起始值；或這一刷其他的 .html）。");
+  const parsed = parseSteps(args.steps);
+  if ("error" in parsed) return fail(`steps：${parsed.error}`);
+  const fresh = args.fresh === true;
+  const page = await host.interactive.open(path, fresh);
+  if (!page) return fail(`找不到 ${path}（只能試玩這一刷裡的 .html；路徑照白板上那一行寫，例如 interactive/a-1x2y.html#k=8）。`);
+  const line = splitLines(host.getMarkdown())
+    .map((l) => parseInteractiveLine(l))
+    .find((x) => x && x.ref.path === page.path);
+  const title = line?.caption || page.path.split("/").pop() || page.path;
+  const run = await host.interactive.probe(page.html, parsed.steps, { params: page.params, saved: page.saved, title, images });
+  const from = page.interactive ? (page.saved != null ? "接著那個嵌入存的進度" : fresh ? "從頭開始" : "從頭開始（還沒有存的進度）") : "從頭開始（不是 interactive/ 的網頁，沒有進度）";
+  return {
+    ok: true,
+    content: `試玩 ${path}（${from}；試玩不存進度、不改白板）：\n${probeReport(run)}${shotNote(run)}`,
+    summary: `🧪 試玩：${title}（${parsed.steps.length} 步）`,
+    images: run.images.length ? run.images : undefined,
   };
 }
 

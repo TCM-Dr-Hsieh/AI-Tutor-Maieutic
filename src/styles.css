@@ -1252,6 +1252,207 @@ code,
   display: block;
   margin: 8px 0;
 }
+/* 白板裡的互動網頁（SPEC §9.3）：編輯時的預覽、閱讀模式、大視窗共用 */
+/* AI 真的截螢幕時右下角的小視窗（SPEC §9.3「AI 試玩與截圖」）：模擬本身由試玩用的 iframe 疊在上面；點不到 */
+/* 真的截螢幕時的小視窗：popover（瀏覽器的最上層），蓋掉 popover 預設的置中、內距、捲軸 */
+.interactive-probe-panel {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  z-index: 2147483646;
+  pointer-events: none;
+  box-sizing: border-box;
+  background: var(--panel);
+  border: 1px solid var(--accent-line);
+  border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.28);
+}
+.interactive-probe-caption {
+  height: 28px;
+  line-height: 28px;
+  padding: 0 10px;
+  font-size: calc(13px * var(--font-scale));
+  color: var(--accent-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.interactive-block {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  overflow: hidden;
+  margin: 4px 0;
+}
+.interactive-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--accent-wash);
+  font-size: calc(13px * var(--font-scale));
+}
+.interactive-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--accent-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.interactive-btn {
+  font: inherit;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+.interactive-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.interactive-stage {
+  position: relative;
+}
+.interactive-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: #fff;
+}
+.interactive-loading {
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+}
+.interactive-poster {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 160px;
+  padding: 12px;
+  background: var(--accent-wash);
+}
+.interactive-poster img {
+  display: none;
+  max-width: 100%;
+  max-height: 320px;
+}
+.interactive-poster.has-preview img {
+  display: block;
+}
+.interactive-card {
+  color: var(--muted);
+}
+.interactive-poster.has-preview .interactive-card {
+  display: none;
+}
+.interactive-notes {
+  padding: 4px 10px 6px;
+  border-top: 1px dashed var(--line);
+  color: var(--danger);
+  font-size: calc(12.5px * var(--font-scale));
+}
+.wb-interactive-slot {
+  display: inline-block;
+  padding: 4px 8px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+}
+/* 白板連結開的圖、影片，其他資料夾的路徑（SPEC §9.4） */
+.link-file-view {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: 0 auto;
+}
+.link-local-path {
+  display: block;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--accent-wash);
+  overflow-wrap: anywhere;
+}
+.modal.interactive-modal {
+  width: min(1200px, 100%);
+}
+.interactive-viewer .interactive-block {
+  margin: 0;
+}
+/* 大視窗的標題已經在視窗上面：區塊上只留按鈕 */
+.interactive-large .interactive-title {
+  visibility: hidden;
+}
+/* 對話輸入框上方的「🧪 模擬的紀錄」、訊息泡泡裡的紀錄（SPEC §9.3） */
+.simlog-chip {
+  margin: 0 10px 6px;
+  border: 1px solid var(--accent-line);
+  border-radius: 8px;
+  background: var(--accent-wash);
+  font-size: calc(13px * var(--font-scale));
+}
+.simlog-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 8px;
+}
+.simlog-toggle {
+  flex: 1;
+  text-align: left;
+  font: inherit;
+  border: 0;
+  background: none;
+  color: var(--accent-ink);
+  cursor: pointer;
+  padding: 2px 0;
+}
+.simlog-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px 6px;
+  max-height: 180px;
+  overflow: auto;
+}
+.simlog-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 0;
+  border-top: 1px dashed var(--line);
+}
+.simlog-meta {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.simlog-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.simlog-view {
+  margin-top: 6px;
+  font-size: calc(12.5px * var(--font-scale));
+  opacity: 0.95;
+}
+.simlog-view summary {
+  cursor: pointer;
+}
+.simlog-view ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
 /* 插入圖片視窗 */
 .image-dialog {
   display: flex;

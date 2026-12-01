@@ -11,3 +11,10 @@ declare module "nerdamer/Algebra.js";
 declare module "nerdamer/Calculus.js";
 declare module "nerdamer/Solve.js";
 declare module "mathjax-full/js/input/tex/AllPackages.js";
+
+/** 互動網頁的內附套件（scripts/interactiveLibs.ts）：壓縮過的 ES module 文字與要一起放進網頁的樣式 */
+declare module "virtual:interactive-lib/*" {
+  const code: string;
+  export default code;
+  export const css: string;
+}

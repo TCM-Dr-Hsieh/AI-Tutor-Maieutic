@@ -7,6 +7,7 @@
 import { attachmentFileNames } from "../attach/agent";
 import { allAttachments } from "../attach/store";
 import type { ChatMessage } from "./types";
+import { simLogForAi } from "../interactive/reports";
 
 export const MODE_NAME: Record<string, string> = {
   hint: "💡 提示",
@@ -41,6 +42,7 @@ export function chatTranscript(chat: ReadonlyArray<ChatMessage>, assistant: stri
     out.push(`#${n} ${who}${when(m.time)}`);
     out.push(m.text.trim() || "（沒有文字）");
     if (m.attachments?.length) out.push(`（附上：${m.attachments.map((a) => names.get(a.id) ?? a.name).join("、")}）`);
+    if (m.simLog?.items.length) out.push(simLogForAi(m.simLog));
     if (m.stopped) out.push("（這一輪被學生停止）");
     if (m.role === "assistant" && m.actions?.length) out.push(`（這一輪做了：${m.actions.join("；")}）`);
   }

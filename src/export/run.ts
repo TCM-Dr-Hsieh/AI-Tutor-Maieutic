@@ -207,7 +207,7 @@ export async function exportMarkdown(opts: {
     const media = items[i].media;
     const pdfNames = await pdfNamesOf(items[i].readFile, attempt.chat);
     const { text, files, videos, pdfs, missing, unconverted } = await transformNote(marked, attempt.figures, renderer, media, { obsidian, pdfNames });
-    for (const m of missing) warnings.push(`${dir}：${/\.pdf$/i.test(m) ? "PDF" : "影片"} ${pdfNames[m] ?? m.split("/").pop()} 找不到（匯出前就不見了）`);
+    for (const m of missing) warnings.push(`${dir}：${/\.pdf$/i.test(m) ? "PDF" : /\.html?$/i.test(m) ? "互動網頁" : "影片"} ${pdfNames[m] ?? m.split("/").pop()} 找不到（匯出前就不見了）`);
     for (const u of unconverted) warnings.push(`${dir}：${u}`);
     // 白板上的影片（精簡版、完整版都有）：先複製，再寫 note.md。複製不了的那幾行改成文字說明、不放截圖，完成時列出來
     const lines = text.split("\n");

@@ -8,6 +8,7 @@
  *   view 看圖片、PDF 某一頁、Word 內嵌的圖；insert_chat_image 把對話裡的圖片放上白板。
  */
 import { joinPath, type FileStore } from "../storage/fs";
+import { simLogForAi, type SimLog } from "../interactive/reports";
 import { textLines } from "../agent/paging";
 import type { VFile } from "../agent/vfs";
 import { bytesToDataUrl, readAttachmentBytes, readDocText } from "./store";
@@ -135,8 +136,15 @@ export function findAttachment(all: Attachment[], name: string): Attachment | un
  * 之前的訊息附了哪些檔案（給 agent 當記憶；內容需要時用工具再讀）。
  * names 是 attachmentFileNames：寫工具認得的名稱（同名的「（2）」），不是原始檔名（Q64）。
  */
-export function withAttachmentNames(m: { text: string; attachments?: Attachment[] }, names?: Map<string, string>): string {
-  return m.attachments?.length ? `${m.text}\n（附上：${m.attachments.map((a) => names?.get(a.id) ?? a.name).join("、")}）` : m.text;
+export function withAttachmentNames(m: { text: string; attachments?: Attachment[]; simLog?: SimLog }, names?: Map<string, string>): string {
+  const base = m.attachments?.length ? `${m.text}\n（附上：${m.attachments.map((a) => names?.get(a.id) ?? a.name).join("、")}）` : m.text;
+  // 互動模擬的紀錄（SPEC §9.3）：和送出那一輪給 AI 的寫法一樣，接在最後
+  return m.simLog?.items.length ? withSimLog(base, m.simLog) : base;
+}
+
+/** 學生的訊息接上互動模擬的紀錄（SPEC §9.3） */
+export function withSimLog(text: string, log: SimLog | null | undefined): string {
+  return log?.items.length ? `${text}\n\n${simLogForAi(log)}` : text;
 }
 
 /**

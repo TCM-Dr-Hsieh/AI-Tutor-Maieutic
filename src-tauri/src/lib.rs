@@ -11,7 +11,12 @@
 //! - secrets：金鑰存在 Windows 認證管理員（SPEC §16.2）
 //! - oauth：一鍵連結 OpenRouter 的本機回呼網址（SPEC §16.2）
 //! - selftest：無人值守的自我測試
+//! - frames：互動網頁的 iframe 不能自己導到別的地方（SPEC §9.3）
+//! - localfiles：白板的連結開電腦裡的檔案，只開白名單上的文件類型（SPEC §9.4）
 
+mod capture;
+mod frames;
+mod localfiles;
 mod oauth;
 mod pdf;
 mod secrets;
@@ -45,6 +50,7 @@ pub fn run() {
             std::fs::create_dir_all(&data)?;
             app.asset_protocol_scope().allow_directory(&data, true)?;
             selftest::setup(app.handle());
+            frames::install(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -57,6 +63,9 @@ pub fn run() {
             oauth::oauth_cancel,
             selftest::selftest_dir,
             selftest::selftest_finish,
+            localfiles::open_local_file,
+            capture::capture_region,
+            frames::interactive_guard,
         ])
         .run(tauri::generate_context!())
         .expect("啟動 AI-Tutor-Maieutic 失敗");

@@ -19,6 +19,9 @@
  *   檔名去掉 Obsidian 連結不能用的 [ ] # ^ |
  * - 白板上的 PDF（SPEC §11.5）：連到 PDF（documents/、attachments/ 的 .pdf，可以帶 #page=n）的連結改成匯出後的 pdf/<原本的檔名>；
  *   PDF 頁面的圖（整行只有這張圖）下面加一行「📄 講義.pdf 第 3 頁」連到原檔的那一頁（Obsidian 點了在 PDF 檢視器打開那一頁）
+ * - 白板裡的互動網頁（SPEC §9.3）：網頁寫進 interactive/<圖說>.html（內附的套件寫進檔案裡，雙擊就能用瀏覽器離線打開）；
+ *   筆記裡換成預覽圖（images/interactive-N.png）連到網頁，自成一行時下面加「🧪 開啟互動模擬：圖說（用瀏覽器開啟）」。
+ *   起始值（#k=8）照留；存的進度不匯出。連到互動網頁的連結也改成匯出後的檔案
  */
 import { readFigureMeta, stripFigureMeta } from "../figure/svgFile";
 import { parsePdfHref } from "../pdf/documents";
@@ -33,6 +36,8 @@ import { codeBlocks } from "../pack/markdown";
 import { hasOwnTime } from "../pack/onlineVideo";
 import type { AssessmentRecord } from "../session/analytics";
 import type { ChatMessage } from "../session/types";
+import { parseInteractiveRef, previewPathOf } from "../interactive/paths";
+import { simLogForAi } from "../interactive/reports";
 
 export interface ExportRenderer {
   /** SVG → PNG；畫不出來回傳 null */
@@ -41,6 +46,8 @@ export interface ExportRenderer {
   blockSvg(lang: "mermaid" | "smiles" | "reaction", code: string): Promise<string | null>;
   /** 影片截圖（PNG）；截不到回傳 null。沒有時影片只用文字連結 */
   videoFrame?(url: string, start?: number): Promise<Uint8Array | null>;
+  /** 互動網頁 → 匯出用的完整網頁（內附的套件寫進檔案裡；SPEC §9.3）。沒有時照原樣 */
+  interactivePage?(html: string): Promise<string>;
 }
 
 /** 這一刷資料夾裡的影片（白板影片、影片附件）：路徑相對於這一刷的資料夾 */
@@ -163,6 +170,29 @@ function exportPdfName(name: string, used: Set<string>, obsidian = false): strin
   return `pdf/${file}`;
 }
 
+/** 匯出的互動網頁檔名：interactive/<圖說>.html（去掉不能用的字元），同名時加編號；給 Obsidian 用時也去掉 [ ] # ^ | */
+function exportInteractiveName(name: string, used: Set<string>, obsidian = false): string {
+  let base = name.replace(/\.html?$/i, "").replace(/[\\/:*?"<>|\u0000-\u001f#%]/g, " ").replace(/\s+/g, " ").trim() || "互動模擬";
+  if (obsidian) base = wikiSafe(base) || "互動模擬";
+  let file = `${base}.html`;
+  for (let n = 2; used.has(file.toLowerCase()); n++) file = `${base}（${n}）.html`;
+  used.add(file.toLowerCase());
+  return `interactive/${file}`;
+}
+
+/** 沒有預覽圖時的卡片（SVG）：寫著圖說 */
+export function interactiveCardSvg(caption: string): string {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const text = [...caption].slice(0, 30).join("");
+  return [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="240" viewBox="0 0 640 240">',
+    '<rect x="1" y="1" width="638" height="238" rx="14" fill="#f4f7fd" stroke="#bfd1f0" stroke-width="2"/>',
+    `<text x="320" y="112" text-anchor="middle" font-family="Noto Sans TC, Microsoft JhengHei, sans-serif" font-size="28" font-weight="700" fill="#183970">${esc(text)}</text>`,
+    '<text x="320" y="160" text-anchor="middle" font-family="Noto Sans TC, Microsoft JhengHei, sans-serif" font-size="18" fill="#546072">互動模擬：用瀏覽器開啟</text>',
+    "</svg>",
+  ].join("");
+}
+
 /** 匯出的影片檔名：原本的檔名（去掉不能用的字元），同名時加編號；給 Obsidian 用時也去掉 [ ] ^ */
 function exportVideoName(src: string, used: Set<string>, obsidian = false): string {
   const file = src.split("/").pop() ?? "video.mp4";
@@ -225,6 +255,45 @@ export async function transformNote(
   const pdfLinkTail = (to: string, page?: number) => {
     const hash = page ? `#page=${page}` : "";
     return obsidian ? `](<${obsidianPath(to)}${hash}>)` : `](${linkPath(to)}${hash})`;
+  };
+  /** 白板裡的互動網頁（SPEC §9.3）：這一刷的路徑 → 匯出後的 interactive/<圖說>.html（找不到、讀不到是 null） */
+  const interactiveTarget = new Map<string, string | null>();
+  const interactiveNames = new Set<string>();
+  let interactiveNo = 0;
+  const interactiveOut = async (path: string, name: string): Promise<string | null> => {
+    let target = interactiveTarget.get(path);
+    if (target === undefined) {
+      target = null;
+      if (media?.bytes && (await media.exists(path).catch(() => false))) {
+        try {
+          const html = new TextDecoder().decode(await media.bytes(path));
+          const page = r.interactivePage ? await r.interactivePage(html) : html;
+          target = exportInteractiveName(name, interactiveNames, obsidian);
+          files.push({ path: target, data: page });
+        } catch {
+          target = null;
+        }
+      }
+      interactiveTarget.set(path, target);
+      if (!target && !missing.includes(path)) missing.push(path);
+    }
+    return target;
+  };
+  /** 連到匯出後的互動網頁（帶起始值；給 Obsidian 用時不編碼、用 <…> 包起來） */
+  const interactiveHref = (to: string, key: string) => (obsidian ? `<${obsidianPath(to)}${key ? `#${key}` : ""}>` : `${linkPath(to)}${key ? `#${key}` : ""}`);
+  /** 預覽圖：網頁旁邊的 .preview.svg 轉成 PNG；沒有時用寫著圖說的卡片 */
+  const interactivePoster = async (path: string, caption: string): Promise<string> => {
+    let svg: string | null = null;
+    const pre = previewPathOf(path);
+    if (media?.bytes && (await media.exists(pre).catch(() => false))) {
+      try {
+        const text = new TextDecoder().decode(await media.bytes(pre));
+        if (/<svg[\s>]/i.test(text)) svg = text;
+      } catch {
+        svg = null;
+      }
+    }
+    return addImage(`interactive-${++interactiveNo}`, svg ?? interactiveCardSvg(caption));
   };
 
   const addImage = async (base: string, svg: string): Promise<string> => {
@@ -350,6 +419,23 @@ export async function transformNote(
     const target = linkTextOf(rawSrc);
     const title = String(sp.token.attrGet("title") ?? "");
     if (sp.kind === "image") {
+      // 白板裡的互動網頁（SPEC §9.3）：預覽圖連到匯出的網頁
+      const iref = parseInteractiveRef(target);
+      if (iref) {
+        if (sp.line < 0) {
+          unconverted.push(`第 ${sp.blockLine + 1} 行附近的互動網頁 ${iref.path.split("/").pop()} 沒有轉換（白板上的寫法匯出認不出來）`);
+          return null;
+        }
+        const caption = sp.token.content.trim() || "互動模擬";
+        const label = escapeLinkText(caption);
+        const to = await interactiveOut(iref.path, caption);
+        if (!to) return { text: `🧪 ${label}（互動網頁不見了：${escapeLinkText(iref.path)}）` };
+        if (sp.parentLink) return { text: `🧪 ${label}` };
+        const href = interactiveHref(to, iref.paramsKey);
+        const shot = here(await interactivePoster(iref.path, caption));
+        const whole = lines[sp.line]?.trim() === lines[sp.line]?.slice(sp.from, sp.to).trim();
+        return { text: `[![🧪 ${label}](${shot})](${href})`, ...(whole && !sp.inTable ? { after: `🧪 [開啟互動模擬：${label}](${href})（用瀏覽器開啟）` } : {}) };
+      }
       const video = videoRefOf(target, title || null, sp.token.content);
       const fig = video ? null : figurePath(rawSrc, target);
       if (!video && !fig) return null;
@@ -382,6 +468,17 @@ export async function transformNote(
         }
       }
       return { text: shown };
+    }
+    // 連結：連到白板裡的互動網頁（SPEC §9.3）→ 匯出後的 interactive/<檔名>.html（帶起始值）；只換網址那一段
+    const ilink = parseInteractiveRef(target);
+    if (ilink) {
+      if (sp.line < 0) {
+        unconverted.push(`第 ${sp.blockLine + 1} 行附近連到互動網頁 ${ilink.path.split("/").pop()} 的連結沒有改（白板上的寫法匯出認不出來）`);
+        return null;
+      }
+      const name = (ilink.path.split("/").pop() ?? "互動模擬").replace(/\.html?$/i, "").replace(/-[a-z0-9]{4}$/, "");
+      const to = await interactiveOut(ilink.path, name);
+      return to ? { text: `](${interactiveHref(to, ilink.paramsKey)}${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})` } : null;
     }
     // 連結：連到這一刷的 PDF（SPEC §11.5）→ 匯出後的 pdf/<檔名>（帶頁碼）；只換網址那一段（標籤照留）
     const pdf = parsePdfHref(rawSrc) ?? parsePdfHref(target);
@@ -570,6 +667,8 @@ export function chatMarkdown(title: string, chat: ChatMessage[], links: Map<stri
             : `📎 [${label}](${linkPath(href ?? "")})`;
         parts.push(href ? linked : `📎 ${label}（檔案不見了）`, "");
       }
+      // 互動模擬的紀錄（SPEC §9.3）：和送給 AI 的一樣，每一筆一行（引文：不會被當成筆記的標題、清單）
+      if (m.simLog?.items.length) parts.push(...simLogForAi(m.simLog).split("\n").map((l) => `> ${escapeLinkText(l)}`), "");
     }
     else if (m.quiz) parts.push(`## 🙋 口試官　${time}`, "", m.text, "");
     else if (m.assessment) parts.push(`## 📝 評分　${time}`, "", `${m.assessment.score}／10（詳見 analysis.md）`, "");

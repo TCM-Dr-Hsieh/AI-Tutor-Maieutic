@@ -2,6 +2,7 @@
 // Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /** Session（教學筆記、經典題目）與每一刷（attempt）的型別。 */
 import type { Attachment } from "../attach/types";
+import type { SimLog } from "../interactive/reports";
 import type { Checkpoint } from "../lib/history";
 import type { AssessmentRecord } from "./analytics";
 import type { Annotations, MarkSeverity, MarkType } from "./annotations";
@@ -60,6 +61,8 @@ export interface ChatMessage {
   exhausted?: boolean;
   /** 學生這一則訊息附上的圖片、文件、手寫圖（SPEC §12.6） */
   attachments?: Attachment[];
+  /** 送出時一起帶給 AI 的互動模擬紀錄（SPEC §9.3） */
+  simLog?: SimLog;
   /** 學習總導師這一輪寫入的學習者畫像（append：追加的內容；summarize：整理後的全文） */
   profile?: Array<{ mode: "append" | "summarize"; text: string; before: number; after: number }>;
 }

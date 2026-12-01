@@ -14,6 +14,7 @@ import katex from "katex";
 import "katex/contrib/mhchem";
 
 import { rangeText, videoRefOf } from "../figure/video";
+import { parseInteractiveRef } from "../interactive/paths";
 import { mathBlockOpen } from "./mathBlock";
 import { isMap, isScalar, parseDocument, type YAMLMap } from "yaml";
 
@@ -118,6 +119,10 @@ function createMarkdownIt(): MarkdownItT {
   m.use(mathPlugin);
   // 中文：讓 **粗體**緊接全形標點或中文字時也能正確結束（CommonMark 的 CJK 問題）
   m.use(cjkFriendly);
+  // 連到電腦裡的檔案（file:///D:/…）也是連結（SPEC §9.4）：點了由白板先確認，全域的連結防護也擋下換頁。
+  // javascript:、vbscript:、data:（圖片以外）照 markdown-it 原本的規則不當成連結
+  const original = m.validateLink.bind(m);
+  m.validateLink = (url: string) => /^file:/i.test(url.trim()) || original(url);
   return m;
 }
 
@@ -161,6 +166,11 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
     const range = rangeText(video.start, video.end);
     const label = `🎬 影片：${video.caption || (video.online ? video.src : video.src.split("/").pop())}${range ? `（${range}）` : ""}`;
     return `<span class="wb-video-slot" data-video="${escapeHtml(JSON.stringify(video))}">${escapeHtml(label)}</span>`;
+  }
+  // 白板裡的互動網頁（SPEC §9.3）：先放佔位，閱讀模式再換成隔離的區塊（hydrateInteractive）；其他地方顯示文字說明
+  if (parseInteractiveRef(raw)) {
+    const caption = token.content || "互動模擬";
+    return `<span class="wb-interactive-slot" data-target="${escapeHtml(raw)}" data-caption="${escapeHtml(caption)}">${escapeHtml(`🧪 互動模擬：${caption}`)}</span>`;
   }
   const resolver = (env as { resolveAsset?: AssetResolver }).resolveAsset;
   const url = resolver?.(src) ?? (raw !== src ? resolver?.(raw) : undefined);

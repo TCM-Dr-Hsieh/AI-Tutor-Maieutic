@@ -460,7 +460,7 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
     trace.push(item);
     opts.onTrace?.(item);
   };
-  const turn: TurnState = { mode: opts.mode, boardEdits: 0, ...toolOptions(opts), modelVideo: caps?.video === true };
+  const turn: TurnState = { mode: opts.mode, boardEdits: 0, ...toolOptions(opts), modelVideo: caps?.video === true, modelImages: supportsImages };
   const limit = effectiveLimit(opts.contextLimit, caps?.contextLength);
   const startBoard = opts.host.getMarkdown();
   const plan = await planHistory(opts, limit, fixedTokens(opts, startBoard), push, caps);
@@ -609,6 +609,7 @@ function toolOptions(opts: RunOptions): ToolOptions {
     // 一次放好幾頁 PDF（SPEC §11.5）：PDF 從虛擬檔案系統找
     pdfPages: !!opts.host.pdfPages && !!opts.host.vfs,
     video: !!opts.host.videoFile,
+    interactive: !!opts.host.interactive,
     viewVideo: !!opts.host.viewVideo,
     vfs: !!opts.host.vfs,
     semantic: !!opts.host.semanticSearch,

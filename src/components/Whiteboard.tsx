@@ -34,9 +34,18 @@ import { copyText } from "../lib/clipboard";
 import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, locateActive, type RedPenMark } from "../session/annotations";
 import PdfFlows, { type PdfFlowsHandle } from "../pdf/PdfFlows";
 import type { WhiteboardPdf } from "../pdf/boardPdf";
-import { linkAt, parsePdfHref } from "../pdf/documents";
+import { classifyLink, linkAtCol, type LinkTarget } from "../editor/linkTarget";
+import type { WhiteboardLinks } from "../session/boardLinks";
+import { openExternal } from "../platform/openExternal";
+import { openLocalPath, revealLocalPath } from "../platform/openLocal";
+import { videoMime } from "../figure/video";
 import { loadSourceImage } from "../pdf/sourceImage";
 import { boardDropRejectText, boardFileOf, onBoardDragOver, onBoardDrop, type BoardFile } from "./boardDrop";
+import { BlockRegistry, buildInteractiveBlock, RunLimiter, type InteractiveHost } from "../interactive/block";
+import { interactiveMarkdown, parseInteractiveRef } from "../interactive/paths";
+import InteractiveViewer, { type ViewerTarget } from "../interactive/InteractiveViewer";
+import type { WhiteboardInteractive } from "../session/boardInteractive";
+import ConfirmDialog from "../app/ConfirmDialog";
 
 /** 化學編輯視窗（含 RDKit、Ketcher）很大，用到時才載入 */
 const ChemEditor = lazy(() => import("../chem/ChemEditor"));
@@ -98,6 +107,10 @@ export interface WhiteboardProps {
   pdf?: WhiteboardPdf;
   /** 動畫的旁白（SPEC §11.6）：讀這一刷 voice/ 的聲音、補配音；沒給時旁白用系統語音現唸 */
   narration?: WhiteboardNarration;
+  /** 白板裡的互動網頁（SPEC §9.3）：讀網頁、預覽圖、存進度、操作回報；沒給時只顯示圖說 */
+  interactive?: WhiteboardInteractive;
+  /** 連到這個對話裡的檔案（SPEC §9.4）：圖、影片、其他檔案；沒給時這類連結不能開 */
+  links?: WhiteboardLinks;
 }
 
 
@@ -117,8 +130,109 @@ export default function Whiteboard(p: WhiteboardProps) {
   const pdfRef = useRef<PdfFlowsHandle | null>(null);
   const propsRef = useRef(p);
   propsRef.current = p;
+  /** 互動網頁的大視窗（⛶ 放大、連結開的網頁；SPEC §9.3、§9.4） */
+  const [viewer, setViewer] = useState<ViewerTarget | null>(null);
+  /** 互動網頁要確認的事（↻ 重新開始時清掉存的進度） */
+  const [ask, setAsk] = useState<{ message: string; resolve(ok: boolean): void } | null>(null);
+  /** 同一份白板同時在跑的互動網頁（換白板時換一個） */
+  const limiterRef = useRef<RunLimiter>(new RunLimiter());
+  /** 同一份白板的區塊：閱讀模式、大視窗開著同一個嵌入時停下（換白板時換一個） */
+  const registryRef = useRef<BlockRegistry>(new BlockRegistry());
+  /** 連結開的圖、影片（SPEC §9.4） */
+  const [fileView, setFileView] = useState<{ kind: "image" | "video"; name: string; url: string; release(): void } | null>(null);
+  /** 連到其他資料夾的本機檔案：先確認（SPEC §9.4） */
+  const [localAsk, setLocalAsk] = useState<Extract<LinkTarget, { kind: "local" }> | null>(null);
+
+  /** 點了白板上的連結（閱讀模式直接點、編輯時 Ctrl＋點、預覽區塊裡的連結直接點）：照 SPEC §9.4 開到該去的地方 */
+  const openLink = (href: string) => {
+    const t = classifyLink(href);
+    const P = propsRef.current;
+    const fail = (e: unknown) => setNotice({ title: "🔗 開啟連結", text: (e as Error).message });
+    const name = (p: string) => p.split("/").pop() || p;
+    switch (t.kind) {
+      case "web":
+        void openExternal(t.url).catch(fail);
+        return;
+      case "pdf":
+        if (P.pdf) pdfRef.current?.openPage(t.path, t.page ?? 1);
+        else setNotice({ title: "🔗 開啟連結", text: "這裡不能開 PDF。" });
+        return;
+      case "html": {
+        const host = interactiveHost();
+        if (!host) return setNotice({ title: "🔗 開啟連結", text: "這裡不能開網頁。" });
+        // 標題：檔名去掉 .html 與 interactive/ 檔名後面的 4 碼
+        const base = name(t.path).replace(/[.]html?$/i, "");
+        const title = t.interactive ? base.replace(/-[a-z0-9]{4}$/, "") : base;
+        setViewer({ ref: { path: t.path, params: t.params, paramsKey: t.paramsKey }, caption: title, noSave: !t.interactive });
+        return;
+      }
+      case "image":
+      case "video": {
+        const links = P.links;
+        if (!links) return setNotice({ title: "🔗 開啟連結", text: "這裡不能開檔案。" });
+        void links
+          .media(t.path, t.kind === "video" ? videoMime(t.path) : "")
+          .then((m) => {
+            if (!m) return setNotice({ title: "🔗 開啟連結", text: `找不到這個檔案：${t.path}` });
+            setFileView((old) => {
+              old?.release();
+              return { kind: t.kind as "image" | "video", name: name(t.path), url: m.url, release: m.release };
+            });
+          })
+          .catch(fail);
+        return;
+      }
+      case "file": {
+        const links = P.links;
+        if (!links) return setNotice({ title: "🔗 開啟連結", text: "這裡不能開檔案。" });
+        void (async () => {
+          if (!(await links.exists(t.path))) return setNotice({ title: "🔗 開啟連結", text: `找不到這個檔案：${t.path}` });
+          const r = await links.openCopy(t.path);
+          if (r === "opened") setNotice({ title: "🔗 開啟連結", text: `已經用預設的軟體打開「${name(t.path)}」。這是複本，改了不會存回筆記。` });
+        })().catch(fail);
+        return;
+      }
+      case "blocked":
+        setNotice({ title: "🔗 開啟連結", text: `為了安全，「${name(t.path)}」這種檔案不開：只開文件、圖、聲音、影片、網頁（執行檔、腳本等點了可能直接執行）。` });
+        return;
+      case "local":
+        setLocalAsk(t);
+        return;
+      case "none":
+        if (t.reason !== "頁內的連結") setNotice({ title: "🔗 開啟連結", text: `${t.reason}：${href}` });
+        return;
+    }
+  };
+
+  /** 互動網頁的區塊要用的（沒有互動網頁功能時 null） */
+  const interactiveHost = (): InteractiveHost | null => {
+    const it = propsRef.current.interactive;
+    if (!it) return null;
+    return {
+      html: (path) => it.read(path),
+      preview: (path) => it.preview(path),
+      states: it.states,
+      report: (caption, path, text) => it.report(caption, path, text),
+      enlarge: (ref, caption) => setViewer({ ref, caption }),
+      registry: registryRef.current,
+      confirm: (message) => new Promise<boolean>((resolve) => setAsk({ message, resolve })),
+      limiter: limiterRef.current,
+      server: it.server,
+    };
+  };
+  /** 把互動網頁的區塊放進 el；回傳拿掉時要做的事 */
+  const mountInteractive = (el: HTMLElement, target: string, caption: string, scope: "board" | "read"): (() => void) | null => {
+    const ref = parseInteractiveRef(target);
+    const host = interactiveHost();
+    if (!ref || !host) return null;
+    const block = buildInteractiveBlock(ref, caption, host, { mode: "inline", scope });
+    el.appendChild(block.el);
+    return block.destroy;
+  };
 
   useEffect(() => {
+    limiterRef.current = new RunLimiter();
+    registryRef.current = new BlockRegistry();
     const board = new BoardController({
       parent: hostRef.current!,
       initialText: p.initialText,
@@ -152,6 +266,8 @@ export default function Whiteboard(p: WhiteboardProps) {
             })
             .catch((e: unknown) => setNotice({ title: "📷 截圖到白板", text: (e as Error).message }));
         },
+        // 互動網頁（SPEC §9.3）：隔離的 iframe，捲到看得見時自動載入
+        interactive: (el, target, caption) => mountInteractive(el, target, caption, "board"),
       },
       redPen: { dismiss: (id) => propsRef.current.redPen?.onDismiss(id) },
       onChange: (c) => propsRef.current.onChange(c),
@@ -160,11 +276,23 @@ export default function Whiteboard(p: WhiteboardProps) {
     p.onReady(board);
     // 貼上或拖曳檔案到白板：PDF 開「📄 插入 PDF」、影片開「🎬 影片」、圖片開「插入圖片」（boardDrop.ts）
     const host = hostRef.current!;
-    const can = () => ({ pdf: !!propsRef.current.pdf, video: !!propsRef.current.video });
+    const can = () => ({ pdf: !!propsRef.current.pdf, video: !!propsRef.current.video, html: !!propsRef.current.interactive });
     const openBoardFile = (f: BoardFile) => {
       if (f.kind === "pdf") pdfRef.current?.openFile(f.file);
       else if (f.kind === "video") setDialog({ type: "video", file: f.file });
-      else imagesRef.current?.openFile(f.file);
+      else if (f.kind === "html") {
+        // 網頁：複製到 interactive/，放在游標那一行（SPEC §9.3）
+        const it = propsRef.current.interactive;
+        if (!it) return;
+        const name = f.file.name.replace(/\.html?$/i, "");
+        void it
+          .importFile(f.file)
+          .then((path) => {
+            if (propsRef.current.locked) return setNotice({ title: "🧪 互動網頁", text: "AI 正在使用白板，網頁已經存好，但沒有放上白板；請等 AI 完成後再拖一次。" });
+            boardRef.current?.insertBlock(interactiveMarkdown(path, name), "import", `互動網頁：${name}`);
+          })
+          .catch((e: unknown) => setNotice({ title: "🧪 互動網頁", text: (e as Error).message }));
+      } else imagesRef.current?.openFile(f.file);
     };
     const onPaste = (e: ClipboardEvent) => {
       const f = boardFileOf(e.clipboardData?.files, can());
@@ -180,18 +308,24 @@ export default function Whiteboard(p: WhiteboardProps) {
         { ...can(), locked: !!propsRef.current.locked },
         { open: openBoardFile, reject: (files) => setNotice({ title: "拖檔案到白板", text: boardDropRejectText(files, can()) }) },
       );
-    // 編輯時 Ctrl（⌘）＋點 PDF 的連結（「📄 講義.pdf 第 3 頁」）：打開原頁
+    // 白板的連結（SPEC §9.4）：預覽區塊裡畫好的連結（表格、圖說）直接點；原始碼裡的連結 Ctrl（⌘）＋點
     const onClick = (e: MouseEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || !propsRef.current.pdf) return;
+      const a = (e.target as HTMLElement).closest?.("a[href]");
+      if (a && host.contains(a)) {
+        e.preventDefault();
+        e.stopPropagation();
+        openLink(a.getAttribute("href") ?? "");
+        return;
+      }
+      if (!(e.ctrlKey || e.metaKey)) return;
       const pos = board.view.posAtCoords({ x: e.clientX, y: e.clientY });
       if (pos == null) return;
       const line = board.view.state.doc.lineAt(pos);
-      const href = linkAt(line.text, pos - line.from);
-      const target = href ? parsePdfHref(href) : null;
-      if (!target) return;
+      const href = linkAtCol(line.text, pos - line.from);
+      if (!href) return;
       e.preventDefault();
       e.stopPropagation();
-      pdfRef.current?.openPage(target.path, target.page ?? 1);
+      openLink(href);
     };
     host.addEventListener("paste", onPaste, true);
     host.addEventListener("dragover", onDragOver);
@@ -245,8 +379,40 @@ export default function Whiteboard(p: WhiteboardProps) {
     // 有旁白的動畫（SPEC §11.6）：換成內嵌的 SVG 與控制列（「🔊 有旁白播放」、字幕）；圖被拿掉時旁白自己停
     hydrateNarratedAnimations(readRef.current, (x) => propsRef.current.getFigure(x), propsRef.current.narration);
     // 影片：換成播放器；離開閱讀模式或內容改變時釋放
-    return hydrateVideos(readRef.current, { media: (path) => propsRef.current.video?.media(path) ?? Promise.resolve(null) });
+    const releaseVideos = hydrateVideos(readRef.current, { media: (path) => propsRef.current.video?.media(path) ?? Promise.resolve(null) });
+    // 互動網頁（SPEC §9.3）：自成一段的換成隔離的區塊，句子裡的換成連結（點了開大視窗）
+    const releases: Array<() => void> = [];
+    readRef.current.querySelectorAll<HTMLElement>(".wb-interactive-slot").forEach((slot) => {
+      const target = slot.dataset.target ?? "";
+      const caption = slot.dataset.caption ?? "";
+      const para = slot.parentElement;
+      const alone = para?.tagName === "P" && para.childNodes.length === 1;
+      if (alone) {
+        const holder = document.createElement("div");
+        const release = mountInteractive(holder, target, caption, "read");
+        if (!release) return;
+        para.replaceWith(holder);
+        // 拿掉時放回原本的段落（React 開發模式會把效果跑兩次：第二次還找得到）
+        releases.push(() => {
+          release();
+          if (holder.isConnected) holder.replaceWith(para);
+        });
+      } else {
+        const a = document.createElement("a");
+        a.href = target;
+        a.textContent = `🧪 ${caption}`;
+        slot.replaceWith(a);
+      }
+    });
+    return () => {
+      releaseVideos();
+      releases.splice(0).forEach((r) => r());
+    };
   }, [readHtml, readMode]);
+  // 閱讀模式時，即時預覽（藏起來的編輯器）裡的互動網頁停下；回到編輯時接著跑（子 agent 複查 P2）
+  useEffect(() => {
+    registryRef.current.setReading(readMode);
+  }, [readMode, p.workspaceKey]);
 
   function openEditor(kind: BlockKind, from: number, to: number, content: string, extra?: string) {
     if (propsRef.current.locked) return; // AI 正在使用白板
@@ -451,11 +617,11 @@ export default function Whiteboard(p: WhiteboardProps) {
             ref={readRef}
             className="read-view md"
             onClick={(e) => {
-              const a = (e.target as HTMLElement).closest?.("a");
-              const target = a && p.pdf ? parsePdfHref(a.getAttribute("href") ?? "") : null;
-              if (!target) return;
+              // 連結（SPEC §9.4）：照目的地開，不讓 App 的視窗換頁
+              const a = (e.target as HTMLElement).closest?.("a[href]");
+              if (!a) return;
               e.preventDefault();
-              pdfRef.current?.openPage(target.path, target.page ?? 1);
+              openLink(a.getAttribute("href") ?? "");
             }}
             dangerouslySetInnerHTML={{ __html: readHtml || '<p class="muted">白板是空的。</p>' }}
           />
@@ -561,6 +727,88 @@ export default function Whiteboard(p: WhiteboardProps) {
           figureAi={p.figureAi}
           locked={() => propsRef.current.locked}
           openRegion={(img, from, caption) => imagesRef.current?.openSource(img, from, caption)}
+        />
+      )}
+      {viewer && interactiveHost() && (
+        <InteractiveViewer
+          target={viewer}
+          host={interactiveHost()!}
+          onClose={() => setViewer(null)}
+        />
+      )}
+      {fileView && (
+        <Modal
+          title={`🔗 ${fileView.name}`}
+          wide
+          onClose={() => {
+            fileView.release();
+            setFileView(null);
+          }}
+        >
+          {fileView.kind === "image" ? <img className="link-file-view" src={fileView.url} alt={fileView.name} /> : <video className="link-file-view" src={fileView.url} controls playsInline />}
+        </Modal>
+      )}
+      {localAsk && (
+        <Modal
+          title={localAsk.isDir ? "🔗 開啟電腦裡的資料夾" : "🔗 開啟電腦裡的檔案"}
+          onClose={() => setLocalAsk(null)}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setLocalAsk(null)}>
+                取消
+              </button>
+              {!localAsk.isDir && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    const path = localAsk.path;
+                    setLocalAsk(null);
+                    void revealLocalPath(path).catch((e: unknown) => setNotice({ title: "🔗 開啟連結", text: (e as Error).message }));
+                  }}
+                >
+                  在檔案總管顯示
+                </button>
+              )}
+              {!localAsk.blocked && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => {
+                    const path = localAsk.path;
+                    setLocalAsk(null);
+                    void openLocalPath(path).catch((e: unknown) => setNotice({ title: "🔗 開啟連結", text: (e as Error).message }));
+                  }}
+                >
+                  {localAsk.isDir ? "用檔案總管開啟" : /\.html?$/i.test(localAsk.path) ? "用瀏覽器開啟" : "用預設的軟體開啟"}
+                </button>
+              )}
+            </>
+          }
+        >
+          <p>這個連結指到這台電腦裡的{localAsk.isDir ? "資料夾" : "檔案"}：</p>
+          <p>
+            <code className="link-local-path">{localAsk.path}</code>
+          </p>
+          {localAsk.blocked ? (
+            <p className="warn">為了安全，這種檔案不開（只開文件、圖、聲音、影片、網頁；執行檔、腳本等點了可能直接執行），只能在檔案總管顯示。</p>
+          ) : (
+            <p className="muted small">白板的內容可能是 AI 寫的或學習包帶的：不認得的檔案請不要開。</p>
+          )}
+        </Modal>
+      )}
+      {ask && (
+        <ConfirmDialog
+          title="🧪 互動模擬"
+          message={ask.message}
+          onCancel={() => {
+            ask.resolve(false);
+            setAsk(null);
+          }}
+          onConfirm={() => {
+            ask.resolve(true);
+            setAsk(null);
+          }}
         />
       )}
       {notice && (

@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { thirdPartyLicenses } from "./scripts/thirdPartyLicenses.ts";
+import { interactiveLibs, LIB_ENTRIES } from "./scripts/interactiveLibs.ts";
 
 /**
  * 開發用金鑰：只在 `npm run dev` 時，從 .env.local 的 DEV_OPENROUTER_KEY 讀取，
@@ -92,7 +93,8 @@ export default defineConfig(({ mode }) => {
     root,
     extraDirs: { "pdfjs-dist": ["cmaps", "standard_fonts", "wasm"] },
     skipFiles: PDFJS_UNUSED,
-    always: ["rolldown"],
+    // 互動網頁的內附套件（SPEC §9.3）：打包成文字放進網頁，不在主程式的模組裡
+    always: ["rolldown", ...new Set(Object.values(LIB_ENTRIES).map((e) => e.pkg))],
     manifestPath: resolve(root, "src-tauri/Cargo.toml"),
     targetTriple: process.env.TAURI_ENV_TARGET_TRIPLE || undefined,
     desktop: !!process.env.TAURI_ENV_PLATFORM,
@@ -100,7 +102,7 @@ export default defineConfig(({ mode }) => {
     title: `AI-Tutor-Maieutic ${pkg.version}${commit ? `（提交 ${commit}）` : ""}`,
   });
   return {
-    plugins: [react(), devKeyEndpoint(devKey), pdfjsAssets(), licenses.main],
+    plugins: [react(), devKeyEndpoint(devKey), pdfjsAssets(), interactiveLibs(root), licenses.main],
     worker: { plugins: () => [licenses.worker()] },
     resolve: {
       // ELK 排版不打包（2026-11-29 使用者決定）：elkjs（EPL-2.0 OR GPL-3.0）和本程式 GPL-3.0 第 7 條的額外許可不相容；

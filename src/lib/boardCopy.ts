@@ -12,6 +12,7 @@
 import type { Token } from "markdown-it";
 import { markdownSpans, normalizeNewlines, parseMarkdown } from "./markdown";
 import { videoRefOf } from "../figure/video";
+import { parseInteractiveRef } from "../interactive/paths";
 import { parsePdfHref } from "../pdf/documents";
 
 const safeDecode = (s: string) => {
@@ -31,6 +32,8 @@ function imageNote(t: Token): string {
   const oneLine = (s: string) => s.replace(/\s*\n\s*/g, " ").trim();
   const video = videoRefOf(raw, title == null ? null : String(title), t.content);
   if (video) return `〔影片：${oneLine(video.caption ?? "") || (video.online ? video.src : fileName(video.src))}〕`;
+  // 白板裡的互動網頁（SPEC §9.3）
+  if (parseInteractiveRef(raw)) return `〔互動模擬：${oneLine(t.content ?? "") || fileName(raw)}〕`;
   return `〔圖：${oneLine(t.content ?? "") || fileName(raw)}〕`;
 }
 
