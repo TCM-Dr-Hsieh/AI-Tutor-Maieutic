@@ -91,6 +91,26 @@ describe("網頁裡的 wb 小模組（SPEC §9.3）", () => {
     expect(document.documentElement.style.getPropertyValue("--wb-accent")).toBe("#123456");
   });
 
+  it("滑桿的 param：嵌入那一行、連結帶了而且是數字就從它開始（超出範圍夾在最小最大值），沒帶、不是數字用 value（2026-12-01 使用者定案）", () => {
+    inFrame();
+    interactiveRuntime(boot({ params: { k: "0.2", big: "9", bad: "x" } }));
+    const k = wb().slider({ label: "阻尼係數 k", min: 0, max: 0.5, value: 0.05, param: "k", unit: "1/s" });
+    expect(k.value).toBe(0.2);
+    expect(k.querySelector("output")?.textContent).toBe("0.2 1/s");
+    expect(wb().slider({ min: 0, max: 5, value: 1, param: "big" }).value).toBe(5);
+    expect(wb().slider({ min: 0, max: 5, value: 1, param: "bad" }).value).toBe(1);
+    expect(wb().slider({ min: 0, max: 5, value: 1, param: "沒有" }).value).toBe(1);
+    // 起始值不在刻度上：不限刻度（和 value 一樣）
+    expect(wb().slider({ min: 0, max: 0.5, value: 0.05, param: "k" }).input.step).toBe("0.005");
+    // 設成不是數字的值（存的進度少了這個鍵：amp.value = wb.saved.A）不做事，不會跳到範圍的中點（子 agent 複查 P3）
+    k.value = undefined as unknown as number;
+    k.value = Number.NaN;
+    k.value = "x" as unknown as number;
+    expect(k.value).toBe(0.2);
+    k.value = "0.3" as unknown as number;
+    expect(k.value).toBe(0.3);
+  });
+
   it("滑桿、讀數、按鈕、面板", () => {
     inFrame();
     interactiveRuntime(boot());

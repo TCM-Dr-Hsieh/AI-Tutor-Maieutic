@@ -204,6 +204,8 @@ export function buildInteractiveBlock(ref: InteractiveRef, caption: string, host
   const nets = new Set<string>();
   /** 網頁想用、被擋下的子框架、shadow DOM、document.write（組網頁時拿掉的也算） */
   const frames = new Set<string>();
+  /** 點了的連結：互動網頁裡的連結不會開（SPEC §9.3） */
+  const links = new Set<string>();
   let tooLarge = false;
   let missing: string | null = null;
   const renderNotes = () => {
@@ -213,6 +215,7 @@ export function buildInteractiveBlock(ref: InteractiveRef, caption: string, host
     if (files.size) lines.push(`這個網頁引用了 ${[...files].slice(0, 5).join("、")}${files.size > 5 ? " 等" : ""}，沒有載入（互動網頁要是單一檔案）`);
     if (nets.size) lines.push(`這個網頁想連網（${[...nets].slice(0, 3).join("、")}），已擋下`);
     if (frames.size) lines.push(`這個網頁想用${[...frames].slice(0, 3).join("、")}，已擋下（互動網頁不能用，免得把資料送出去）`);
+    if (links.size) lines.push(`互動網頁裡的連結不會開（${[...links].slice(0, 3).join("、")}${links.size > 3 ? " 等" : ""}）；要開檔案、網址，請用白板上的連結`);
     if (tooLarge) lines.push("進度太大（超過 100 KB），沒有存");
     notes.textContent = "";
     for (const l of lines) {
@@ -227,6 +230,7 @@ export function buildInteractiveBlock(ref: InteractiveRef, caption: string, host
     files.clear();
     nets.clear();
     frames.clear();
+    links.clear();
     tooLarge = false;
     missing = null;
     renderNotes();
@@ -376,7 +380,9 @@ export function buildInteractiveBlock(ref: InteractiveRef, caption: string, host
         blocked: (kind, uri) => {
           if (kind === "file") files.add(uri || "（旁邊的檔案）");
           else if (kind === "frame") frames.add(uri);
-          else if (kind === "net") {
+          else if (kind === "link") {
+            if (links.size < 20) links.add(uri);
+          } else if (kind === "net") {
             let h = uri;
             try {
               h = new URL(uri).host || uri;

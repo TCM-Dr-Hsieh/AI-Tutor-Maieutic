@@ -49,10 +49,11 @@ describe("隔離的 iframe（SPEC §9.3）", () => {
     dispatchFrameMessage(src, msg({ type: "error", text: "e".repeat(1000) }));
     dispatchFrameMessage(src, msg({ type: "blocked", kind: "net", uri: "https://cdn.example.com/x.js" }));
     dispatchFrameMessage(src, msg({ type: "blocked", kind: "奇怪", uri: "x" }));
+    dispatchFrameMessage(src, msg({ type: "blocked", kind: "link", uri: "C:\\x.pdf" }));
     dispatchFrameMessage(src, msg({ type: "save", json: '{"A":1}' }));
     // 太大的進度：整個交給 App 判斷（說明「進度太大」），不截成壞掉的 JSON
     dispatchFrameMessage(src, msg({ type: "save", json: "x".repeat(300 * 1024) }));
-    expect(got).toEqual(["ready", "h:320", "r:振幅 2", "e:300", "b:net:https://cdn.example.com/x.js", "b:other:x", 's:{"A":1}', `s:${String.fromCharCode(0)}too-large`]);
+    expect(got).toEqual(["ready", "h:320", "r:振幅 2", "e:300", "b:net:https://cdn.example.com/x.js", "b:other:x", "b:link:C:\\x.pdf", 's:{"A":1}', `s:${String.fromCharCode(0)}too-large`]);
     m.destroy();
     // 拿掉之後不收
     expect(dispatchFrameMessage(src, msg({ type: "ready" }))).toBe(false);

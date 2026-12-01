@@ -11,6 +11,7 @@ make_interactive 在白板放一個互動網頁：學生自己動手（拉滑桿
 - 單一檔案：樣式寫在 `<style>`、程式寫在 `<script>`；圖用程式畫（canvas、SVG）或 data: 網址。不能引用旁邊的檔案。
 - 不能連網：不能從 CDN 載入、不能 fetch 網址。套件照第 3 節 import App 內附的。
 - 不能用 localStorage、alert、confirm、prompt、開新視窗、送出表單。要記東西用 `wb.save`，要問學生用網頁上的按鈕、輸入框。
+- 連結（`<a href>`）點了不會開：本機的檔案、資料夾、網址都一樣（同一頁的 `#` 錨點可以）。要給學生講義、網址、資料夾，用 edit_whiteboard 寫成白板上的連結（`[講義](D:/資料/講義.pdf)`、`[網站](https://…)`；其他資料夾的檔案，學生點了會先確認），不要放進互動網頁。
 - 不能用子框架（iframe、object、embed）、shadow DOM（attachShadow、setHTML）、document.write、WebRTC、預先連線的 `<link>`：都會被拿掉或擋下。全部直接寫在這一頁裡。
 - 程式寫在網頁原本的 `<script>` 裡（App 會幫它們加上允許執行的標記）；執行時才用程式建的 `<script>`、`javascript:` 網址不會執行。按鈕、連結用 `onclick="…"` 或 `addEventListener`，不要寫 `href="javascript:…"`。
 - 高度跟著內容自動調（最高約一個畫面）：canvas 給固定的高度（例如 360），寬度用 `width:100%`；不要用 `100vh`、`window.innerHeight` 決定大小。
@@ -26,14 +27,14 @@ make_interactive 在白板放一個互動網頁：學生自己動手（拉滑桿
 - 其他套件不能用。
 
 ## 4. `wb` 小模組（不用 import，直接用；外觀自動跟著 App）
-- `wb.slider({ label, min, max, step, value, unit, digits, onInput(v), onChange(v), parent })`：回傳元素，`.value` 讀寫數值。
+- `wb.slider({ label, min, max, step, value, param, unit, digits, onInput(v), onChange(v), parent })`：回傳元素，`.value` 讀寫數值。`param: "k"`：嵌入那一行、連結帶了 `#k=0.2` 就從 0.2 開始（超出範圍夾在兩端），沒帶用 `value`。要讓老師、你在白板上用 `#k=…` 從不同的值開始，滑桿就寫 `param`。
 - `wb.button({ label, onClick, kind: "primary", parent })`、`wb.readout({ label, unit, digits, value, parent })`（`.set(值)`）。
 - `wb.panel({ title, column, parent }, 元素…)`：把控制項排在一個框裡。`parent` 可以是元素或選擇器（`"#controls"`、`document.body`）。
 - `wb.math(tex, 元素)`：寫公式。
 - `wb.sketchPad({ width, height, xRange: [0, 10], yRange: [-5, 5], xLabel, yLabel, function: true, parent, onChange(points) })`：手寫板，給「先畫預測，再對答案」。方法：`.points()`、`.showCurve(f 或 [[x,y]…], { color, label, dash })`、`.compare(f)` → `{ mean, max, coverage }`、`.lock()`、`.clear()`、`.setPoints(pts)`。
 - `wb.report(文字)`：回報一筆操作（見第 5 節）。
 - `wb.save(資料)`、`wb.saved`：存進度（見第 6 節）。
-- `wb.params`：嵌入那一行帶的起始值（字串，自己轉成數字：`Number(wb.params.k ?? 4)`）。
+- `wb.params`：嵌入那一行帶的起始值（字串，自己轉成數字：`Number(wb.params.k ?? 4)`）。不是滑桿的參數用它讀；網頁沒讀的話，`#k=…` 不會有作用。
 - 顏色、圓角用 CSS 變數（跟著 App）：`--wb-ink`（字）、`--wb-muted`、`--wb-line`（框線）、`--wb-panel`（底色）、`--wb-accent`（主色）、`--wb-ok`（對）、`--wb-danger`（錯）、`--wb-radius`；canvas 裡用 `getComputedStyle(document.documentElement).getPropertyValue("--wb-accent")` 讀。
 
 ## 5. 回報什麼
@@ -52,10 +53,12 @@ make_interactive 在白板放一個互動網頁：學生自己動手（拉滑桿
 <canvas id="cv" width="560" height="160" style="width:100%"></canvas>
 <script>
 const k = Number(wb.params.k ?? 4), m = 1, T = 2 * Math.PI * Math.sqrt(m / k);
-let A = wb.saved?.A ?? 1;
-const amp = wb.slider({ label: "振幅 A", min: 0.2, max: 2, step: 0.1, value: A, unit: "m",
+let A;
+const amp = wb.slider({ label: "振幅 A", min: 0.2, max: 2, step: 0.1, value: 1, param: "A", unit: "m",
   onInput: (v) => { A = v; wb.save({ A }); },
   onChange: (v) => wb.report(`振幅改成 ${v} m，週期仍是 ${T.toFixed(2)} s`) });
+if (wb.saved?.A != null) amp.value = wb.saved.A; // 存的進度 > 起始值（param）> 預設值（value）
+A = amp.value;
 wb.panel({ title: "參數", parent: document.body }, amp, wb.readout({ label: "週期 T", unit: "s", digits: 2, value: T }));
 const c = document.getElementById("cv").getContext("2d");
 (function draw(t) {

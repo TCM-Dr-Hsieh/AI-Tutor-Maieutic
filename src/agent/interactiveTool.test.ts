@@ -5,7 +5,7 @@ import { usedLibs } from "../interactive/page";
 import type { InteractiveCheck } from "../interactive/check";
 import type { ProbeRun } from "../interactive/probe";
 
-const ok: InteractiveCheck = { ready: true, errors: [], files: [], nets: [], frames: [], consoles: [] };
+const ok: InteractiveCheck = { ready: true, errors: [], files: [], nets: [], links: [], frames: [], consoles: [] };
 const emptyRun = (): ProbeRun => ({ ready: true, load: { label: "載入時", errors: [], reports: [], consoles: [], blocked: [] }, lines: [], images: [], notes: [], pageErrors: [] });
 
 type Page = { path: string; html: string; params: Record<string, string>; saved: unknown; interactive: boolean };
@@ -82,6 +82,46 @@ describe("make_interactive（SPEC §9.3）", () => {
     expect(r.ok).toBe(true);
     expect(board.md).toContain("![x](interactive/x-ab1c.html)");
     for (const s of ["3 秒內沒有載入完成", "ball.png", "cdn.example.com", "小問題", 'replace_path: "interactive/x-ab1c.html"']) expect(r.content).toContain(s);
+  });
+
+  it("給了起始值、網頁卻沒有讀（沒有 wb.params、滑桿的 param）：照樣放上，請 AI 修；有讀的不提（SPEC §9.3；2026-12-01 使用者實測）", async () => {
+    const { host } = setup("a");
+    const r = await executeTool("make_interactive", { caption: "x", html: "<script>wb.slider({ min: 0, max: 1 })</script>", params: { k: 0.2 }, insert_before_line: 2 }, host, turn());
+    expect(r.ok).toBe(true);
+    for (const s of ["⚠ 檢查發現", "給了起始值（k），網頁卻沒有讀", "param", 'replace_path: "interactive/x-ab1c.html"']) expect(r.content).toContain(s);
+    for (const html of [
+      "<script>const k = Number(wb.params.k ?? 1)</script>",
+      "<script>wb.slider({ min: 0, max: 1, param: 'k' })</script>",
+      "<script>wb.slider({ min: 0, max: 1, param:\"k\" })</script>",
+      // JSON 寫法、wb["params"]（子 agent 複查 P3）
+      '<script>wb.slider({ "min": 0, "max": 1, "param": "k" })</script>',
+      "<script>const k = wb['params'].k</script>",
+    ]) {
+      const ok = setup("a");
+      const r2 = await executeTool("make_interactive", { caption: "x", html, params: { k: 0.2 }, insert_before_line: 2 }, ok.host, turn());
+      expect(r2.content).toContain("載入正常，沒有錯誤");
+    }
+  });
+
+  it("replace_path 換掉好幾個嵌入：每一個的起始值都算（第一個沒帶、第二個有帶也要提醒）；test 點到的連結也算要修的（外部審查 P3）", async () => {
+    const md = "![a](interactive/old-abcd.html)\n中間\n![b](interactive/old-abcd.html#k=8)";
+    const one = setup(md);
+    const r = await executeTool("make_interactive", { caption: "新", html: "<p/>", replace_path: "interactive/old-abcd.html" }, one.host, turn());
+    expect(r.content).toContain("給了起始值（k），網頁卻沒有讀");
+    const line = { n: 1, label: "按「講義」", ok: true, text: "ok", bucket: { label: "按「講義」", errors: [], reports: [], consoles: [], blocked: [{ kind: "link", uri: "C:/x.pdf" }] } };
+    const two = setup("a", {}, {}, { run: { lines: [line] } });
+    const r2 = await executeTool("make_interactive", { caption: "x", html: "<p/>", insert_before_line: 2, test: [{ action: "click", target: "講義" }] }, two.host, turn());
+    for (const s of ["⚠ 檢查發現", "寫成白板上的連結", "C:/x.pdf"]) expect(r2.content).toContain(s);
+    expect(r2.content).not.toContain("載入正常，沒有錯誤");
+  });
+
+  it("網頁裡有連結：照樣放上，請 AI 改成白板上的連結（互動網頁裡的連結點不開，SPEC §9.3）", async () => {
+    const { board, host } = setup("a", { links: ["C:/x.pdf"] });
+    const r = await executeTool("make_interactive", { caption: "x", html: '<a href="C:/x.pdf">講義</a>', insert_before_line: 2 }, host, turn());
+    expect(r.ok).toBe(true);
+    expect(board.md).toContain("![x](interactive/x-ab1c.html)");
+    for (const s of ["⚠ 檢查發現", "寫成白板上的連結", "C:/x.pdf", 'replace_path: "interactive/x-ab1c.html"']) expect(r.content).toContain(s);
+    expect(r.content).not.toContain("載入正常，沒有錯誤");
   });
 
   it("Python 產生的 .html 用 source；起始值寫進嵌入的那一行", async () => {

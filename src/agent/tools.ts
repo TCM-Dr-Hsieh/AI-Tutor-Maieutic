@@ -1742,6 +1742,8 @@ async function makeInteractive(args: Record<string, unknown>, host: WhiteboardHo
     return !!r && !!want && r.path === want.path && (!byKey || r.paramsKey === want.paramsKey);
   };
   let firstParams: Record<string, string> = {};
+  /** 換掉的每一個嵌入帶的起始值（外部審查 P3：原本只看第一個，第一個沒帶、第二個有帶時漏掉「網頁沒讀」的提醒） */
+  let replacedKeys: string[] = [];
   let skipped: number[] = [];
   if (replace) {
     if (!want) return fail(`replace_path 要是白板上互動網頁的路徑（interactive/….html，可以帶 #起始值），不是 ${replace}。`);
@@ -1752,10 +1754,24 @@ async function makeInteractive(args: Record<string, unknown>, host: WhiteboardHo
     const mine = hits.filter((i) => !skipped.includes(i));
     if (!mine.length) return fail(`第 ${hits.map((i) => i + 1).join("、")} 行的互動網頁是學生放的，這個模式不能換掉。需要的話用 insert_before_line 放一個新的在旁邊。`);
     firstParams = parseInteractiveLine(lines[mine[0]])!.ref.params;
+    replacedKeys = [...new Set(mine.flatMap((i) => Object.keys(parseInteractiveLine(lines[i])!.ref.params)))];
   } else if (args.insert_before_line == null) return fail("要給 insert_before_line（插在第幾行之前）或 replace_path（換掉白板上的互動網頁）。");
   const params = given ?? firstParams;
   const check = await host.interactive.check(html, params);
-  const report = checkReport(check);
+  // 給了起始值、網頁卻沒有讀（沒有 wb.params、滑桿的 param）：起始值沒有作用，算成要修的（SPEC §9.3；2026-12-01 使用者實測）。只看網頁的文字。
+  // 沒給 params、換掉好幾個嵌入時，每一個的起始值都算
+  const wantKeys = given ? Object.keys(given) : replacedKeys;
+  const unread = wantKeys.length && !/wb\s*(?:\.\s*params\b|\[\s*["']params["']\s*\])|\bparam["']?\s*:/.test(html) ? wantKeys : [];
+  // 網頁裡的連結（檢查找到的，加上 test 點到的；不改 check 本身）
+  const links = [...check.links];
+  const reportOf = () =>
+    [
+      checkReport({ ...check, links }),
+      unread.length ? `給了起始值（${unread.join("、")}），網頁卻沒有讀：起始值不會有作用。滑桿寫 param: "${unread[0]}"（從起始值開始），或用 wb.params.${unread[0]} 讀（見指引第 4 節）` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  let report = reportOf();
   if (check.errors.length) {
     return fail(`網頁載入時有執行錯誤，這次沒有放上白板。請修好再呼叫一次：\n${report}`, "互動網頁有錯誤，沒有放上");
   }
@@ -1774,6 +1790,10 @@ async function makeInteractive(args: Record<string, unknown>, host: WhiteboardHo
         images: tested.images.length ? tested.images : undefined,
       };
     }
+    // test 點到的連結也算要修的（外部審查 P3：原本只在那一步說明，摘要照樣說載入正常）
+    const clicked = [tested.load, ...tested.lines.map((l) => l.bucket)].flatMap((b) => b.blocked.filter((x) => x.kind === "link").map((x) => x.uri));
+    for (const u of clicked) if (!links.includes(u) && links.length < 20) links.push(u);
+    report = reportOf();
   }
   const path = await host.interactive.write(caption, html, preview);
   const mdLine = interactiveMarkdown(path, caption, params);
@@ -1791,7 +1811,8 @@ async function makeInteractive(args: Record<string, unknown>, host: WhiteboardHo
     if (!r.ok) return fail(`網頁已存成 ${path}，但插入失敗：${r.error}。可以用 edit_whiteboard 插入這一行：${mdLine}`);
     placed = r.placed;
   }
-  const problems = !!check.errors.length || !check.ready || !!check.files.length || !!check.frames.length || !!check.nets.length || !!check.consoles.length;
+  // 網頁裡的連結也算：互動網頁裡的連結點不開，請 AI 改成白板上的連結（SPEC §9.3）
+  const problems = !!check.errors.length || !check.ready || !!check.files.length || !!check.frames.length || !!check.nets.length || !!links.length || !!check.consoles.length || !!unread.length;
   const warn = problems ? `\n\n⚠ 檢查發現（已經放上白板，請修好後用 replace_path: "${path}" 換掉）：\n${report}` : `\n檢查：載入正常，沒有錯誤。\n${report}`;
   const tests = tested ? `\n\n照 test 試玩：\n${probeReport(tested)}${shotNote(tested)}` : "";
   return {

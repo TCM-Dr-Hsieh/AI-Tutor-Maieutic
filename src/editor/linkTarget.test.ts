@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { classifyLink, isBlockedFile, linkAtCol, OPENABLE_EXTS } from "./linkTarget";
+import { classifyLink, isBlockedFile, linkAtCol, linkNoticeText, OPENABLE_EXTS } from "./linkTarget";
 
 describe("白板的連結開到哪裡（SPEC §9.4）", () => {
   it("這個對話裡的 .html：App 內的大視窗；interactive/ 的存進度、別處的不存；帶起始值", () => {
@@ -26,6 +26,43 @@ describe("白板的連結開到哪裡（SPEC §9.4）", () => {
     for (const h of ["javascript:alert(1)", "data:text/html,<b>x</b>", "mailto:a@b.c", "vbscript:x", "ms-settings:display"]) expect(classifyLink(h)).toEqual({ kind: "none", reason: "這個連結不能開" });
     expect(classifyLink("#標題")).toEqual({ kind: "none", reason: "頁內的連結" });
     expect(classifyLink("  ")).toEqual({ kind: "none", reason: "空的連結" });
+  });
+
+  it("AI 讀檔用的 /this/… 也當成這個對話裡的檔案；開頭是 / 的其他路徑說明要寫相對路徑；說明裡的連結解碼（2026-12-01 使用者實測）", () => {
+    const xlsx = "/this/attachments/%E8%AC%9D%E6%B3%93%E6%96%87(%E7%94%9F%E7%90%86%E7%B4%80%E9%8C%84)%202022.xlsx";
+    expect(classifyLink(xlsx)).toEqual({ kind: "file", path: "attachments/謝泓文(生理紀錄) 2022.xlsx" });
+    expect(classifyLink("/this/interactive/a.html#k=8")).toEqual({ kind: "html", path: "interactive/a.html", params: { k: "8" }, paramsKey: "k=8", interactive: true });
+    expect(classifyLink("/this/documents/講義.pdf#page=2")).toEqual({ kind: "pdf", path: "documents/講義.pdf", page: 2 });
+    const rel = { kind: "none", reason: "只能開這個對話裡的檔案（寫成 attachments/講義.pdf 這樣的相對路徑）" };
+    for (const h of ["/chapter/notes/筆記 2/attachments/a.pdf", "/etc/passwd", "/this/"]) expect(classifyLink(h)).toEqual(rel);
+    for (const h of ["/this/../x.pdf", "../x.pdf"]) expect(classifyLink(h)).toEqual({ kind: "none", reason: "只能開這個對話裡的檔案（不能用 .. 跑到別的資料夾）" });
+    expect(linkNoticeText("找不到", "/chapter/%E8%AC%9D.pdf")).toBe("找不到：/chapter/謝.pdf");
+    expect(linkNoticeText("找不到", "%E0%A4%A")).toBe("找不到：%E0%A4%A");
+    // 解出控制字元、雙向控制字元（由右至左覆寫會讓檔名看起來反過來）：照原本的寫法（子 agent 複查 P3）
+    expect(linkNoticeText("找不到", "/x/%E2%80%AEfdp.exe")).toBe("找不到：/x/%E2%80%AEfdp.exe");
+    expect(linkNoticeText("找不到", "/x/a%0Ab.pdf")).toBe("找不到：/x/a%0Ab.pdf");
+    expect(linkNoticeText("找不到", "/x/%E2%81%A6b.pdf")).toBe("找不到：/x/%E2%81%A6b.pdf");
+  });
+
+  it("編輯時 Ctrl＋點：網址裡成對的括號照收（檔名「附件(紀錄) 2022.xlsx」；外部審查 P2：原本停在第一個右括號，副檔名被截掉）", () => {
+    const line = "看[上傳的 Excel](/this/attachments/謝泓文(生理紀錄)%202022.xlsx) 和 [講義](a(b)c.pdf \"標題\")（備註）";
+    expect(linkAtCol(line, 3)).toBe("/this/attachments/謝泓文(生理紀錄)%202022.xlsx");
+    expect(linkAtCol(line, line.indexOf("講義"))).toBe("a(b)c.pdf");
+    // 連結後面接著的括號不算進去
+    expect(linkAtCol("[a](b.pdf) (註)", 1)).toBe("b.pdf");
+    expect(linkAtCol("[a](<x y.pdf>)", 1)).toBe("x y.pdf");
+    // 跳脫的標點還原（和閱讀模式的 markdown-it 一樣；子 agent 複查 P3：原本照留反斜線，被當成不能開）
+    expect(linkAtCol("[a](b\\)c.pdf)", 1)).toBe("b)c.pdf");
+    expect(linkAtCol("[a](<b\\>c.pdf>)", 1)).toBe("b>c.pdf");
+    expect(linkAtCol("[a](C:\\\\x\\y.pdf)", 1)).toBe("C:\\x\\y.pdf");
+    // 和閱讀模式用同一個解析（markdown-it 的 parseLinkDestination；外部審查 P3）：字元參照解碼、巢狀括號、各種標題
+    expect(linkAtCol("[a](A&amp;B.xlsx)", 1)).toBe("A&B.xlsx");
+    expect(linkAtCol("[a](x&#40;1&#41;.pdf)", 1)).toBe("x(1).pdf");
+    expect(linkAtCol("[a](b((c)).pdf)", 1)).toBe("b((c)).pdf");
+    expect(linkAtCol("[a](b.pdf 'x') [c](d.pdf (y))", 1)).toBe("b.pdf");
+    expect(linkAtCol("[a](b.pdf 'x') [c](d.pdf (y))", 16)).toBe("d.pdf");
+    expect(linkAtCol("[a]() 和 [b](c.pdf)", 1)).toBeNull();
+    expect(linkAtCol("[a]() 和 [b](c.pdf)", 9)).toBe("c.pdf");
   });
 
   it("網址交給系統瀏覽器", () => {

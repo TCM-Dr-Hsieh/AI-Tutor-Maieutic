@@ -26,8 +26,8 @@ export interface FrameEvents {
   save?(json: string): void;
   error?(text: string): void;
   console?(text: string): void;
-  /** 被擋下的：旁邊的檔案、網路、子框架（iframe、shadow DOM、document.write 這類）、其他 */
-  blocked?(kind: "file" | "net" | "frame" | "other", uri: string): void;
+  /** 被擋下的：旁邊的檔案、網路、子框架（iframe、shadow DOM、document.write 這類）、點了的連結（不會開）、其他 */
+  blocked?(kind: "file" | "net" | "frame" | "link" | "other", uri: string): void;
   /** 試玩的回覆（SPEC §9.3「AI 試玩與截圖」）：result 是網頁送來的資料，probe.ts 再照指令檢查形狀與大小 */
   probe?(id: number, ok: boolean, result: unknown, error: string | null): void;
   /** 被 App 強制拿掉了（原生防護在執行中失效，killAllFrames）：iframe 已經不在，收尾、說明原因 */
@@ -96,7 +96,7 @@ export function dispatchFrameMessage(source: unknown, data: unknown): boolean {
       return true;
     }
     case "blocked": {
-      const kind = d.kind === "file" || d.kind === "net" || d.kind === "frame" ? d.kind : "other";
+      const kind = d.kind === "file" || d.kind === "net" || d.kind === "frame" || d.kind === "link" ? d.kind : "other";
       const uri = str(d.uri, LIMITS.uri);
       if (uri != null) ev.blocked?.(kind, uri);
       return true;

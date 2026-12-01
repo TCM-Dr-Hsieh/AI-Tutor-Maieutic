@@ -496,11 +496,23 @@ let frames = 0;
       if (!clean || !a || !a.total || a.errors.length || a.stuck) bad.push(`第 ${i + 1} 個：${checkReport(c).replace(/\n/g, "；")}`);
       else said.push(`第 ${i + 1} 個 ${a.done} 步`);
     }
-    const run = async (html: string, steps: unknown[], saved: unknown = null) => {
+    const run = async (html: string, steps: unknown[], saved: unknown = null, params: Record<string, string> = {}) => {
       const parsed = parseSteps(steps);
       if ("error" in parsed) throw new Error(parsed.error);
-      return runProbeSteps(html, parsed.steps, { params: {}, saved, env: await probeEnv(), title: "自我測試", images: false });
+      return runProbeSteps(html, parsed.steps, { params, saved, env: await probeEnv(), title: "自我測試", images: false });
     };
+    // 滑桿的 param（SPEC §9.3；2026-12-01 使用者實測：連結帶 #k=… 打開後滑桿沒變）：第一個範例帶 #A=1.5 從 1.5 開始，
+    // 有存的進度時用存的（存的進度 > 起始值 > 預設值）
+    {
+      const first = examples.find((ex) => ex.includes('param: "A"'));
+      if (!first) bad.push("找不到滑桿用 param 的範例");
+      else {
+        const a = await run(first, [{ action: "read", target: "振幅 A" }], null, { A: "1.5" });
+        const b = await run(first, [{ action: "read", target: "振幅 A" }], { A: 0.4 }, { A: "1.5" });
+        if (a.pageErrors.length || b.pageErrors.length || a.lines[0]?.text !== "1.5 m" || b.lines[0]?.text !== "0.4 m") bad.push(`滑桿的起始值：${probeReport(a).replace(/\n/g, "；")}｜${probeReport(b).replace(/\n/g, "；")}`);
+        else said.push("滑桿從起始值開始、存的進度優先");
+      }
+    }
     const sort = examples.find((ex) => ex.includes('id="sort"'));
     const game = examples.find((ex) => ex.includes('from "matter-js"'));
     if (!sort || !game) bad.push(`找不到拖放分類或物理小遊戲的範例（共 ${examples.length} 個）`);
@@ -603,6 +615,38 @@ let frames = 0;
       // 第一指畫到 0.5（x 約 4.7），第二指在 0.7（x 約 6.9）不能畫上去
       if (!f || f.right !== 0 || f.second !== 0 || f.changes !== 1 || !(f.max > 4 && f.max < 6)) bad.push(`手寫板（右鍵、第二根手指）：${text}`);
       else said.push("右鍵、第二根手指不畫");
+    }
+    // 互動網頁裡的連結點了不會開、有說明（SPEC §9.3；2026-12-01 使用者定案）：真的 WebView2 裡有 opener 外掛注入的程式，
+    // 網址不能被它接走（原本說明成「想連網（ipc.localhost）」），本機路徑不導覽（之後的步驟照常、網址沒變），# 錨點照常
+    {
+      // 執行時才建的 javascript: 連結不算連結：交給 CSP 擋、照原本的說明（子 agent 複查 P2）
+      const linkPage = `<p><a id="pdf" href="D:/資料/講義.pdf">講義</a> <a id="web" href="https://example.com/" target="_blank">網站</a> <a id="top" href="#end">錨點</a></p><p id="end">end</p>
+<script>const j = document.createElement("a"); j.id = "js"; j.href = "javascript:void 0"; j.textContent = "加連結"; document.body.append(j);</script>`;
+      const r = await run(linkPage, [
+        { action: "js", code: "location.href" },
+        { action: "click", selector: "#pdf" },
+        { action: "click", selector: "#web" },
+        { action: "click", selector: "#top" },
+        { action: "js", code: "location.href" },
+        { action: "click", selector: "#js" },
+        { action: "wait", ms: 300 },
+      ]);
+      const seen = (i: number) => (r.lines[i]?.bucket.blocked ?? []).map((b) => `${b.kind}:${b.uri}`).join("、");
+      const before = (r.lines[0]?.text ?? "").replace(/#.*$/, "");
+      const js = `${seen(5)}${seen(6)}`;
+      const ok =
+        !r.pageErrors.length &&
+        r.lines.length === 7 &&
+        r.lines.every((l) => l.ok) &&
+        seen(1) === "link:D:/資料/講義.pdf" &&
+        seen(2) === "link:https://example.com/" &&
+        seen(3) === "" &&
+        !!before &&
+        r.lines[4]?.text === `${before}#end` &&
+        js.includes("frame:javascript: 網址") &&
+        !js.includes("link:");
+      if (!ok) bad.push(`互動網頁裡的連結：${probeReport(r).replace(/\n/g, "；")}`);
+      else said.push("連結點了不會開、有說明");
     }
     if (game) {
       const fps = "new Promise((r) => { let n = 0; const t0 = performance.now(); (function f() { n++; if (performance.now() - t0 < 1000) requestAnimationFrame(f); else r(String(n)); })(); })";

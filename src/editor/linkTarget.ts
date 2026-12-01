@@ -8,6 +8,8 @@
  * - 其他資料夾的本機檔案（file:///D:/…、D:\…、D:/…、\\伺服器\…）：先確認；執行檔類只能「在檔案總管顯示」。
  * - 其他寫法（javascript:、data:、mailto:、App 不認得的、這一刷以外的相對路徑）：不動作。
  */
+import MarkdownIt from "markdown-it";
+import type { MarkdownIt as MarkdownItT } from "markdown-it";
 import { parsePdfHref } from "../pdf/documents";
 import { parseInteractiveRef, paramsKeyOf } from "../interactive/paths";
 import { LOCAL_VIDEO_EXTS } from "../figure/video";
@@ -70,6 +72,29 @@ function fileUrlPath(href: string): string | null {
   return p.replace(/^\/([a-zA-Z]:)/, "$1");
 }
 
+/**
+ * 不開的連結的說明：原因＋連結（解碼成看得懂的字）。寫錯的 %、解出控制字元或雙向控制字元（由右至左覆寫會讓
+ * 檔名看起來反過來；子 agent 複查 P3）時照原本的寫法
+ */
+export function linkNoticeText(reason: string, href: string): string {
+  let shown = href;
+  try {
+    const d = decodeURI(href);
+    if (!/[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/.test(d)) shown = d;
+  } catch {
+    /* 照原樣 */
+  }
+  return `${reason}：${shown}`;
+}
+
+/**
+ * 白板連結的路徑：AI 讀檔用的 /this/… 當成這個對話裡的檔案（去掉 /this/）。SPEC §9.4；提示詞、工具說明裡附件一律寫成
+ * /this/attachments/…。點連結（classifyLink）和匯出 Markdown 都用這一個（外部審查 P2：原本匯出照留 /this/…、漏掉檔案）
+ */
+export function boardLinkPath(href: string): string {
+  return href.startsWith("/this/") ? href.slice("/this/".length) : href;
+}
+
 /** 連結的目的地 → 開到哪裡 */
 export function classifyLink(href: string): LinkTarget {
   const raw = href.trim();
@@ -92,30 +117,32 @@ export function classifyLink(href: string): LinkTarget {
     return localTarget(p);
   }
   if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return { kind: "none", reason: "這個連結不能開" };
-  // 這個對話裡的檔案（相對路徑）
-  const hash = raw.indexOf("#");
-  let path = hash >= 0 ? raw.slice(0, hash) : raw;
+  // 這個對話裡的檔案（相對路徑）。AI 讀檔用的 /this/… 也算
+  const rel = boardLinkPath(raw);
+  const hash = rel.indexOf("#");
+  let path = hash >= 0 ? rel.slice(0, hash) : rel;
   try {
     path = decodeURI(path);
   } catch {
     /* 照原樣 */
   }
   path = path.replace(/^\.\//, "");
-  if (!path || path.startsWith("/") || path.includes("\\") || path.split("/").some((s) => s === ".." || s === "." || s === "")) {
+  if (!path || path.startsWith("/")) return { kind: "none", reason: "只能開這個對話裡的檔案（寫成 attachments/講義.pdf 這樣的相對路徑）" };
+  if (path.includes("\\") || path.split("/").some((s) => s === ".." || s === "." || s === "")) {
     return { kind: "none", reason: "只能開這個對話裡的檔案（不能用 .. 跑到別的資料夾）" };
   }
   const ext = extOf(path);
   if (ext === "pdf") {
-    const pdf = parsePdfHref(raw);
+    const pdf = parsePdfHref(rel);
     return pdf ? { kind: "pdf", path: pdf.path, ...(pdf.page ? { page: pdf.page } : {}) } : { kind: "file", path };
   }
   if (ext === "html" || ext === "htm") {
-    const ref = parseInteractiveRef(raw);
+    const ref = parseInteractiveRef(rel);
     if (ref) return { kind: "html", path: ref.path, params: ref.params, paramsKey: ref.paramsKey, interactive: true };
     const params: Record<string, string> = {};
     if (hash >= 0) {
       try {
-        new URLSearchParams(raw.slice(hash + 1)).forEach((v, k) => {
+        new URLSearchParams(rel.slice(hash + 1)).forEach((v, k) => {
           if (k) params[k] = v;
         });
       } catch {
@@ -137,12 +164,39 @@ function localTarget(p: string): LinkTarget {
   return { kind: "local", path: p, isDir, blocked: !isDir && isBlockedFile(p) };
 }
 
+let helpers: MarkdownItT["helpers"] | null = null;
+/** markdown-it 解析連結的函式（只在實例上有；用到才建） */
+const linkHelpers = () => (helpers ??= new MarkdownIt().helpers);
+
 /**
  * 編輯時 Ctrl＋點：這一行裡、col（行內第幾個字）落在哪一個連結上（Markdown 連結、<自動連結>、直接寫的網址）
  */
 export function linkAtCol(lineText: string, col: number): string | null {
-  const md = /\[(?:[^\]\\]|\\.)*\]\(<([^>]+)>(?:\s+"[^"]*")?\)|\[(?:[^\]\\]|\\.)*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
-  for (let m = md.exec(lineText); m; m = md.exec(lineText)) if (col >= m.index && col <= m.index + m[0].length) return m[1] ?? m[2];
+  // Markdown 連結 [文字](網址 "標題")：網址和標題用閱讀模式同一個解析（markdown-it 的 parseLinkDestination、parseLinkTitle），
+  // 所以成對的括號（巢狀也可以）、跳脫的標點、字元參照（&amp;）都和閱讀模式一樣（外部審查 P2、P3：原本用 regex，
+  // 停在第一個右括號、照留反斜線與 &amp;）
+  const h = linkHelpers();
+  const max = lineText.length;
+  const label = /\[(?:[^\]\\]|\\.)*\]\(/g;
+  for (let m = label.exec(lineText); m; m = label.exec(lineText)) {
+    const skip = (p: number) => {
+      while (p < max && (lineText[p] === " " || lineText[p] === "\t")) p++;
+      return p;
+    };
+    let pos = skip(m.index + m[0].length);
+    const dest = h.parseLinkDestination(lineText, pos, max);
+    if (!dest.ok) continue;
+    pos = dest.pos;
+    const before = pos;
+    pos = skip(pos);
+    if (pos > before && pos < max && lineText[pos] !== ")") {
+      const title = h.parseLinkTitle(lineText, pos, max);
+      if (title.ok) pos = skip(title.pos);
+    }
+    if (lineText[pos] !== ")") continue;
+    if (col >= m.index && col <= pos + 1) return dest.str || null;
+    label.lastIndex = pos + 1;
+  }
   const auto = /<((?:https?|file):[^>\s]+)>/gi;
   for (let m = auto.exec(lineText); m; m = auto.exec(lineText)) if (col >= m.index && col <= m.index + m[0].length) return m[1];
   const bare = /https?:\/\/[^\s<>()[\]]+[^\s<>()[\].,;:!?，。；：！？、）」』]/gi;

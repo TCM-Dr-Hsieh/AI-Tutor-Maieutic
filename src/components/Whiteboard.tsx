@@ -34,7 +34,7 @@ import { copyText } from "../lib/clipboard";
 import { MARK_ICON, MARK_LABEL, SEVERITY_LABEL, locateActive, type RedPenMark } from "../session/annotations";
 import PdfFlows, { type PdfFlowsHandle } from "../pdf/PdfFlows";
 import type { WhiteboardPdf } from "../pdf/boardPdf";
-import { classifyLink, linkAtCol, type LinkTarget } from "../editor/linkTarget";
+import { classifyLink, linkAtCol, linkNoticeText, type LinkTarget } from "../editor/linkTarget";
 import type { WhiteboardLinks } from "../session/boardLinks";
 import { openExternal } from "../platform/openExternal";
 import { openLocalPath, revealLocalPath } from "../platform/openLocal";
@@ -199,7 +199,7 @@ export default function Whiteboard(p: WhiteboardProps) {
         setLocalAsk(t);
         return;
       case "none":
-        if (t.reason !== "頁內的連結") setNotice({ title: "🔗 開啟連結", text: `${t.reason}：${href}` });
+        if (t.reason !== "頁內的連結") setNotice({ title: "🔗 開啟連結", text: linkNoticeText(t.reason, href) });
         return;
     }
   };

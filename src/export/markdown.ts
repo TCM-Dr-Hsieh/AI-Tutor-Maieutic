@@ -37,6 +37,7 @@ import { hasOwnTime } from "../pack/onlineVideo";
 import type { AssessmentRecord } from "../session/analytics";
 import type { ChatMessage } from "../session/types";
 import { parseInteractiveRef, previewPathOf } from "../interactive/paths";
+import { boardLinkPath } from "../editor/linkTarget";
 import { simLogForAi } from "../interactive/reports";
 
 export interface ExportRenderer {
@@ -415,7 +416,8 @@ export async function transformNote(
   /** after：接在這一行後面的一行（PDF 頁面圖片下面的原頁連結） */
   const replacementOf = async (sp: MarkdownSpan): Promise<{ text: string; use?: VideoUse; after?: string } | null> => {
     if (sp.kind === "autolink") return null;
-    const rawSrc = String(sp.token.attrGet(sp.kind === "image" ? "src" : "href") ?? "");
+    // 連結和白板一樣：AI 讀檔用的 /this/… 當成這一刷的檔案（SPEC §9.4；外部審查 P2：原本照留原路徑、漏掉檔案）
+    const rawSrc = sp.kind === "image" ? String(sp.token.attrGet("src") ?? "") : boardLinkPath(String(sp.token.attrGet("href") ?? ""));
     const target = linkTextOf(rawSrc);
     const title = String(sp.token.attrGet("title") ?? "");
     if (sp.kind === "image") {

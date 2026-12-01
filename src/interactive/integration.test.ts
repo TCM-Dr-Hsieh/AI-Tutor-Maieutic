@@ -594,6 +594,16 @@ describe("匯出（SPEC §14.2）", () => {
     expect(svgs[0]).toContain(">彈簧</text>");
   });
 
+  it("白板連結寫成 AI 讀檔用的 /this/…：和相對路徑一樣改寫、帶出檔案（SPEC §9.4；外部審查 P2：原本照留原路徑、漏掉檔案）", async () => {
+    const files = { "interactive/a-ab12.html": "<p/>", "documents/講義.pdf": "PDF" };
+    const rel = await transformNote("看[這裡](interactive/a-ab12.html#k=0.2)\n\n[講義](documents/講義.pdf#page=2)", {}, renderer, media(files));
+    const abs = await transformNote("看[這裡](/this/interactive/a-ab12.html#k=0.2)\n\n[講義](/this/documents/講義.pdf#page=2)", {}, renderer, media(files));
+    expect(rel.files.map((f) => f.path)).toContain("interactive/a.html");
+    expect(abs.text).toBe(rel.text);
+    expect(abs.text).not.toContain("/this/");
+    expect(abs.files.map((f) => f.path).sort()).toEqual(rel.files.map((f) => f.path).sort());
+  });
+
   it("網頁不見了：寫成說明，完成時列出來", async () => {
     const out = await transformNote("![彈簧](interactive/a-ab12.html)", {}, renderer, media({}));
     expect(out.text).toBe("🧪 彈簧（互動網頁不見了：interactive/a-ab12.html）");

@@ -106,6 +106,7 @@ describe("白板上的互動網頁區塊（SPEC §9.3）", () => {
     dispatchFrameMessage(src, msg({ type: "error", text: "y is not defined" }));
     dispatchFrameMessage(src, msg({ type: "blocked", kind: "file", uri: "ball.png" }));
     dispatchFrameMessage(src, msg({ type: "blocked", kind: "net", uri: "https://cdn.example.com/three.js" }));
+    dispatchFrameMessage(src, msg({ type: "blocked", kind: "link", uri: "C:\\Users\\User\\x.pdf" }));
     dispatchFrameMessage(src, msg({ type: "save", json: "x".repeat(300 * 1024) }));
     expect(reports).toEqual(["彈簧|interactive/a.html|振幅 2"]);
     expect(save).toHaveBeenCalledWith("interactive/a.html", "k=8", '{"A":2}');
@@ -114,6 +115,8 @@ describe("白板上的互動網頁區塊（SPEC §9.3）", () => {
     expect(notes).toContain("執行錯誤：x is not defined（另有 1 個）");
     expect(notes).toContain("引用了 ball.png，沒有載入");
     expect(notes).toContain("想連網（cdn.example.com），已擋下");
+    // 點了的連結（SPEC §9.3：互動網頁裡的連結不會開）
+    expect(notes).toContain("互動網頁裡的連結不會開（C:\\Users\\User\\x.pdf）；要開檔案、網址，請用白板上的連結");
     b.destroy();
   });
 

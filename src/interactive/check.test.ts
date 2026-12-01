@@ -46,13 +46,20 @@ describe("make_interactive 的背景檢查：載入＋自動試玩（SPEC §9.3�
     a.restore();
     const b = fake([{ type: "console", text: "載入時的 console" }], [{ ref: "p1", kind: "button", name: "開始" }], () => [
       { type: "blocked", kind: "net", uri: "https://cdn.example.com/x.js" },
+      { type: "blocked", kind: "link", uri: "C:\\x.pdf" },
       { type: "console", text: "按了之後的 console" },
     ]);
     restore = b.restore;
-    const ok = await checkInteractive("<p>x</p>");
+    // 網頁裡有連結（# 錨點不算）：告訴 AI 互動網頁裡的連結點不開（SPEC §9.3）
+    // 註解裡的、javascript: 的（組網頁時改成 onclick，照樣能用）不算；SVG 的 xlink:href 算（子 agent 複查）
+    const ok = await checkInteractive(
+      `<p>x</p><a href="next.pdf">下一份</a><a href='#top'>上面</a><A HREF=https://example.com>網站</A><!-- <a href="old.pdf">舊的</a> --><a href=" javascript:go()">走</a><abbr data-href="x.pdf">縮寫</abbr><svg><a xlink:href="fig.pdf"><text>圖</text></a></svg>`,
+    );
     expect(ok.errors).toEqual([]);
     expect(ok.autoplay).toMatchObject({ total: 1, done: 1, errors: [] });
     expect(ok.nets).toEqual(["https://cdn.example.com/x.js"]);
+    expect(ok.links).toEqual(["next.pdf", "https://example.com", "fig.pdf", "C:\\x.pdf"]);
+    expect(checkReport(ok)).toContain("網頁裡有連結（互動網頁裡的連結點不開；要給學生講義、網址，寫成白板上的連結）：next.pdf、https://example.com、fig.pdf、C:\\x.pdf");
     expect(ok.consoles).toEqual(["載入時的 console", "按了之後的 console"]);
     expect(checkReport(ok)).toContain("自動試玩：找到 1 步、試了 1 步，沒有錯誤。");
     // 不要自動試玩時（選項）

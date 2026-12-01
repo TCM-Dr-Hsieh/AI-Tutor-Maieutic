@@ -35,7 +35,7 @@ export type RuntimeMessage =
   | { type: "save"; json: string }
   | { type: "error"; text: string }
   | { type: "console"; text: string }
-  | { type: "blocked"; kind: "file" | "net" | "frame" | "other"; uri: string }
+  | { type: "blocked"; kind: "file" | "net" | "frame" | "link" | "other"; uri: string }
   | { type: "probe"; id: number; ok: boolean; result?: unknown; error?: string };
 
 /** 訊息的標記（App 只收有這個標記的） */
@@ -281,6 +281,49 @@ export function interactiveRuntime(boot: RuntimeBoot): void {
     }
     post({ type: "blocked", kind, uri: short(kind === "file" ? uri.slice(boot.appOrigin.length).replace(/^\/+/, "") : uri, 200) });
   });
+  // 網頁裡的連結點了不會開（SPEC §9.3；2026-12-01 使用者定案：只說明、不開）。原本本機路徑被導覽防護取消、沒有任何說明；
+  // target="_blank" 的網址被 opener 外掛接走、用 App 的通道開，被 CSP 擋下、說明成誤導的「想連網（ipc.localhost）」。
+  // 在 document 上聽（冒泡：比網頁之後登記的、和 window 上 opener 的都早）：網頁自己沒有取消、不是同一頁的 # 錨點，
+  // 就取消（不導覽；opener 看到已經取消就不動作），告訴 App 連結原本寫的 href。
+  // 網頁在 document 上統一處理連結點擊（又不是 # 連結）時，wb 比它早，會先取消、多一條說明（指引教 AI 不要用連結）
+  const XLINK_NS = "http://www.w3.org/1999/xlink";
+  /** 連結的網址（照瀏覽器：去掉 tab、換行，頭尾的空白與控制字元）；SVG 的 <a> 沒有 href 時看 xlink:href */
+  const linkUrl = (a: Element): string | null => {
+    const v = a.getAttribute("href") ?? a.getAttributeNS(XLINK_NS, "href");
+    return v == null ? null : v.replace(/[\t\n\r]/g, "").replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, "");
+  };
+  const linkClick = (e: MouseEvent) => {
+    if (e.defaultPrevented) return;
+    let a: Element | null = null;
+    let href: string | null = null;
+    for (const n of e.composedPath()) {
+      if (!(n instanceof Element) || (n.localName !== "a" && n.localName !== "area")) continue;
+      href = linkUrl(n);
+      if (href != null) {
+        a = n;
+        break;
+      }
+    }
+    if (!a || href == null) return;
+    // javascript: 網址交給 CSP 擋、照原本的說明（網頁原本就寫好的，組網頁時已經改成 # 加 onclick；子 agent 複查 P2）
+    if (/^javascript:/i.test(href)) return;
+    if (href.startsWith("#")) {
+      // 同一頁的錨點照常；開新視窗（Ctrl、Shift 點、中鍵、target=_blank）時 opener 會接走（asset 網址是 http），一樣取消、不用說明
+      const target = a.getAttribute("target") ?? doc.querySelector("base[target]")?.getAttribute("target");
+      if (e.type === "auxclick" || e.ctrlKey || e.shiftKey || target === "_blank") e.preventDefault();
+      return;
+    }
+    e.preventDefault();
+    post({ type: "blocked", kind: "link", uri: short(href, 200) });
+  };
+  // 只在 App 裡：匯出的 .html 直接用瀏覽器開時沒有 App 的隔離、也沒有地方說明，連結照常（外部審查 P3：原本照樣取消，又沒有回饋）
+  if (inApp) {
+    doc.addEventListener("click", linkClick);
+    // 中鍵：沙盒擋下新視窗，但沒有說明（主畫面的連結防護也管中鍵）
+    doc.addEventListener("auxclick", (e: MouseEvent) => {
+      if (e.button === 1) linkClick(e);
+    });
+  }
   const origError = console.error.bind(console);
   console.error = (...args: unknown[]) => {
     post({ type: "console", text: short(args.map((a) => (a instanceof Error ? a.message : typeof a === "string" ? a : (() => { try { return JSON.stringify(a); } catch { return String(a); } })())).join(" ")) });
@@ -355,7 +398,10 @@ export function interactiveRuntime(boot: RuntimeBoot): void {
     const raw = Math.abs(max - min) / 100 || 0.01;
     const mag = Math.pow(10, Math.floor(Math.log10(raw)));
     const nice = [1, 2, 5, 10].map((m) => m * mag).find((x) => x >= raw * 0.999) ?? raw;
-    const start = num(o.value, min);
+    // param：嵌入那一行、連結帶的起始值（是數字才用，超出範圍夾在最小最大值之間；沒帶用 value）。
+    // 存的進度由網頁自己在建好之後設（slider.value = wb.saved.k）：存的進度 > 起始值 > 預設值（SPEC §9.3；2026-12-01 使用者定案）
+    const fromParam = typeof o.param === "string" && Object.prototype.hasOwnProperty.call(params, o.param) && params[o.param].trim() !== "" ? Number(params[o.param]) : NaN;
+    const start = Number.isFinite(fromParam) ? Math.min(Math.max(fromParam, Math.min(min, max)), Math.max(min, max)) : num(o.value, min);
     const k = (start - min) / nice;
     const step: number | "any" = typeof o.step === "number" && Number.isFinite(o.step) ? o.step : Math.abs(k - Math.round(k)) < 1e-6 ? nice : "any";
     const unit = typeof o.unit === "string" ? o.unit : "";
@@ -367,7 +413,7 @@ export function interactiveRuntime(boot: RuntimeBoot): void {
     input.min = String(min);
     input.max = String(max);
     input.step = String(step);
-    input.value = String(num(o.value, min));
+    input.value = String(start);
     const out = el("output", "wb-slider-value");
     const show = () => (out.textContent = `${fmt(Number(input.value), digits)}${unit ? ` ${unit}` : ""}`);
     show();
@@ -381,8 +427,11 @@ export function interactiveRuntime(boot: RuntimeBoot): void {
     box.append(name, input, out);
     Object.defineProperty(box, "value", {
       get: () => Number(input.value),
-      set: (v: number) => {
-        input.value = String(v);
+      // 不是數字的不做事（存的進度少了這個鍵：amp.value = wb.saved.A 是 undefined，瀏覽器會跳到範圍的中點；子 agent 複查 P3）
+      set: (v: unknown) => {
+        const n = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN;
+        if (!Number.isFinite(n)) return;
+        input.value = String(n);
         show();
       },
     });

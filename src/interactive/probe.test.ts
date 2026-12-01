@@ -298,3 +298,12 @@ describe("試玩的流程（假的網頁）", () => {
     }
   });
 });
+
+describe("試玩的回報：點了的連結（SPEC §9.3：互動網頁裡的連結不會開）", () => {
+  it("那一步說明點了連結、不會開，要給連結寫在白板上", () => {
+    const empty = { errors: [], reports: [], consoles: [] };
+    const bucket = { label: "按「講義」", ...empty, blocked: [{ kind: "link", uri: "C:/x.pdf" }, { kind: "link", uri: "https://example.com/" }] };
+    const run = { ready: true, load: { label: "載入時", ...empty, blocked: [] }, lines: [{ n: 1, label: "按「講義」", ok: true, text: "ok", bucket }], images: [], notes: [], pageErrors: [] };
+    expect(probeReport(run)).toContain("1. 按「講義」 → ok（點了連結，不會開（互動網頁裡的連結點不開；要給學生講義、網址，寫成白板上的連結）：C:/x.pdf、https://example.com/）");
+  });
+});

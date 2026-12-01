@@ -901,6 +901,9 @@ export function probeReport(run: ProbeRun): string {
     if (l.bucket.errors.length) extra.push(`⚠ 網頁錯誤：${l.bucket.errors.join("；")}`);
     if (l.bucket.consoles.length) extra.push(`console.error：${l.bucket.consoles.join("；")}`);
     if (l.bucket.reports.length) extra.push(`回報：${l.bucket.reports.map((r) => `「${r.slice(0, 200)}」`).join("、")}`);
+    // 點了的連結：互動網頁裡的連結點不開（SPEC §9.3）
+    const links = l.bucket.blocked.filter((b) => b.kind === "link").map((b) => b.uri);
+    if (links.length) extra.push(`點了連結，不會開（互動網頁裡的連結點不開；要給學生講義、網址，寫成白板上的連結）：${links.join("、")}`);
     lines.push(`${l.n}. ${l.label} → ${l.ok ? "" : "✗ "}${l.text}${extra.length ? `（${extra.join("；")}）` : ""}`);
   }
   for (const n of run.notes) lines.push(`※ ${n}`);
