@@ -1,6 +1,6 @@
 # 桌面版手動檢查清單（v1.0.0，2026-11-29）
 
-安裝檔：`src-tauri/target/release/bundle/nsis/AI-Tutor-Maieutic_1.0.0_x64-setup.exe`（2026-12-02 01:28 打包，對應提交 `bf2df7c`；同一個資料夾有 Release 要一起上傳的 `third-party-sources.md`、`third-party-licenses.json`：打包之後從 `dist/` 複製過來，標題要寫同一個提交）
+安裝檔：`src-tauri/target/release/bundle/nsis/AI-Tutor-Maieutic_1.0.0_x64-setup.exe`（2026-12-02 02:09 打包，對應提交 `7a27fee`；同一個資料夾有 Release 要一起上傳的 `third-party-sources.md`、`third-party-licenses.json`：打包之後從 `dist/` 複製過來，標題要寫同一個提交）
 
 用法：照順序做，每一項打勾；不對的地方記下**項目編號、做了什麼、看到什麼**（有截圖更好）。「→」後面是應該看到的結果。標「（選做）」的是需要額外服務或比較冷門的情況，有空再測。標 🆕 的是這一版新增或改過的。
 

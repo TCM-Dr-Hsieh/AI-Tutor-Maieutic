@@ -469,7 +469,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
           </div>
           <div className="form" role="tabpanel" id="settings-panel-behavior" aria-labelledby="settings-tab-behavior" hidden={tab !== "behavior"}>
             <label className="inline-check">
-              <input type="checkbox" checked={s.strictMode} onChange={(e) => up("strictMode", e.target.checked)} /> 🛡 嚴格模式：家教寫上白板的內容（文字與圖）先由內容審查員對照講義或詳解檢查，沒通過就重寫或不寫入（每次寫白板多 5～15 秒，費用約多一倍）
+              <input type="checkbox" checked={s.strictMode} onChange={(e) => up("strictMode", e.target.checked)} /> 🛡 嚴格模式：家教寫上白板的內容（文字與圖）先由內容審查員對照講義或詳解檢查，沒通過就重寫或不寫入（每次寫白板多 5～15 秒，費用約多一倍）。AI 做的互動模擬不審查
             </label>
             <div className="row">
               <label>
