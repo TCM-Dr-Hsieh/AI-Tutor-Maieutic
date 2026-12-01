@@ -203,19 +203,20 @@ worker-src blob:; connect-src data: blob:; form-action 'none'; base-uri 'none'
 4. 試玩時靜音：`setAttributeNS`、`attributes.setNamedItem` 開的 `autoplay` 沒包（只關係到出不出聲）。
 5. 網頁裡畫的截圖看不到捲軸、CSS 動畫進行到一半、滑鼠移上去的效果（指引寫明，可以用 `real: true`）。
 6. 瀏覽器版（開發用）沒有 Rust 那一層、srcdoc 和 App 在同一個程序、不能真的截螢幕。
+7. 匯出的網頁在使用者自己的瀏覽器開：只有 CSP 與 `wb` 的防護（沒有 App 的隔離），本來就是使用者自己打開的檔案。
 8. 原生防護沒裝好的畫面在正常的 WebView2 上無法重現：靠 Rust 與前端的單元測試。
 9. 真的截螢幕在截圖的那一刻（截之前與截完的檢查之間）理論上還是可能有別的最上層的東西出現又消失；App 自己不會這樣做，截完的檢查也看得到留下來的。
-7. 匯出的網頁在使用者自己的瀏覽器開：只有 CSP 與 `wb` 的防護（沒有 App 的隔離），本來就是使用者自己打開的檔案。
+10. **試玩那一份的 `requestAnimationFrame` 是計時器版**（每秒 60 格；原本看不見的試玩框每秒只有約 3 格，2026-12-01 修好）：CSS 動畫、轉場、影片照時間算、讀到的值是對的時間點，但網頁送出的畫面一樣很少更新（網頁裡畫的截圖本來就看不到 CSS 動畫進行到一半，要看用 `real: true`）。
 
 ---
 
 ## 11. 驗證
 
-- 單元測試（vitest）：整套 3,240 個通過、8 個跳過。和這個功能有關的主要在 `src/interactive/*.test.ts`（paths、reports、state、frame、page、runtime、runtime-errors、runtime-frames、runtime-probe、block、check、probe、probe-abort、probe-capture、integration）、`src/agent/interactiveTool.test.ts`、`src/editor/linkTarget.test.ts`、`src/app/linkGuard.test.ts`。
+- 單元測試（vitest）：整套 3,255 個通過、8 個跳過。和這個功能有關的主要在 `src/interactive/*.test.ts`（paths、reports、state、frame、page、runtime、runtime-errors、runtime-frames、runtime-probe、block、check、probe、probe-abort、probe-capture、integration）、`src/agent/interactiveTool.test.ts`、`src/editor/linkTarget.test.ts`、`src/app/linkGuard.test.ts`。
 - Rust 測試 10 個（`cargo test --lib`，在 `src-tauri`）：frames 的放行規則、Unicode 小寫、防護的狀態（壞了不會變回好的）、沒裝好時不放行暫存檔、localfiles 的白名單與 `open-copies` 範圍、capture 的範圍檢查。
 - 型別檢查 `npx tsc --noEmit -p .`、`git diff --check` 通過。
 - 突變測試：每一輪的修正都做（故意改壞，看測試抓不抓得到），沒抓到的補測試或說明為什麼等價。
-- **桌面版自我測試**（`npx tauri build --no-bundle` 建置，`teaching_data/scripts/launch_outside.ps1 -ExtraEnv AI_TUTOR_SELFTEST=<資料夾>` 在容器外啟動，結果寫在 `<資料夾>/selftest.json`；同時在本機 127.0.0.1:3478 開 STUN／TURN 接收端，看有沒有收到封包）23 項全部通過，和互動網頁有關的：
+- **桌面版自我測試**（`npx tauri build --no-bundle` 建置，`teaching_data/scripts/launch_outside.ps1 -ExtraEnv AI_TUTOR_SELFTEST=<資料夾>` 在容器外啟動，結果寫在 `<資料夾>/selftest.json`；同時在本機 127.0.0.1:3478 開 STUN／TURN 接收端，看有沒有收到封包）25 項全部通過，和互動網頁有關的：
   - `interactive-guard-ready`：原生防護都裝好了（開始時還在裝，前端放的空白小 iframe 建立後才裝好）。
   - `interactive-guard-kill`：防護在執行中失效的通知（由前端送，Rust 的狀態不變）：正在跑的互動網頁被停掉、說明對。
   - `interactive-isolation`、`interactive-isolation-srcdoc`：叫不動 Tauri、讀不到 localStorage 與上層、導不走、開不了新視窗、連不了網。
@@ -228,6 +229,8 @@ worker-src blob:; connect-src data: blob:; form-action 'none'; base-uri 'none'
   - `interactive-wb-first`：網頁寫 `data-wb` 也不能讓網頁的程式比 `wb` 先跑。
   - `interactive-autoplay`、`interactive-probe-steps`（看截圖的像素）、`interactive-real-capture`（一條 `z-index` 最高、不擋滑鼠、一直排在最後的紅色橫條蓋著，截到的整張照樣都是網頁的顏色；最上層已有別的 popover 時不截。對照組：只靠 `z-index` 的版本截到紅色）。
   - `open-local-file-guard`：`.py`、結尾斜線、結尾點、複本以外的標記都被拒絕。
+  - `interactive-guide-examples`：工具指引裡的 5 個範例都走一次放上前的檢查（載入＋自動試玩），沒有錯誤、沒有用到被擋的東西；拖放分類照 AI 的試玩步驟拖得動、對答案的回報對、讀得回存的進度，放開沒收到、左右鍵交疊（左鍵拖著又按右鍵）時放回原位；先畫預測的手寫板照 AI 的試玩步驟拖得出一整筆，拖到手寫板旁邊放開也結束這一筆，右鍵、第二根手指不畫；物理小遊戲（正式的試玩框，每秒約 60 格）45°、速度 11 打中，80°、速度 5 打不中、回報沒打中，都沒有網頁錯誤。
+  - `interactive-visible-frame-rate`：學生看得到的那一份（asset 網址、放在畫面上）每秒的格數照瀏覽器的（實測 243 格；至少要 20，30Hz 的螢幕也要過）。
   - 接收端整段沒有收到任何封包。
 - 開發版瀏覽器實測：六個內附套件、`wb.math`、自動試玩、步驟、截圖與真的畫面並排比較。
 - 子 agent 複查：前後多輪（第 1 次 12 點、第 2 次 8 項、第 3 次 5 點、第 4 次 P1 與 P3、試玩與截圖 6 個 P3，加上後續確認），提出的問題都修了，最後同意提交。

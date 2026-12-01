@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { executeTool, toolsForMode, type InteractiveAccess, type WhiteboardHost } from "./tools";
-import { GUIDES, requiredGuides } from "./guides";
+import { GUIDES, guidesForTools, requiredGuides } from "./guides";
 import { usedLibs } from "../interactive/page";
 import type { InteractiveCheck } from "../interactive/check";
 import type { ProbeRun } from "../interactive/probe";
@@ -166,10 +166,11 @@ describe("make_interactive（SPEC §9.3）", () => {
     expect(requiredGuides("make_interactive")).toEqual(["interactive"]);
     const g = GUIDES.interactive;
     expect(g.marker).toBe("【互動網頁指引 v1】");
-    expect(g.tool).toBe("make_interactive");
+    expect(g.tools).toEqual(["make_interactive", "try_interactive"]);
     const examples = [...g.text.matchAll(/```html\n([\s\S]*?)```/g)].map((m) => m[1]);
-    expect(examples.length).toBe(3);
-    for (const ex of examples) expect(usedLibs([ex])).toEqual(ex.includes('from "three"') ? ["three", "three-orbit"] : []);
+    // 滑桿、先畫預測、3D 骨架、拖放分類、2D 物理小遊戲（真的跑一遍：桌面版自我測試 interactive-guide-examples）
+    expect(examples.length).toBe(5);
+    expect(examples.map((ex) => usedLibs([ex]))).toEqual([[], [], ["three", "three-orbit"], [], ["matter"]]);
   });
 });
 
@@ -251,5 +252,11 @@ describe("AI 試玩（SPEC §9.3「AI 試玩與截圖」）", () => {
     expect(r.ok).toBe(false);
     expect(r.content).toContain("試玩也算");
     expect(requiredGuides("try_interactive")).toEqual(["interactive"]);
+    // 只有 try_interactive 的模式也能先讀指引（read_tool_guide 列得出來）
+    const guideEnum = (mode: "chat" | "hint") =>
+      (toolsForMode(mode, { interactive: true }).find((t) => t.function.name === "read_tool_guide")?.function.parameters as { properties: { names: { items: { enum: string[] } } } } | undefined)?.properties.names.items.enum;
+    expect(guideEnum("hint")).toContain("interactive");
+    expect(guideEnum("chat")).toContain("interactive");
+    expect(guidesForTools(["try_interactive"])).toEqual(["interactive"]);
   });
 });

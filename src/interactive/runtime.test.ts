@@ -33,6 +33,15 @@ afterEach(() => {
 const wb = () => (window as unknown as { wb: Wb }).wb;
 
 describe("網頁裡的 wb 小模組（SPEC §9.3）", () => {
+  it("學生用的那一份不換 requestAnimationFrame（只有試玩用的那一份改用計時器，SPEC §9.3）", () => {
+    inFrame();
+    const raf = window.requestAnimationFrame;
+    const caf = window.cancelAnimationFrame;
+    interactiveRuntime(boot());
+    expect(window.requestAnimationFrame).toBe(raf);
+    expect(window.cancelAnimationFrame).toBe(caf);
+  });
+
   it("在 App 裡：回報、存進度用 postMessage 告訴 App（帶標記）；起始值、上次的進度照 App 給的", () => {
     const posted = inFrame();
     interactiveRuntime(boot({ params: { k: "8" }, saved: { A: 2 } }));

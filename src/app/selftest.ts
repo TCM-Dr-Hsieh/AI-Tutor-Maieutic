@@ -45,7 +45,7 @@ Promise.allSettled([
  * 在畫面外的隔離 iframe 載入一頁，等它第一次 wb.report（逾時丟出錯誤）。
  * served：和桌面版正式的做法一樣，存成暫存檔、用 asset 網址載入（frameServer）；否則用 srcdoc
  */
-async function interactiveProbe(html: string, timeoutMs: number, served = false, raw = false): Promise<string> {
+async function interactiveProbe(html: string, timeoutMs: number, served = false, raw = false, hostCss = "position:fixed;left:-12000px;top:0;width:600px;height:400px;"): Promise<string> {
   const [{ assemblePage }, { loadLib }, { mountFrame }, { frameServer }] = await Promise.all([
     import("../interactive/page"),
     import("../interactive/libs"),
@@ -58,7 +58,7 @@ async function interactiveProbe(html: string, timeoutMs: number, served = false,
   const page = raw ? html : (await assemblePage(html, { inApp: true, appOrigin: server ? await server.origin() : location.origin, loadLib })).html;
   const put = server ? await server.put(page) : null;
   const host = document.createElement("div");
-  host.style.cssText = "position:fixed;left:-12000px;top:0;width:600px;height:400px;";
+  host.style.cssText = hostCss;
   document.body.appendChild(host);
   let frame: { destroy(): void } | null = null;
   try {
@@ -473,6 +473,179 @@ let frames = 0;
     if (!a || a.total < 4) throw new Error(`自動試玩找到的元件太少（${JSON.stringify(a)}）`);
     if (!a.errors.some((e) => e.label.includes("壞掉的按鈕") && /undefinedFunction/.test(e.text))) throw new Error(`壞掉的按鈕沒有抓到：${checkReport(c)}`);
     return checkReport(c).replace(/\n/g, "；");
+  });
+
+  // 工具指引裡的範例（SPEC §12.10 的 interactive）都真的跑得起來：每一個都走一次放上前的檢查（載入＋自動試玩），
+  // 不能有錯誤、不能用到被擋的東西；拖放分類拖得動、對答案時回報怎麼放的；物理小遊戲仰角 45°、速度 11 打得中，
+  // 仰角 80°、速度 5 打不中、回報沒打中（等到打中為止、最多 9 秒；兩個都不能有網頁錯誤）。用正式的 asset 試玩框跑：
+  // 試玩那一份的 requestAnimationFrame 用計時器，每秒要在 50～70 格（原本看不見的框每秒只有約 3 格，打不中）
+  // （用的是和 AI 一樣的試玩步驟）。AI 照範例寫，範例錯了 AI 就跟著錯
+  await step("interactive-guide-examples", async () => {
+    const [{ GUIDES }, { checkInteractive, checkReport }, { parseSteps, runProbeSteps, probeReport }] = await Promise.all([
+      import("../agent/guides"),
+      import("../interactive/check"),
+      import("../interactive/probe"),
+    ]);
+    const examples = [...GUIDES.interactive.text.matchAll(/```html\n([\s\S]*?)```/g)].map((m) => m[1]);
+    const bad: string[] = [];
+    const said: string[] = [];
+    for (const [i, html] of examples.entries()) {
+      const c = await checkInteractive(html, {}, await probeEnv());
+      const a = c.autoplay;
+      const clean = c.ready && !c.errors.length && !c.files.length && !c.nets.length && !c.frames.length && !c.consoles.length;
+      if (!clean || !a || !a.total || a.errors.length || a.stuck) bad.push(`第 ${i + 1} 個：${checkReport(c).replace(/\n/g, "；")}`);
+      else said.push(`第 ${i + 1} 個 ${a.done} 步`);
+    }
+    const run = async (html: string, steps: unknown[], saved: unknown = null) => {
+      const parsed = parseSteps(steps);
+      if ("error" in parsed) throw new Error(parsed.error);
+      return runProbeSteps(html, parsed.steps, { params: {}, saved, env: await probeEnv(), title: "自我測試", images: false });
+    };
+    const sort = examples.find((ex) => ex.includes('id="sort"'));
+    const game = examples.find((ex) => ex.includes('from "matter-js"'));
+    if (!sort || !game) bad.push(`找不到拖放分類或物理小遊戲的範例（共 ${examples.length} 個）`);
+    if (sort) {
+      // 先量卡片、類別在 #sort 裡的位置（比例），再照 AI 的寫法拖：selector 寫包住起點和終點的容器
+      const geo = await run(sort, [
+        {
+          action: "js",
+          code: "(() => { const s = document.getElementById('sort').getBoundingClientRect(); const f = (el) => { const r = el.getBoundingClientRect(); return [(r.left + r.width / 2 - s.left) / s.width, (r.top + r.height / 2 - s.top) / s.height]; }; return [f(document.querySelector('.card')), f(document.querySelector('[data-bin=純物質]'))]; })()",
+        },
+      ]);
+      const [card, bin] = (geo.lines[0]?.ok ? JSON.parse(geo.lines[0].text) : []) as [number, number][];
+      if (!card || !bin) bad.push(`拖放分類量不到位置（${probeReport(geo)}）`);
+      else {
+        const r = await run(sort, [
+          { action: "pointer", selector: "#sort", points: [card, bin] },
+          { action: "js", code: "[...document.querySelectorAll('[data-bin=純物質] .card')].map((c) => c.textContent).join(',')" },
+          { action: "click", target: "檢查" },
+        ]);
+        const text = probeReport(r).replace(/\n/g, "；");
+        if (r.pageErrors.length || r.lines.some((l) => !l.ok) || r.lines[1]?.text !== "食鹽水" || !r.lines[2]?.bucket.reports.some((t) => t.includes("食鹽水（放在純物質）"))) bad.push(`拖放分類：${text}`);
+        else said.push("拖放分類拖得動");
+      }
+      // 存的進度讀得回來：卡片照 data-name 放回存的那一類
+      const back = await run(sort, [{ action: "js", code: "[...document.querySelectorAll('[data-bin=純物質] .card')].map((c) => c.dataset.name).join(',')" }], { 食鹽水: "純物質" });
+      if (back.pageErrors.length || back.lines[0]?.text !== "食鹽水") bad.push(`拖放分類（讀回存的進度）：${probeReport(back).replace(/\n/g, "；")}`);
+      else said.push("讀得回存的進度");
+      // 放開沒收到（在框外放開時可能發生；第八次外部審查 P3）：按鍵已經放開還在移動、同一個指標又按下去，都要先把卡片放回原位，
+      // 之後按分類區不能把那張卡放進去。左右鍵交疊（第九次外部審查 P3）：左鍵拖著再按右鍵，滑鼠要到最後一顆鍵放開才送 pointerup，
+      // 中間放開左鍵只送 pointermove（buttons 少了左鍵）：放開左鍵就要放回原位；萬一那一下沒收到，放開的不是左鍵也不能放進分類。
+      // 用網頁裡送的指標事件模擬（程式送的滑鼠在框外放開後，框裡收不到之後的事件，沒辦法照真的做）
+      const lostCases = {
+        "放開沒收到，移回框內": `ev(bin, "pointermove", bx, by, -1, 0); const follows = moved();
+          ev(bin, "pointerdown", bx, by, 0, 1); ev(bin, "pointerup", bx, by, 0, 0);`,
+        "放開沒收到，直接按分類區": `const follows = moved(); ev(bin, "pointerdown", bx, by, 0, 1); ev(bin, "pointerup", bx, by, 0, 0);`,
+        "左右鍵交疊，在分類區外放開左鍵": `ev(card, "pointermove", c.x + 60, c.y + 60, 2, 3); ev(card, "pointermove", c.x + 60, c.y + 5, 0, 2);
+          ev(bin, "pointermove", bx, by, -1, 2); const follows = moved(); ev(bin, "pointerup", bx, by, 2, 0);`,
+        "左右鍵交疊，放開左鍵沒收到": `ev(card, "pointermove", c.x + 60, c.y + 60, 2, 3); const follows = moved(); ev(bin, "pointerup", bx, by, 2, 0);`,
+      };
+      const lost = (then: string) =>
+        `(() => { const ev = (t, type, x, y, button, buttons) => t.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button, buttons, pointerId: 1, pointerType: "mouse", isPrimary: true }));
+        const card = document.querySelector(".card"), bin = document.querySelector("[data-bin=純物質]");
+        const c = card.getBoundingClientRect(), b = bin.getBoundingClientRect(), bx = b.x + 10, by = b.y + 10;
+        const moved = () => card.style.transform !== "";
+        const hit = document.elementsFromPoint(bx, by).includes(bin);
+        ev(card, "pointerdown", c.x + 5, c.y + 5, 0, 1);
+        ev(card, "pointermove", c.x + 60, c.y + 60, -1, 1);
+        const dragging = moved();
+        ${then}
+        return JSON.stringify({ hit, dragging, follows, moved: moved(), inBin: bin.querySelectorAll(".card").length, w: innerWidth }); })()`;
+      const lostBad = bad.length;
+      for (const [kind, then] of Object.entries(lostCases)) {
+        const r = await run(sort, [{ action: "js", code: lost(then) }]);
+        const got = r.lines[0]?.ok ? (JSON.parse(r.lines[0].text) as { hit: boolean; dragging: boolean; follows: boolean; moved: boolean; inBin: number; w: number }) : null;
+        // 「直接按分類區」「放開左鍵沒收到」：那時還沒有任何事件說左鍵放開了，卡片要還跟著（只按右鍵不會中斷拖曳）；其他的要已經放回原位。
+        // hit：放開的那一點真的在分類區上（不然放開時找不到分類區，拿掉放開時的左鍵檢查也會通過）
+        const noRelease = kind.endsWith("直接按分類區") || kind.endsWith("放開左鍵沒收到");
+        const ok = got && got.w > 0 && got.hit && got.dragging && !got.moved && !got.inBin && got.follows === noRelease && !r.pageErrors.length;
+        if (!ok) bad.push(`拖放分類（${kind}）：${probeReport(r).replace(/\n/g, "；")}`);
+      }
+      if (bad.length === lostBad) said.push("放開沒收到、左右鍵交疊時放回原位");
+    }
+    // 先畫預測的手寫板：照 AI 的試玩步驟拖一筆，要記到整筆，不是只有按下去那一點
+    // （程式送的事件 getCoalescedEvents() 是空陣列，不是 undefined；子 agent 複查）
+    const predict = examples.find((ex) => ex.includes("wb.sketchPad("));
+    if (!predict) bad.push("找不到先畫預測的範例");
+    else {
+      const r = await run(predict, [
+        { action: "pointer", selector: "#pad canvas", points: [[0.15, 0.3], [0.85, 0.7]] },
+        { action: "js", code: "pad.points().length" },
+      ]);
+      const n = Number(r.lines[1]?.text);
+      if (r.pageErrors.length || r.lines.some((l) => !l.ok) || !(n > 50)) bad.push(`先畫預測的手寫板：${probeReport(r).replace(/\n/g, "；")}`);
+      else said.push(`手寫板畫得出一整筆（${n} 點）`);
+    }
+    // 手寫板的指標（第十次外部審查 P3）：試玩從手寫板裡起筆、拖到旁邊放開，網頁擷取了指標，放開要送回手寫板、這一筆要結束（onChange 執行一次）；
+    // 學生用的：右鍵不畫，第一指在畫時第二根手指按下、放開不影響第一指的筆畫（網頁裡送的指標事件）
+    {
+      const padPage = `<div id="pad"></div><script>window.changes = 0; window.pad = wb.sketchPad({ parent: "#pad", onChange: () => changes++ });</script>`;
+      const fingers = `(() => { pad.clear(); const c0 = changes, cv = document.querySelector("#pad canvas"), r = cv.getBoundingClientRect();
+        const ev = (type, id, fx, o) => cv.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, clientX: r.x + r.width * fx, clientY: r.y + r.height * 0.5, pointerId: id, pointerType: "touch", isPrimary: true, button: 0, buttons: 1, ...o }));
+        ev("pointerdown", 5, 0.3, { pointerType: "mouse", button: 2, buttons: 2 }); ev("pointerup", 5, 0.3, { pointerType: "mouse", button: 2, buttons: 0 });
+        const right = changes - c0 + pad.points().length;
+        ev("pointerdown", 2, 0.2); ev("pointermove", 2, 0.4, { button: -1 });
+        ev("pointerdown", 3, 0.7, { isPrimary: false }); ev("pointermove", 3, 0.8, { isPrimary: false, button: -1 }); ev("pointerup", 3, 0.7, { isPrimary: false, buttons: 0 });
+        const second = changes - c0;
+        ev("pointermove", 2, 0.5, { button: -1 }); ev("pointerup", 2, 0.5, { buttons: 0 });
+        return JSON.stringify({ right, second, changes: changes - c0, max: Math.max(...pad.points().map((p) => p[0])) }); })()`;
+      const r = await run(padPage, [
+        { action: "pointer", selector: "#pad", points: [[0.15, 0.4], [0.97, 0.6]] },
+        { action: "js", code: "JSON.stringify({ changes, n: pad.points().length, canvas: document.querySelector('#pad canvas').getBoundingClientRect().width, pad: document.getElementById('pad').getBoundingClientRect().width })" },
+        { action: "js", code: fingers },
+      ]);
+      const out = r.lines[1]?.ok ? (JSON.parse(r.lines[1].text) as { changes: number; n: number; canvas: number; pad: number }) : null;
+      const f = r.lines[2]?.ok ? (JSON.parse(r.lines[2].text) as { right: number; second: number; changes: number; max: number }) : null;
+      const text = probeReport(r).replace(/\n/g, "；");
+      // 拖到旁邊：終點要真的在手寫板外面（#pad 比畫布寬）
+      if (r.pageErrors.length || !out || out.pad * 0.97 <= out.canvas || out.changes !== 1 || !(out.n > 50)) bad.push(`手寫板（試玩拖到旁邊放開）：${text}`);
+      else said.push("手寫板拖到旁邊放開也結束這一筆");
+      // 第一指畫到 0.5（x 約 4.7），第二指在 0.7（x 約 6.9）不能畫上去
+      if (!f || f.right !== 0 || f.second !== 0 || f.changes !== 1 || !(f.max > 4 && f.max < 6)) bad.push(`手寫板（右鍵、第二根手指）：${text}`);
+      else said.push("右鍵、第二根手指不畫");
+    }
+    if (game) {
+      const fps = "new Promise((r) => { let n = 0; const t0 = performance.now(); (function f() { n++; if (performance.now() - t0 < 1000) requestAnimationFrame(f); else r(String(n)); })(); })";
+      const hit = "new Promise((r) => { const t0 = performance.now(); (function f() { if (state.hits || performance.now() - t0 > 4500) r(state.shots + '/' + state.hits); else setTimeout(f, 50); })(); })";
+      const got: string[] = [];
+      const frames: string[] = [];
+      const wrong: string[] = [];
+      for (const [a, v, want] of [[45, 11, "命中"], [80, 5, "沒打中"]] as const) {
+        const r = await run(game, [
+          { action: "set", target: "仰角", value: a },
+          { action: "set", target: "速度", value: v },
+          { action: "js", code: fps },
+          { action: "click", target: "發射" },
+          { action: "js", code: hit },
+          { action: "js", code: hit },
+        ]);
+        frames.push(r.lines[2]?.text ?? "?");
+        got.push(r.lines[5]?.text ?? "?");
+        const reports = r.lines.flatMap((l) => l.bucket.reports);
+        if (r.pageErrors.length || r.lines.some((l) => !l.ok) || !reports.some((t) => t.includes(`${want}（仰角 ${a}°、速度 ${v}）`)) || (want === "命中" && reports.some((t) => t.includes("沒打中"))))
+          wrong.push(`${a}°、${v}：${probeReport(r).replace(/\n/g, "；")}`);
+      }
+      const how = `試玩框每秒 ${frames.join("、")} 格`;
+      if (frames.some((f) => !(Number(f) >= 50 && Number(f) <= 70))) wrong.push(`試玩框每秒的格數不在 50～70`);
+      if (got.join(" ") !== "1/1 1/0" || wrong.length) bad.push(`物理小遊戲（45°、11 與 80°、5 的發射／命中）：${got.join("、")}${wrong.length ? `；${wrong.join("；")}` : ""}（${how}）`);
+      else said.push(`物理小遊戲 45°、11 打中，80°、5 打不中、回報沒打中（${how}）`);
+    }
+    if (bad.length) throw new Error(bad.join("；"));
+    return said.join("；");
+  });
+
+  // 學生看得到的那一份（asset 網址、放在畫面上、看得到）每秒幾格：只有試玩那一份的 requestAnimationFrame 改用計時器，
+  // 這一份照瀏覽器的；要至少 20 格（只是要分出正常和被壓到約 3 格：30Hz 的螢幕、省電模式也要過）。載入之後、先過一格才開始數
+  await step("interactive-visible-frame-rate", async () => {
+    const said = await interactiveProbe(
+      `<body><p>量每秒幾格</p><script>addEventListener("load", () => requestAnimationFrame(() => { let n = 0; const t0 = performance.now(); (function f() { n++; if (performance.now() - t0 < 1000) requestAnimationFrame(f); else wb.report(String(n)); })(); }));</script></body>`,
+      10_000,
+      true,
+      false,
+      "position:fixed;left:0;top:0;width:600px;height:400px;z-index:2147483646;background:#fff;",
+    );
+    if (!(Number(said) >= 20)) throw new Error(`學生看得到的那一份每秒只有 ${said} 格`);
+    return `每秒 ${said} 格`;
   });
 
   await step("interactive-probe-steps", async () => {

@@ -21,36 +21,36 @@ export interface Guide {
   title: string;
   /** 什麼時候要讀（工具說明、read_tool_guide 的說明用） */
   when: string;
-  /** 哪個工具用的 */
-  tool: string;
+  /** 哪些工具用的（這一輪有其中一個時 read_tool_guide 就列出它） */
+  tools: string[];
   text: string;
   /** 全文開頭的版本標記：在上下文裡找得到就是已經載入（被修剪掉的工具結果找不到） */
   marker: string;
 }
 
-const guide = (text: string, title: string, tool: string, when: string): Guide => ({ title, tool, when, text, marker: text.trimStart().split("\n")[0].trim() });
+const guide = (text: string, title: string, tools: string[], when: string): Guide => ({ title, tools, when, text, marker: text.trimStart().split("\n")[0].trim() });
 
 /** 順序就是回傳、列出的順序（進階繪圖在動畫前面：先會畫，再讓它動） */
 export const GUIDES: Record<string, Guide> = {
-  figure: guide(figure, "進階繪圖指引", "draw_figure", "用到 3D、混合曲線、漸層之前；也有力圖、電路、光路、數線、尺規作圖、統計圖、生物輪廓的畫法"),
-  animation: guide(animation, "動畫製作技巧指引", "draw_figure", "做動畫（含旁白與對話）之前"),
-  chem: guide(chem, "化學機構圖指引", "draw_chem", "每次用 draw_chem 之前"),
-  python: guide(python, "Python 資料分析指引", "run_python", "每次用 run_python 之前"),
-  interactive: guide(interactive, "互動網頁指引", "make_interactive", "每次用 make_interactive 之前"),
+  figure: guide(figure, "進階繪圖指引", ["draw_figure"], "用到 3D、混合曲線、漸層之前；也有力圖、電路、光路、數線、尺規作圖、統計圖、生物輪廓的畫法"),
+  animation: guide(animation, "動畫製作技巧指引", ["draw_figure"], "做動畫（含旁白與對話）之前"),
+  chem: guide(chem, "化學機構圖指引", ["draw_chem"], "每次用 draw_chem 之前"),
+  python: guide(python, "Python 資料分析指引", ["run_python"], "每次用 run_python 之前"),
+  interactive: guide(interactive, "互動網頁指引", ["make_interactive", "try_interactive"], "每次用 make_interactive、try_interactive 之前"),
 };
 
 /** 這一輪有的工具用得到哪些指引 */
 export function guidesForTools(tools: string[]): string[] {
-  return Object.keys(GUIDES).filter((n) => tools.includes(GUIDES[n].tool));
+  return Object.keys(GUIDES).filter((n) => GUIDES[n].tools.some((t) => tools.includes(t)));
 }
 
-/** 這次呼叫要先讀哪些指引（spec：draw_figure 的 spec，已經解析過） */
+/**
+ * 這次呼叫要先讀哪些指引（spec：draw_figure 的 spec，已經解析過）。draw_figure 看用到的功能；其他的照 GUIDES 的 tools
+ * （和 read_tool_guide 列出的是同一份：子 agent 複查 P3，原本是兩份清單，只改一份就會列不出、或不擋）
+ */
 export function requiredGuides(tool: string, spec?: unknown): string[] {
   if (tool === "draw_figure") return [...(advancedFeatures(spec).length ? ["figure"] : []), ...(isAnimatedSpec(spec) ? ["animation"] : [])];
-  if (tool === "draw_chem") return ["chem"];
-  if (tool === "run_python") return ["python"];
-  if (tool === "make_interactive" || tool === "try_interactive") return ["interactive"];
-  return [];
+  return Object.keys(GUIDES).filter((n) => GUIDES[n].tools.includes(tool));
 }
 
 /** 指引全文（附上即時狀態） */

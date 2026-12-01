@@ -582,10 +582,18 @@ export function interactiveRuntime(boot: RuntimeBoot): void {
         lastPx = col;
       } else drawing?.push(toUser(cx, cy));
     };
+    // 只跟著起筆的那一個指標（左鍵、手指、筆尖）：右鍵、第二根手指不算（第十次外部審查 P3）
+    let pen: number | null = null;
+    let penType = "";
     canvas.addEventListener("pointerdown", (e) => {
-      if (locked) return;
+      // 同一個指標又按下去、或同一種指標又有新的主要指標（觸控每次的 pointerId 不同；只有沒有別的手指時才會有新的主要指標）：
+      // 上一次的放開沒收到，先結束那一筆
+      if (drawing && (e.pointerId === pen || (e.isPrimary && e.pointerType === penType))) end();
+      if (locked || drawing || !e.isPrimary || e.button !== 0) return;
       const [px, py] = local(e);
       if (!inside(px, py)) return;
+      pen = e.pointerId;
+      penType = e.pointerType;
       canvas.setPointerCapture(e.pointerId);
       drawing = [];
       if (!fnMode) strokes.push(drawing);
@@ -594,19 +602,27 @@ export function interactiveRuntime(boot: RuntimeBoot): void {
       draw();
     });
     canvas.addEventListener("pointermove", (e) => {
-      if (!drawing || locked) return;
-      for (const ev of (e.getCoalescedEvents?.() ?? [e]) as PointerEvent[]) addPoint(...local(ev));
+      if (!drawing || locked || e.pointerId !== pen) return;
+      if (!(e.buttons & 1)) return end(); // 左鍵（手指、筆尖）已經放開：放開沒收到
+      // 程式送的事件（試玩）getCoalescedEvents() 是空陣列，不是 undefined：空的就用事件本身
+      const merged = e.getCoalescedEvents?.() ?? [];
+      for (const ev of (merged.length ? merged : [e]) as PointerEvent[]) addPoint(...local(ev));
       draw();
     });
-    const end = () => {
+    function end() {
       if (!drawing) return;
       drawing = null;
+      pen = null;
       lastPx = null;
       draw();
       if (typeof o.onChange === "function") (o.onChange as (p: [number, number][]) => void)(points());
+    }
+    const lift = (e: PointerEvent) => {
+      if (e.pointerId === pen) end();
     };
-    canvas.addEventListener("pointerup", end);
-    canvas.addEventListener("pointercancel", end);
+    canvas.addEventListener("pointerup", lift);
+    canvas.addEventListener("pointercancel", lift);
+    canvas.addEventListener("lostpointercapture", lift);
     const points = (): [number, number][] => (fnMode ? fnPoints() : strokes.flat());
     const sample = (f: unknown, n = 240): [number, number][] => {
       if (typeof f === "function") {
@@ -691,24 +707,137 @@ export function interactiveRuntime(boot: RuntimeBoot): void {
   // 指令：list（看得到、能操作的元件）、step（一步操作）、capture（網頁裡自己畫一張圖）、rect（元件的位置，真的截螢幕用）。
   // 送回去的都是網頁的資料（App 當成不可信的資料）
   const setupProbe = () => {
+    // requestAnimationFrame 改用計時器（SPEC §9.3；使用者定案）：試玩用的這一份看不見，桌面版（另一個程序、透明的框）
+    // Chromium 少給它畫面，每秒只有約 3 格，等動畫、物理結果的步驟遠遠落後學生看到的（2026-12-01 自我測試量到；計時器照常）。
+    // 固定每秒 60 格、對齊格子（晚了跳到下一格，不連發補回來）；同一格登記的照順序一起叫、拿同一個時間戳；
+    // 回呼裡再登記的排到下一格；取消的不叫（同一格裡被前面的取消的也是）；沒有要叫的回呼時不跑計時器。
+    // 每個回呼用事件派送去叫：一個出錯不影響其他的，錯誤和沒接住的一樣報出去（有網頁裡的行號）。
+    // 用到的都先記下來（網頁之後改掉 setTimeout、dispatchEvent 也不受影響）
+    {
+      const FRAME = 1000 / 60;
+      const now = performance.now.bind(performance);
+      const later = w.setTimeout.bind(w);
+      const dispatch = EventTarget.prototype.dispatchEvent;
+      const Ev = Event;
+      const runner = new EventTarget();
+      let call: (() => void) | null = null;
+      runner.addEventListener("frame", () => call?.());
+      let due = now();
+      let waiting = false;
+      let lastId = 0;
+      let queue = new Map<number, FrameRequestCallback>();
+      let current: Map<number, FrameRequestCallback> | null = null;
+      const schedule = () => {
+        if (waiting || !queue.size) return;
+        const t = now();
+        if (due < t) due += Math.ceil((t - due) / FRAME) * FRAME;
+        waiting = true;
+        later(tick, Math.ceil(due - t));
+      };
+      const tick = () => {
+        waiting = false;
+        const n = now();
+        // 晚醒了（主執行緒忙）：用最近已到的格子，不用原訂的舊格子（外部審查 P3：原本時間戳落後，要再等一格才追上）
+        if (n - due >= FRAME) due += Math.floor((n - due) / FRAME) * FRAME;
+        const t = Math.min(due, n);
+        due += FRAME;
+        current = queue;
+        queue = new Map();
+        // Map 邊走邊刪：還沒走到就被取消的不會叫到
+        for (const cb of current.values()) {
+          call = () => cb(t);
+          dispatch.call(runner, new Ev("frame"));
+        }
+        current = null;
+        call = null;
+        schedule();
+      };
+      const request = (cb: FrameRequestCallback): number => {
+        if (typeof cb !== "function") throw new TypeError("requestAnimationFrame：參數要是函式");
+        queue.set(++lastId, cb);
+        schedule();
+        return lastId;
+      };
+      // 參數照瀏覽器的規則轉成整數（WebIDL 的 unsigned long：字串、小數也取消得到；子 agent 複查 P3）
+      const cancel = (id: number): void => {
+        const key = Number(id) >>> 0;
+        queue.delete(key);
+        current?.delete(key);
+      };
+      w.requestAnimationFrame = request;
+      w.cancelAnimationFrame = cancel;
+      const legacy = w as unknown as Record<string, unknown>;
+      if ("webkitRequestAnimationFrame" in w) legacy.webkitRequestAnimationFrame = request;
+      if ("webkitCancelAnimationFrame" in w) legacy.webkitCancelAnimationFrame = cancel;
+      if ("webkitCancelRequestAnimationFrame" in w) legacy.webkitCancelRequestAnimationFrame = cancel;
+    }
     // 3D 的畫面要保留，截圖才讀得到
     const getCtx = HTMLCanvasElement.prototype.getContext as (...a: unknown[]) => unknown;
     HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, opt?: unknown) {
       const o = /webgl/i.test(String(type)) ? { ...((opt && typeof opt === "object" ? opt : {}) as object), preserveDrawingBuffer: true } : opt;
       return getCtx.call(this, type, o);
     } as typeof HTMLCanvasElement.prototype.getContext;
-    // 程式送的指標事件沒有真的指標：setPointerCapture 會丟錯（手寫板一按就錯）、鎖定滑鼠會被拒絕。試玩時不讓它們丟錯
-    for (const name of ["setPointerCapture", "releasePointerCapture"] as const) {
-      const orig = Element.prototype[name] as (id: number) => void;
-      if (typeof orig !== "function") continue;
-      Element.prototype[name] = function (this: Element, id: number) {
-        try {
-          orig.call(this, id);
-        } catch (e) {
-          if ((e as DOMException)?.name !== "NotFoundError") throw e;
+    // 程式送的指標事件沒有真的指標：setPointerCapture 會丟錯（手寫板一按就錯）、鎖定滑鼠會被拒絕。試玩時不讓它們丟錯。
+    // 試玩自己按下去的那一個指標（PROBE_POINTER，按下到放開之間）照瀏覽器的擷取：記下網頁要擷取的元件，之後的移動、放開送給它，
+    // 放開之後解除、送 lostpointercapture（第十次外部審查 P3：原本從手寫板裡起筆、在旁邊放開，放開送給旁邊的元件，筆畫沒有結束）
+    const PROBE_POINTER = 1;
+    // probePressed：這次手勢還沒收尾（按下到解除擷取）；probeButtons：按鍵還按著（放開那一下之前）。
+    // 按鍵已經放開（pointerup、mouseup 裡）時照規定不能再擷取（第十一次外部審查 P3）
+    let probePressed = false;
+    let probeButtons = false;
+    // 照 Chromium：按下去的元素在送 click 之前被移除過（含搬到別處：append 會先移除），就不送 click（第十一次外部審查 P3）。
+    // 從按下起記下網頁移除的節點（只看 document 底下，不含 shadow DOM 裡的搬動）
+    // 回呼也要看（拖曳每一步之間會跑回呼、把紀錄拿走）：按下時記下按下去的元素和它所有的上層，移除的節點是其中之一就記下來
+    const Watch = typeof MutationObserver === "function" ? MutationObserver : null;
+    let downWatch: MutationObserver | null = null;
+    let downChain = new Set<Node>();
+    let downRemoved = false;
+    let pendingCapture: Element | null = null;
+    let captureTarget: Element | null = null;
+    // 擷取的元件和它的上層（擷取時記下）：其中之一被移除（含搬走）就照 Chromium 在那一下解除擷取
+    // （第十二次外部審查 P3：原本只看還在不在網頁裡，搬走的照樣收到放開）
+    let captureChain = new Set<Node>();
+    const chainOf = (n: Node | null) => {
+      const s = new Set<Node>();
+      for (; n; n = n.parentNode) s.add(n);
+      return s;
+    };
+    const watchDown = (records: MutationRecord[] | undefined) => {
+      for (const r of records ?? [])
+        for (const n of Array.from(r.removedNodes)) {
+          if (downChain.has(n)) downRemoved = true;
+          if (pendingCapture && captureChain.has(n)) pendingCapture = null;
+        }
+    };
+    const quiet = (orig: (id: number) => void, el: Element, id: number) => {
+      try {
+        orig.call(el, id);
+      } catch (e) {
+        if ((e as DOMException)?.name !== "NotFoundError") throw e;
+      }
+    };
+    const setCapture = Element.prototype.setPointerCapture;
+    const releaseCapture = Element.prototype.releasePointerCapture;
+    const hasCapture = Element.prototype.hasPointerCapture;
+    if (typeof setCapture === "function")
+      Element.prototype.setPointerCapture = function (this: Element, id: number) {
+        if (id !== PROBE_POINTER || !probePressed || !this.isConnected) quiet(setCapture, this, id);
+        else if (probeButtons) {
+          // 先處理還沒看的移除紀錄（例如剛把這個元件搬走），再登記新的擷取：不然舊紀錄會把新的擷取清掉（第十三次外部審查 P3）
+          watchDown(downWatch?.takeRecords());
+          pendingCapture = this;
+          captureChain = chainOf(this);
         }
       };
-    }
+    if (typeof releaseCapture === "function")
+      Element.prototype.releasePointerCapture = function (this: Element, id: number) {
+        if (id !== PROBE_POINTER || !probePressed) quiet(releaseCapture, this, id);
+        else if (pendingCapture === this) pendingCapture = null;
+      };
+    if (typeof hasCapture === "function")
+      Element.prototype.hasPointerCapture = function (this: Element, id: number) {
+        return id === PROBE_POINTER && probePressed ? pendingCapture === this : hasCapture.call(this, id);
+      };
     if (typeof Element.prototype.requestPointerLock === "function") {
       Element.prototype.requestPointerLock = function () {
         return Promise.resolve() as unknown as void;
@@ -879,10 +1008,95 @@ export function interactiveRuntime(boot: RuntimeBoot): void {
       const c = (v: number) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5);
       return [r.left + r.width * c(fx), r.top + r.height * c(fy)];
     };
-    const fire = (t: Element, type: string, x: number, y: number, buttons: number) => {
-      const init = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 0, buttons };
-      if (type.startsWith("pointer") && typeof PointerEvent === "function") t.dispatchEvent(new PointerEvent(type, { ...init, pointerId: 1, pointerType: "mouse", isPrimary: true }));
+    // button：按下、放開是左鍵（0）；pointermove 照 Pointer Events 的規定是 -1（沒有按鍵改變），mousemove 照 UI Events 是 0
+    const fire = (t: EventTarget, type: string, x: number, y: number, buttons: number, button = type === "pointermove" ? -1 : 0) => {
+      const init = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y, button, buttons };
+      // click 照 Chromium 也是 PointerEvent，帶這次手勢的指標（第十一次外部審查 P3）
+      const pointer = type.startsWith("pointer") || type.endsWith("pointercapture") || type === "click";
+      // Chromium 實測：click 的 isPrimary 是 false（同一次的 pointerdown、pointerup 是 true）
+      if (pointer && typeof PointerEvent === "function") t.dispatchEvent(new PointerEvent(type, { ...init, pointerId: PROBE_POINTER, pointerType: "mouse", isPrimary: type !== "click" }));
       else t.dispatchEvent(new MouseEvent(type, init));
+    };
+    // 照 Pointer Events 的「處理擷取」：要擷取的元件換了，先送 lostpointercapture 給原本的、再送 gotpointercapture 給新的
+    // （原本的已經不在網頁裡時，lostpointercapture 送給 document）。button、buttons 照引起它的那一下（Chromium 實測：移動途中 -1／1，放開時 0／0）
+    const processCapture = (x: number, y: number, button: number, buttons: number) => {
+      watchDown(downWatch?.takeRecords());
+      if (pendingCapture && !pendingCapture.isConnected) pendingCapture = null;
+      if (pendingCapture === captureTarget) return;
+      const was = captureTarget;
+      captureTarget = pendingCapture;
+      // lostpointercapture 送給原本擷取的元件；已經不在網頁裡時才送給 document（Chromium 實測：搬到別處的照樣送給它）
+      if (was) fire(was.isConnected ? was : doc, "lostpointercapture", x, y, buttons, button);
+      if (captureTarget) fire(captureTarget, "gotpointercapture", x, y, buttons, button);
+    };
+    // 試玩按下去的那一個指標：按下送給那一點的元素；之後的移動、放開有擷取就送給擷取的元件；放開之後解除擷取
+    const press = (t: Element, x: number, y: number) => {
+      probePressed = probeButtons = true;
+      pendingCapture = captureTarget = null;
+      captureChain = new Set();
+      downWatch?.disconnect();
+      downChain = chainOf(t);
+      downRemoved = false;
+      downWatch = Watch ? new Watch(watchDown) : null;
+      downWatch?.observe(doc, { childList: true, subtree: true });
+      fire(t, "pointerdown", x, y, 1);
+      fire(t, "mousedown", x, y, 1);
+    };
+    const moveTo = (t: Element, x: number, y: number) => {
+      processCapture(x, y, -1, 1);
+      const to = captureTarget ?? t;
+      fire(to, "pointermove", x, y, 1);
+      fire(to, "mousemove", x, y, 1);
+    };
+    // 放開：照 Chromium 實測的順序 pointerup → mouseup → 解除擷取（lostpointercapture）→ click。
+    // click 有擷取就送給擷取的元件，沒有就送給按下、放開兩個元素共同的上層（拖曳之後也送）
+    const release = (down: Element, t: Element, x: number, y: number) => {
+      processCapture(x, y, 0, 0);
+      const captured = captureTarget;
+      const to = captured ?? t;
+      probeButtons = false;
+      watchDown(downWatch?.takeRecords());
+      // 放開前先記下事件的路徑（放開的元件和它的上層）：之後搬動了，再看 DOM 會看錯原本誰包住誰（第十二次外部審查 P3）
+      const path: Node[] = [];
+      for (let n: Node | null = to; n; n = n.parentNode) path.push(n);
+      fire(to, "pointerup", x, y, 0);
+      // 照 Chromium 實測：放開的元件（或它的上層）在 pointerup 裡被移除、搬走，mouseup 送給它原本的父元素；
+      // 照紀錄的順序往上追：移除的是目前對象或它（原本的）上層，就換成那筆紀錄的父元素
+      const upRecords = downWatch?.takeRecords() ?? [];
+      watchDown(upRecords);
+      let upTarget: Node = to;
+      let level = 0;
+      for (const r of upRecords)
+        for (const n of Array.from(r.removedNodes))
+          if (path.indexOf(n) >= level) {
+            upTarget = r.target;
+            level = path.indexOf(r.target);
+            if (level < 0) level = path.length;
+          }
+      fire(upTarget, "mouseup", x, y, 0);
+      pendingCapture = null;
+      processCapture(x, y, 0, 0);
+      probePressed = false;
+      watchDown(downWatch?.takeRecords());
+      downWatch?.disconnect();
+      downWatch = null;
+      downChain = new Set();
+      if (downRemoved || !down.isConnected) return;
+      // 共同的上層用調整後的放開對象算（放開的元件被移除了，用它原本的父元素；第十二次外部審查 P3：原本會算到 document）
+      let target: Node = to;
+      if (!captured) {
+        target = down;
+        while (!target.contains(upTarget) && target.parentNode) target = target.parentNode;
+      }
+      if (target.isConnected) fire(target, "click", x, y, 0);
+    };
+    const unpress = () => {
+      probePressed = probeButtons = false;
+      pendingCapture = captureTarget = null;
+      captureChain = new Set();
+      downWatch?.disconnect();
+      downWatch = null;
+      downChain = new Set();
     };
     // 那一點上面實際是哪個元素（蓋在上面、不收事件的標籤會被略過）；不在這個元件裡時就送給元件本身
     const hit = (e: Element, x: number, y: number) => {
@@ -893,32 +1107,32 @@ export function interactiveRuntime(boot: RuntimeBoot): void {
       const [x, y] = point(e, fx, fy);
       const t = hit(e, x, y);
       (t as HTMLElement).focus?.({ preventScroll: true });
-      fire(t, "pointerdown", x, y, 1);
-      fire(t, "mousedown", x, y, 1);
-      fire(t, "pointerup", x, y, 0);
-      fire(t, "mouseup", x, y, 0);
-      fire(t, "click", x, y, 0);
+      try {
+        press(t, x, y);
+        release(t, t, x, y);
+      } finally {
+        unpress();
+      }
     };
     const drag = async (e: Element, pts: [number, number][]) => {
       const ps = pts.map(([fx, fy]) => point(e, fx, fy));
       let [px, py] = ps[0];
-      const t0 = hit(e, px, py);
-      fire(t0, "pointerdown", px, py, 1);
-      fire(t0, "mousedown", px, py, 1);
-      for (const [x, y] of ps.slice(1)) {
-        for (let k = 1; k <= 5; k++) {
-          const ix = px + ((x - px) * k) / 5;
-          const iy = py + ((y - py) * k) / 5;
-          const t = hit(e, ix, iy);
-          fire(t, "pointermove", ix, iy, 1);
-          fire(t, "mousemove", ix, iy, 1);
-          await sleep(16);
+      const down = hit(e, px, py);
+      try {
+        press(down, px, py);
+        for (const [x, y] of ps.slice(1)) {
+          for (let k = 1; k <= 5; k++) {
+            const ix = px + ((x - px) * k) / 5;
+            const iy = py + ((y - py) * k) / 5;
+            moveTo(hit(e, ix, iy), ix, iy);
+            await sleep(16);
+          }
+          [px, py] = [x, y];
         }
-        [px, py] = [x, y];
+        release(down, hit(e, px, py), px, py);
+      } finally {
+        unpress();
       }
-      const tn = hit(e, px, py);
-      fire(tn, "pointerup", px, py, 0);
-      fire(tn, "mouseup", px, py, 0);
     };
     const nativeSet = (proto: object, el: Element, v: string) => {
       const set = Object.getOwnPropertyDescriptor(proto, "value")?.set;
