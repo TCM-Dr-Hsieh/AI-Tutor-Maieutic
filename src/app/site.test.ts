@@ -158,9 +158,11 @@ describe("官網（SPEC §17.1）", () => {
     expect(js).not.toMatch(/www\.youtube\.com\/embed/);
     const videos = tags(read("index.html"), "a").filter((t) => hasAttr(t, "data-video"));
     expect(videos.length).toBe(2);
+    // 影片都從頭播（2026-12-02 使用者：原本給的秒數是誤傳）：連結不帶 t=，也沒有 data-start
     for (const t of videos) {
-      expect(attr(t, "href")).toMatch(/^https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}(&amp;t=\d+s)?$/);
+      expect(attr(t, "href")).toMatch(/^https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}$/);
       expect(attr(t, "data-video")).toMatch(/^[\w-]{11}$/);
+      expect(hasAttr(t, "data-start"), t).toBe(false);
     }
   });
 

@@ -2618,7 +2618,7 @@ Apple 的登入規定：Google 只用來連結雲端硬碟同步，不是 App �
 - **網站本身的隱私**：
   - 載入時不連第三方：沒有分析、追蹤、cookie。
   - 字型用系統字型，不用 Google Fonts。
-  - YouTube 影片按了才載入（`youtube-nocookie.com`）；沒有 JavaScript 時，影片是連到 YouTube 的連結。
+  - YouTube 影片按了才載入（`youtube-nocookie.com`），都從頭播；沒有 JavaScript 時，影片是連到 YouTube 的連結。
   - 每一頁有 CSP 的 meta：只准連自己；子框架只准 `youtube-nocookie.com`（隱私權政策頁不准子框架）；沒有內嵌的 script、style。
   - GitHub Pages 本身的紀錄照 GitHub 的隱私聲明（隱私權政策頁寫明）。
 - **隱私權政策**照 §16.4 寫：

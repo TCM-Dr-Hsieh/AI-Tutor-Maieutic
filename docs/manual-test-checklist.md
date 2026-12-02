@@ -1,6 +1,6 @@
-# 桌面版手動檢查清單（v1.0.0，2026-11-29）
+# 桌面版手動檢查清單（v1.0.1，2026-12-02）
 
-安裝檔：`src-tauri/target/release/bundle/nsis/AI-Tutor-Maieutic_1.0.0_x64-setup.exe`（2026-12-02 02:29 打包，對應提交 `b5e6d14`；同一個資料夾有 Release 要一起上傳的 `third-party-sources.md`、`third-party-licenses.json`：打包之後從 `dist/` 複製過來，標題要寫同一個提交）
+安裝檔：`src-tauri/target/release/bundle/nsis/AI-Tutor-Maieutic_1.0.1_x64-setup.exe`（2026-12-02 11:24 打包，對應提交 `6524835`；同一個資料夾有 Release 要一起上傳的 `third-party-sources.md`、`third-party-licenses.json`：打包之後從 `dist/` 複製過來，標題要寫同一個提交）
 
 用法：照順序做，每一項打勾；不對的地方記下**項目編號、做了什麼、看到什麼**（有截圖更好）。「→」後面是應該看到的結果。標「（選做）」的是需要額外服務或比較冷門的情況，有空再測。標 🆕 的是這一版新增或改過的。
 
@@ -336,8 +336,8 @@
 先到 repo 的 Settings → Pages，把 Source 設成「GitHub Actions」（只要一次）；推送後在 repo 的 Actions 頁看「發布官網」跑完（綠色勾勾）。如果先推送、之後才改 Source，第一次會失敗：改好後到 Actions 頁選「發布官網」→「Run workflow」手動執行一次。
 
 - [ ] 27.1 電腦開 https://tcm-dr-hsieh.github.io/AI-Tutor-Maieutic/ → 首頁的梅枝、幾何圖、logo、截圖都有出來；分頁的小圖示是 logo。上面的選單（怎麼學、功能、影片…）點了跳到對應的區塊，標題不會被頂端的選單列蓋住。
-- [ ] 27.2 按「下載 Windows 版」→ 開 GitHub 的最新版 Release 頁面（現在是 v1.0.0），下面的 Assets 有 `_x64-setup.exe`。
-- [ ] 27.3 按影片的 ▶ → 在頁面裡播放（App 教學從 0:13、OpenRouter 申請從 0:26 開始）；沒按之前，影片不會載入（瀏覽器按 F12 → Network，重新整理後沒有 youtube 的請求）。
+- [ ] 27.2 按「下載 Windows 版」→ 開 GitHub 的最新版 Release 頁面（發布後是 v1.0.1），下面的 Assets 有 `_x64-setup.exe`。
+- [ ] 27.3 按影片的 ▶ → 在頁面裡播放（兩支都從頭開始）；沒按之前，影片不會載入（瀏覽器按 F12 → Network，重新整理後沒有 youtube 的請求）。
 - [ ] 27.4 手機開同一個網址 → 沒有左右捲動；選單只剩「下載」；截圖、SmartScreen 的兩張圖看得清楚；常見問題點了展開。
 - [ ] 27.5 隱私權政策（頁尾的連結，或 https://tcm-dr-hsieh.github.io/AI-Tutor-Maieutic/privacy/）→ 內容和 App 實際的行為一致（送出資料的表、資料夾位置、怎麼刪除）；手機上表格變成一張一張的小卡。（選做）在白板寫 `![t](https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png)`，切到閱讀模式 → 圖片會出現（隱私權政策「網路圖片」那一列說的就是這個）。
 - [ ] 27.6 系統改成深色模式（手機或 Windows 的「選擇您的模式：深色」）再看一次 → 變成深色，梅枝變成淺色，文字都看得清楚。
