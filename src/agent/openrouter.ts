@@ -174,6 +174,43 @@ async function postJson(cfg: LlmConfig, path: string, body: unknown, attempt = 0
   return json;
 }
 
+/**
+ * 選用參數被拒時（SPEC §16.1，v1.0.2）：對話請求帶的 parallel_tool_calls、tool_choice（指定函式）、response_format，
+ * 有的服務不接受、回 400（2026-12-02 實測：NInfer 三個都不收；LM Studio 不收後兩個）。
+ * 錯誤指名這次請求裡有的參數時才拿掉重送，照「API 網址＋模型」記在記憶體裡，之後直接不帶。
+ * tool_choice 分兩級：指定函式的先改成 auto（tool_choice_forced），auto 也被指名拒絕才整個拿掉（tool_choice）
+ */
+type OptionalParam = "parallel_tool_calls" | "tool_choice_forced" | "tool_choice" | "response_format";
+const rejectedParams = new Map<string, Set<OptionalParam>>();
+const rejectedKey = (cfg: LlmConfig, model: string) => `${cfg.baseUrl.trim().replace(/\/+$/, "")}\n${model}`;
+
+/** 照記住的被拒參數調整請求（不改原本的 body）。指定函式被拿掉時，最後加一則提醒，請模型呼叫那個工具 */
+function withoutRejected(body: Record<string, unknown>, rejected: Set<OptionalParam>): Record<string, unknown> {
+  if (!rejected.size) return body;
+  const out = { ...body };
+  if (rejected.has("parallel_tool_calls")) delete out.parallel_tool_calls;
+  if (rejected.has("response_format")) delete out.response_format;
+  const choice = out.tool_choice;
+  const forced = choice && typeof choice === "object" ? (choice as { function?: { name?: unknown } }).function?.name : undefined;
+  if (rejected.has("tool_choice") || (choice && typeof choice === "object" && rejected.has("tool_choice_forced"))) {
+    if (rejected.has("tool_choice")) delete out.tool_choice;
+    else out.tool_choice = "auto";
+    if (typeof forced === "string" && forced) out.messages = [...((out.messages ?? []) as ChatMsg[]), { role: "user", content: `請現在呼叫 ${forced} 工具。` }];
+  }
+  return out;
+}
+
+/** 這次是不是某個選用參數被拒：400 或 422，而且錯誤寫了這次請求裡有的參數名稱（沒指名的不猜） */
+function rejectedParam(e: unknown, req: Record<string, unknown>): OptionalParam | undefined {
+  if (!(e instanceof LlmError) || (e.status !== 400 && e.status !== 422)) return undefined;
+  for (const p of ["parallel_tool_calls", "tool_choice", "response_format"] as const) {
+    if (req[p] === undefined || !e.message.includes(p)) continue;
+    if (p === "tool_choice") return req.tool_choice !== null && typeof req.tool_choice === "object" ? "tool_choice_forced" : "tool_choice";
+    return p;
+  }
+  return undefined;
+}
+
 /** 正在查的模型清單：同時送出的請求（例如評分時紅筆與涵蓋度一起跑）等同一次查詢（subagent P2） */
 const capsPending = new Map<string, Promise<ModelCaps | undefined>>();
 
@@ -203,7 +240,23 @@ export async function chatCompletion(cfg: LlmConfig, body: Record<string, unknow
   const caps = auto ? await capsOnce(cfg, String(body.model ?? "")) : undefined;
   let max = auto ? outputTokens(cfg.maxTokens, cfg.contextLimit, caps?.contextLength, caps?.maxOutput) : Number(body.max_tokens);
   if (auto && caps?.contextLength) max = Math.max(1, Math.min(max, roomForOutput(caps.contextLength, (body.messages ?? []) as ChatMsg[], body.tools)));
-  const json = await postJson(cfg, "/chat/completions", auto ? { ...body, max_tokens: max } : body);
+  const full = auto ? { ...body, max_tokens: max } : body;
+  // 選用參數被拒時拿掉重送，並記住這個網址＋模型（SPEC §16.1，v1.0.2）
+  const key = rejectedKey(cfg, String(body.model ?? ""));
+  let json: Record<string, unknown>;
+  for (let tries = 0; ; tries++) {
+    const rejected = rejectedParams.get(key) ?? new Set<OptionalParam>();
+    const req = withoutRejected(full, rejected);
+    try {
+      json = await postJson(cfg, "/chat/completions", req);
+      break;
+    } catch (e) {
+      const p = rejectedParam(e, req);
+      if (!p || rejected.has(p) || tries >= 4) throw e;
+      // 和當下記住的合併：同時送出的請求（家教、總導師）各自學到的不互相蓋掉（子 agent 複查 P3）
+      rejectedParams.set(key, new Set([...(rejectedParams.get(key) ?? []), p]));
+    }
+  }
   const choice = (json.choices as Array<Record<string, unknown>> | undefined)?.[0];
   if (!choice) throw new LlmError("API 回傳沒有任何結果");
   const message = (choice.message ?? {}) as CompletionResult["message"];

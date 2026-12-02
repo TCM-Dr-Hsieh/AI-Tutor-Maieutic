@@ -12,7 +12,7 @@
 import { LlmError, chatCompletion, ensureActive, modelCapabilities, type ChatMsg, type CompletionResult, type ContentPart, type LlmConfig, type ModelCaps, type ToolCall } from "./openrouter";
 import { charsWithinTokens, effectiveLimit, estimateMessages, estimateTokens, historyKeep, needsCacheMarkers, outputTokens, trimToolResults, withCacheMarkers, type StepRecord } from "./context";
 import { jsonProtocolAddendum, problemContextText, systemPrompt, turnMessageText, type ProblemContext } from "./prompt";
-import { executeTool, toolsForMode, type AgentMode, type ToolOptions, type ToolOutcome, type TurnState, type WhiteboardHost } from "./tools";
+import { executeTool, STALE_BOARD_SUMMARY, toolsForMode, type AgentMode, type ToolOptions, type ToolOutcome, type TurnState, type WhiteboardHost } from "./tools";
 import { fillLimits, type RoundLimits } from "./roundLimits";
 import { numberLines } from "../lib/lineOps";
 import { scratchpadForPrompt } from "../session/scratchpad";
@@ -374,6 +374,11 @@ function parseArgs(raw: string): Record<string, unknown> {
   }
 }
 
+/** 這一輪有改白板的呼叫因為行號過時沒執行、之後也沒補做：回覆後面加一句（SPEC §16.1） */
+function withStaleNote(text: string, unfixed: boolean): string {
+  return unfixed ? `${text}\n\n（有一處白板的修改沒有完成，可以再請我改一次。）` : text;
+}
+
 function brief(s: string, n = 400): string {
   return s.length > n ? `${s.slice(0, n)}…` : s;
 }
@@ -428,6 +433,8 @@ class TurnWindow {
     const tail: ChatMsg[] = trailer ? [{ role: "user", content: trailer }] : [];
     const est = (this.lastPrompt != null ? this.lastPrompt + estimateMessages(this.msgs, this.sentAt) : estimateMessages(this.msgs)) + estimateMessages(tail);
     const { trimmed } = trimToolResults(this.msgs, this.records, est, this.limit);
+    // 這次就送出了：附了指引全文的之後照一般的規則修剪（SPEC §12.10）
+    for (const r of this.records) r.holdUntilSent = false;
     this.sentAt = this.msgs.length;
     // 快取標記：最後一個標記在塗鴉牆與白板前面（它們每一步都可能變）
     const body = this.cache ? withCacheMarkers(this.msgs, [0, 1, this.historyEnd, this.msgs.length - 1]) : this.msgs;
@@ -445,8 +452,9 @@ class TurnWindow {
     return `（上下文 ${usage.prompt_tokens.toLocaleString()} tokens${cached ? `，快取命中 ${cached.toLocaleString()}` : ""}）`;
   }
 
-  record(label: string, step?: number, media = false): void {
-    this.records.push({ index: this.msgs.length - 1, label, step, media });
+  /** hold：附了指引全文，下一次送出前不修剪 */
+  record(label: string, step?: number, media = false, hold = false): void {
+    this.records.push({ index: this.msgs.length - 1, label, step, media, ...(hold ? { holdUntilSent: true } : {}) });
   }
 }
 
@@ -526,12 +534,21 @@ async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<T
   const { startBoard } = ctx;
   const messages = baseMessages(opts, systemFor(opts), supportsImages, startBoard, ctx.plan);
   const win = new TurnWindow(messages, ctx.limit, ctx.cache);
-  // 工具指引載入了沒有：照這一輪實際要送的訊息找（被修剪掉的工具結果找不到；SPEC §12.10）
-  turn.hasInContext = (text) => messagesContain(messages, text);
+  // 工具指引載入了沒有：照這一步實際送出的訊息找（被修剪掉的工具結果找不到；SPEC §12.10）。
+  // 不看之後接上的工具結果：同一個回應裡先讀指引、再呼叫要指引的工具時，模型寫那個呼叫時還沒看到指引
+  // （v1.0.2 另一個 AI 第一次審查 P2），這一步才拿到的指引從下一步起才算
+  let sent: ChatMsg[] = messages;
+  turn.hasInContext = (text) => messagesContain(sent, text);
   let pad = opts.scratchpad ?? "";
+  // 有改白板的呼叫因為行號過時沒執行、之後還沒有一步改白板成功（記到這一輪結束；另一個 AI 第一次審查 P3）
+  let staleUnfixed = false;
   for (let step = 1; step <= opts.maxSteps; step++) {
     const last = step === opts.maxSteps;
+    // 這一步還沒改過白板（同一步後面改白板的呼叫要看這個，SPEC §16.1）；這一步還沒附過指引（SPEC §12.10）
+    turn.boardChangedInStep = false;
+    turn.guidesInStep = new Set();
     const prepared = win.prepare(trailerText(opts, pad, startBoard));
+    sent = [...prepared.messages];
     noteTrim(push, step, prepared.trimmed);
     const res = await chatCompletion(opts.llm, {
       model: opts.model,
@@ -550,9 +567,9 @@ async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<T
     if (msg.reasoning) push({ kind: "thinking", title: `第 ${step} 步・思考`, detail: brief(msg.reasoning, 1500) });
     const calls: ToolCall[] = msg.tool_calls ?? [];
     if (calls.length === 0) {
-      // 模型直接回文字：視為 reply
+      // 模型直接回文字：視為 reply（之前有修改沒補做的，一樣加那一句；另一個 AI 第二次審查 P3）
       const text = (msg.content ?? "").trim();
-      if (text) return { text, steps: step };
+      if (text) return { text: withStaleNote(text, staleUnfixed), steps: step };
       messages.push({ role: "user", content: "請用工具繼續；要回覆學生時呼叫 reply。" });
       continue;
     }
@@ -561,6 +578,9 @@ async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<T
     const followUpImages: Array<{ label: string; dataUrl: string }> = [];
     const followUpVideos: Array<{ label: string; dataUrl: string }> = [];
     let replyText: string | null = null;
+    // 這一步有改白板的呼叫因為行號過時沒執行；這一步有改白板成功（SPEC §16.1）
+    let staleBlocked = false;
+    let changedInStep = false;
     for (const call of calls) {
       const args = parseArgs(call.function.arguments);
       let outcome: ToolOutcome;
@@ -573,17 +593,30 @@ async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<T
         ensureActive(opts.llm); // 已停止：收到的工具呼叫不再執行
         outcome = await executeTool(call.function.name, args, opts.host, turn);
         ensureActive(opts.llm);
+        if (outcome.modified) turn.boardChangedInStep = changedInStep = true;
+        if (outcome.summary === STALE_BOARD_SUMMARY) staleBlocked = true;
       }
       if (outcome.ok && call.function.name !== "reply") actions.push(outcome.summary);
       push({ kind: outcome.ok ? "observation" : "error", title: outcome.summary, detail: brief(outcome.content, 1500) });
       messages.push({ role: "tool", tool_call_id: call.id, name: call.function.name, content: outcome.content });
-      if (call.function.name !== "reply") win.record(`第 ${step} 步 ${outcome.summary}`, step);
+      if (call.function.name !== "reply") win.record(`第 ${step} 步 ${outcome.summary}`, step, false, !!outcome.guideAttached);
       if (outcome.scratchpad != null) pad = outcome.scratchpad;
       if (outcome.images && supportsImages) followUpImages.push(...outcome.images);
       if (outcome.videos) followUpVideos.push(...outcome.videos);
       if (outcome.reply) replyText = outcome.reply;
     }
-    if (replyText) return { text: replyText, steps: step };
+    // 整步跑完才更新「有修改沒補做」：這一步有新擋下的優先記著；沒有擋下、又有改白板成功，當成補做了
+    // （另一個 AI 第二次審查 P3：原本逐個呼叫更新，「補做 C、擋下 D、重裁成功」時重裁把 D 清掉了）
+    if (staleBlocked) staleUnfixed = true;
+    else if (changedInStep) staleUnfixed = false;
+    if (replyText && staleBlocked && !last) {
+      // 回覆和被擋下的呼叫是同時寫的，可能說「都改好了」：先不給學生，請 AI 照最新的白板改完再回覆（子 agent 第二輪 P3）
+      messages.push({ role: "user", content: "剛才的回覆還沒有送給學生：這一步有一個改白板的呼叫沒有執行（行號變了）。請照最新的白板把它改完，再呼叫 reply 回覆學生。" });
+      // 步驟紀錄裡上面那個 reply 寫的是「回覆學生」：補一行，看紀錄的人才知道它沒有送出（子 agent 第三輪）
+      push({ kind: "observation", title: "這次的回覆沒有送出：有一個改白板的呼叫沒執行，請 AI 改完再回覆" });
+    } else if (replyText) {
+      return { text: withStaleNote(replyText, staleUnfixed), steps: step };
+    }
     if (followUpImages.length || followUpVideos.length) {
       messages.push({ role: "user", content: [{ type: "text", text: "【工具產生的圖片與影片】" }, ...imageParts(followUpImages), ...videoParts(followUpVideos)] });
       win.record(`第 ${step} 步產生的圖片`, step, true);
@@ -632,6 +665,8 @@ async function runJson(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<Tur
   turn.hasInContext = (text) => messagesContain(messages, text);
   let pad = opts.scratchpad ?? "";
   for (let step = 1; step <= opts.maxSteps; step++) {
+    // 這一步還沒附過指引（不清的話，指引被修剪掉之後會被當成「這一步已經附上」而不再附全文；SPEC §12.10）
+    turn.guidesInStep = new Set();
     if (step === opts.maxSteps) messages.push({ role: "user", content: "這是最後一步，請輸出 action = reply。" });
     const prepared = win.prepare(trailerText(opts, pad, startBoard));
     noteTrim(push, step, prepared.trimmed);
@@ -667,7 +702,7 @@ async function runJson(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<Tur
     if (outcome.images && supportsImages) parts.push(...imageParts(outcome.images));
     if (outcome.videos) parts.push(...videoParts(outcome.videos));
     messages.push({ role: "user", content: parts });
-    win.record(`第 ${step} 步 ${outcome.summary}`, step);
+    win.record(`第 ${step} 步 ${outcome.summary}`, step, false, !!outcome.guideAttached);
     if (outcome.scratchpad != null) pad = outcome.scratchpad;
   }
   return { text: "（這一輪的步驟用完了，我先停在這裡。你可以再問我一次。）", steps: opts.maxSteps, exhausted: true };

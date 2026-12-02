@@ -185,6 +185,8 @@ export interface ToolOutcome {
   modified?: boolean;
   /** 塗鴉牆的新內容（update_scratchpad；只給 agent 迴圈附在最後，不進步驟紀錄） */
   scratchpad?: string;
+  /** 附了指引全文：送給模型一次之前不修剪（SPEC §12.10；另一個 AI 第三次審查 P2） */
+  guideAttached?: boolean;
 }
 
 /** 依學習包與設定提供的工具 */
@@ -252,6 +254,16 @@ export interface TurnState extends ToolOptions {
   hasInContext?: (text: string) => boolean;
   /** 這一輪工具送過哪些指引（read_tool_guide、被擋時附上的）；配合 hasInContext 判斷指引在不在（SPEC §12.10） */
   guidesDelivered?: Set<string>;
+  /**
+   * 這一步（同一個回應裡的工具呼叫）已經改過白板了：後面改白板的呼叫不執行（行號是舊的）。
+   * 每一步開始時由 loop 清掉（SPEC §16.1「選用參數被拒時」，v1.0.2 子 agent 複查 P2）
+   */
+  boardChangedInStep?: boolean;
+  /**
+   * 這一步已經附上全文的指引（read_tool_guide、被擋時附上的）。這一步才拿到的指引從下一步起才算（SPEC §12.10），
+   * 同一步後面再被擋或再讀時不再附一次全文。每一步開始時由 loop 清掉（v1.0.2 另一個 AI 第二次審查 P3）
+   */
+  guidesInStep?: Set<string>;
 }
 
 /** 嚴格模式審查的模式與工具（從講義插入的圖是原始教材，不審查） */
@@ -266,6 +278,8 @@ export const MAX_RECROPS = 2;
 const MAX_REVIEW_REJECTS = 3;
 
 const MAX_STEP_EDITS = 2;
+/** 同一步前面已經改了白板、這個呼叫沒有執行時的摘要（loop 靠它知道這一步有呼叫被擋；SPEC §16.1） */
+export const STALE_BOARD_SUMMARY = "未執行：白板剛被這一步改過";
 /**
  * 每一輪畫圖、AI 產圖、動畫的次數上限在 turn.limits（設定「🖼 圖片與動畫」，roundLimits.ts）：
  * 避免 agent 為了完美一直重畫、學生等太久；AI 產圖要花錢，和本機畫的圖形分開算（2026-11-26 使用者定案）
@@ -979,6 +993,39 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
       if (errors.length) return { ok: false, content: `錯誤：旁白（narration）的格式不對，這次沒有畫、不算次數：\n- ${errors.join("\n- ")}`, summary: "畫圖失敗：旁白格式" };
     }
   }
+  const modifies =
+    !recropThisTurn(name, args, turn) &&
+    (name === "edit_whiteboard" ||
+    name === "insert_result" ||
+    name === "annotate_image" || // 會用新版本取代白板上的圖
+    name === "edit_image" ||
+    name === "insert_lecture_image" ||
+    name === "insert_chat_image" ||
+    name === "insert_video" ||
+    name === "make_interactive" ||
+    name === "insert_image_region" || // 2026-11-25 程式複查：原本漏了，「一步一步」「教我下一段」第三次裁圖照樣插入
+    name === "insert_pdf_pages" || // 整批算一次
+    ((name === "draw_figure" || name === "draw_chem" || name === "generate_image") && (args.insert_before_line != null || args.replace_path != null)));
+  // 下面兩個擋下的都沒有執行，放在算每輪次數之前：不扣次數（v1.0.2 子 agent 第二輪 P3：原本被擋下的照樣扣一次）
+  if (modifies && STEPWISE_MODES.includes(turn.mode) && turn.boardEdits >= MAX_STEP_EDITS) {
+    return {
+      ok: false,
+      content:
+        turn.mode === "teach"
+          ? "錯誤：這一輪已經教完一個概念了。不要再往下教，請用 reply 說明重點，並問學生一個確認理解的問題。"
+          : "錯誤：「一步一步」模式下，這一輪已經寫好一個步驟了。不要再往下解，請用 reply 說明這一步的思路，並請學生試著寫下一步。",
+      summary: turn.mode === "teach" ? "拒絕：本輪已教完一個概念" : "拒絕：本輪已寫完一步",
+    };
+  }
+  // 同一步前面的工具已經改了白板：模型在同一個回應裡看不到新的行號，照舊的行號改會改錯行（SPEC §16.1；
+  // v1.0.2 拿掉 parallel_tool_calls 的服務、本來就不理它的服務，一個回應可能有好幾個改白板的呼叫）
+  if (modifies && turn.boardChangedInStep) {
+    return {
+      ok: false,
+      content: "錯誤：這一步前面的工具已經改了白板，行號變了，這個呼叫沒有執行。請看最新的白板（附行號）再改一次。",
+      summary: STALE_BOARD_SUMMARY,
+    };
+  }
   // 三個上限分開算：動畫只算動畫、AI 產圖只算產圖、其他畫圖類算畫圖（2026-11-26 使用者定案）
   const limits = turn.limits ?? DEFAULT_ROUND_LIMITS;
   const animated = name === "draw_figure" && isAnimatedSpec(specArg(args.spec));
@@ -1025,29 +1072,6 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
         summary: "拒絕：本輪 Python 次數已達上限",
       };
     }
-  }
-  const modifies =
-    !recropThisTurn(name, args, turn) &&
-    (name === "edit_whiteboard" ||
-    name === "insert_result" ||
-    name === "annotate_image" || // 會用新版本取代白板上的圖
-    name === "edit_image" ||
-    name === "insert_lecture_image" ||
-    name === "insert_chat_image" ||
-    name === "insert_video" ||
-    name === "make_interactive" ||
-    name === "insert_image_region" || // 2026-11-25 程式複查：原本漏了，「一步一步」「教我下一段」第三次裁圖照樣插入
-    name === "insert_pdf_pages" || // 整批算一次
-    ((name === "draw_figure" || name === "draw_chem" || name === "generate_image") && (args.insert_before_line != null || args.replace_path != null)));
-  if (modifies && STEPWISE_MODES.includes(turn.mode) && turn.boardEdits >= MAX_STEP_EDITS) {
-    return {
-      ok: false,
-      content:
-        turn.mode === "teach"
-          ? "錯誤：這一輪已經教完一個概念了。不要再往下教，請用 reply 說明重點，並問學生一個確認理解的問題。"
-          : "錯誤：「一步一步」模式下，這一輪已經寫好一個步驟了。不要再往下解，請用 reply 說明這一步的思路，並請學生試著寫下一步。",
-      summary: turn.mode === "teach" ? "拒絕：本輪已教完一個概念" : "拒絕：本輪已寫完一步",
-    };
   }
   if (turn.extra?.some((t) => t.function.name === name) && host.extraTools) return host.extraTools.run(name, args);
   // 嚴格模式：寫上白板前先審查（SPEC §12.4）
@@ -1367,14 +1391,24 @@ function guideStatus(name: string, host: WhiteboardHost, turn: TurnState): strin
 
 /** 缺指引：這次不畫（不執行）、不算次數，附上所有缺的指引 */
 function guidesFirst(tool: string, missing: string[], host: WhiteboardHost, args: Record<string, unknown>, turn: TurnState): ToolOutcome {
-  for (const g of missing) (turn.guidesDelivered ??= new Set()).add(g);
-  const titles = missing.map((g) => `「${GUIDES[g].title}」`).join("");
+  // 這一步已經附上全文的不再附（同一個回應裡讀指引、又連續呼叫好幾次；另一個 AI 第二次審查 P3）
+  const shown = missing.filter((g) => turn.guidesInStep?.has(g));
+  const attach = missing.filter((g) => !turn.guidesInStep?.has(g));
+  for (const g of attach) {
+    (turn.guidesDelivered ??= new Set()).add(g);
+    (turn.guidesInStep ??= new Set()).add(g);
+  }
+  const titlesOf = (gs: string[]) => gs.map((g) => `「${GUIDES[g].title}」`).join("");
   const verb = tool === "run_python" ? "執行" : "畫";
   const features = tool === "draw_figure" && missing.includes("figure") ? `（用到的進階功能：${advancedFeatures(specArg(args.spec)).join("、")}）` : "";
+  const parts: string[] = [];
+  if (attach.length) parts.push(`這一輪還沒有讀${titlesOf(attach)}，這次沒有${verb}、不算次數${features}。指引在下面，請照著寫好再呼叫 ${tool}。\n\n${attach.map((g) => guideText(g, guideStatus(g, host, turn))).join("\n\n")}`);
+  if (shown.length) parts.push(`${titlesOf(shown)}這一步上面已經附上，寫這次呼叫時還沒看到：這次沒有${verb}、不算次數${attach.length ? "" : features}。請看過指引、照著寫好再呼叫 ${tool}。`);
   return {
     ok: false,
-    content: `這一輪還沒有讀${titles}，這次沒有${verb}、不算次數${features}。指引在下面，請照著寫好再呼叫 ${tool}。\n\n${missing.map((g) => guideText(g, guideStatus(g, host, turn))).join("\n\n")}`,
-    summary: `載入指引：${missing.map((g) => GUIDES[g].title).join("、")}`,
+    content: parts.join("\n\n"),
+    summary: attach.length ? `載入指引：${attach.map((g) => GUIDES[g].title).join("、")}` : `等看過指引：${shown.map((g) => GUIDES[g].title).join("、")}`,
+    guideAttached: attach.length > 0,
   };
 }
 
@@ -1385,13 +1419,17 @@ function readToolGuide(args: Record<string, unknown>, host: WhiteboardHost, turn
   const unknown = names.filter((n) => !GUIDES[n]);
   const known = names.filter((n) => GUIDES[n]);
   if (!known.length) return { ok: false, content: `錯誤：沒有這個指引${unknown.length ? `「${unknown.join("」「")}」` : ""}。可以讀的：${Object.keys(GUIDES).join("、")}`, summary: "讀指引失敗" };
+  let attached = false;
   const parts = known.map((n) => {
     if (turn.hasInContext && guideLoaded(n, turn.hasInContext, turn.guidesDelivered)) return `「${GUIDES[n].title}」已經在上面（這一輪的上下文裡），不用再讀。`;
+    if (turn.guidesInStep?.has(n)) return `「${GUIDES[n].title}」這一步上面已經附上，不用再讀。`;
     (turn.guidesDelivered ??= new Set()).add(n);
+    (turn.guidesInStep ??= new Set()).add(n);
+    attached = true;
     return guideText(n, guideStatus(n, host, turn));
   });
   if (unknown.length) parts.push(`沒有這個指引：「${unknown.join("」「")}」。`);
-  return { ok: true, content: parts.join("\n\n"), summary: `讀指引：${known.map((n) => GUIDES[n].title).join("、")}` };
+  return { ok: true, content: parts.join("\n\n"), summary: `讀指引：${known.map((n) => GUIDES[n].title).join("、")}`, guideAttached: attached };
 }
 
 /** draw_figure 的 spec 參數（可能是 JSON 字串）；不是物件回傳 undefined */

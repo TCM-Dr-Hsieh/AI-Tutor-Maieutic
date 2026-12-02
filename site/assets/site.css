@@ -873,6 +873,16 @@ blockquote,
   margin: 4px 0 6px;
 }
 
+.install .substeps {
+  margin: 0 0 0.6em;
+  padding-left: 1.4em;
+  color: var(--ink-2);
+}
+
+.install .substeps li + li {
+  margin-top: 0.2em;
+}
+
 .install p {
   color: var(--ink-2);
   margin: 0 0 0.6em;

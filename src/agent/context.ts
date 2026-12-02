@@ -128,6 +128,12 @@ export interface StepRecord {
   step?: number;
   /** 工具產生的圖片與影片（原生工具協定另外放一則訊息），跟著同一步的工具結果保留 */
   media?: boolean;
+  /**
+   * 附了指引全文、還沒送給模型過：這次送出前不修剪，送出之後照一般的規則（SPEC §12.10）。
+   * 同一步「讀指引＋好幾次 run_python」時全文只附在第一筆，不在最近兩筆裡；被裁掉的話模型從沒看過指引，
+   * 下一步又被擋、又附在第一筆，可能整輪都執行不到（另一個 AI 第三次審查 P2）
+   */
+  holdUntilSent?: boolean;
 }
 
 /**
@@ -143,7 +149,7 @@ export function trimToolResults(msgs: ChatMsg[], records: StepRecord[], estimate
   let trimmed = 0;
   for (const r of records) {
     if (est <= limit * 0.5) break;
-    if (r.trimmed || keep.has(r.index)) continue;
+    if (r.trimmed || r.holdUntilSent || keep.has(r.index)) continue;
     const m = msgs[r.index];
     const before = estimateMessage(m);
     m.content = `（${r.label}：結果已省略以節省空間；需要時再執行一次）`;

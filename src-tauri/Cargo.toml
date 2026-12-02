@@ -1,6 +1,6 @@
 [package]
 name = "ai-tutor-maieutic"
-version = "1.0.1"
+version = "1.0.2"
 description = "AI-Tutor-Maieutic：通用的 AI 個別指導學習 App"
 authors = ["TCM-Dr-Hsieh (Hong-Wen Hsieh)"]
 license = "GPL-3.0-only"

@@ -166,6 +166,19 @@ describe("官網（SPEC §17.1）", () => {
     }
   });
 
+  it("安裝說明有 Edge 下載時「不常下載」的處理（保留 → 顯示更多 → 仍要保留），而且排在執行安裝檔之前", () => {
+    const html = read("index.html");
+    // 安裝步驟到下面「比對 SHA-256」的 <details> 為止（步驟裡有巢狀的 <ol>，不能找第一個 </ol>）
+    const start = html.indexOf('<ol class="install">');
+    const install = html.slice(start, html.indexOf("<details>", start));
+    for (const word of ["Edge", "不常下載", "「保留」", "「顯示更多」", "「仍要保留」", "Chrome"]) expect(install, word).toContain(word);
+    expect(install.indexOf("不常下載")).toBeLessThan(install.indexOf("執行安裝檔"));
+    // 不說得太肯定：提示不是掃毒結果，也不保證檔案沒問題；保留前先確認來源，可以比對 SHA-256（另一個 AI 第三次審查 P3）
+    const edge = install.slice(0, install.indexOf("執行安裝檔"));
+    for (const word of ["下載按鈕", "Release", "SHA-256"]) expect(edge, word).toContain(word);
+    expect(html).not.toContain("不是檔案有問題");
+  });
+
   it("圖片都有替代文字（裝飾用的寫空字串）與寬高", () => {
     const bad: string[] = [];
     for (const p of pages) {
