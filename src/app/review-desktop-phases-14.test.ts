@@ -18,9 +18,9 @@ describe("Q102 外層網址的時間參數留空", () => {
   });
 
   it("本機影片：空白的 #t= 一樣不算；#t=0、只寫結束的 #t=,20 照原值", async () => {
-    expect(await out("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=)")).toBe("[🎬 選段（0:05–0:20）](media/real.mp4#t=5,20)");
-    expect(await out("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=0)")).toBe("[🎬 選段（0:05–0:20）](media/real.mp4)");
-    expect(await out("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=,20)")).toBe("[🎬 選段（0:05–0:20）](media/real.mp4#t=0,20)");
+    expect(await out("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=)")).toBe("[🎬 選段（0:05–0:20）](real.mp4#t=5,20)");
+    expect(await out("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=0)")).toBe("[🎬 選段（0:05–0:20）](real.mp4)");
+    expect(await out("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=,20)")).toBe("[🎬 選段（0:05–0:20）](real.mp4#t=0,20)");
   });
 
   it("hasOwnTime：讀得出秒數才算（0 也算）", () => {

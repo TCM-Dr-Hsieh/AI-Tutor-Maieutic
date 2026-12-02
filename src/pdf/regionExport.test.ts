@@ -160,16 +160,16 @@ describe("匯出：白板上的 PDF", () => {
   const figures = { "figures/p.svg": page };
   const names = { "documents/a.pdf": "講義[1].pdf" };
 
-  it("PDF 頁面的圖下面加一行原頁的連結；連到 PDF 的連結改成匯出後的 pdf/<原本的檔名>（帶頁碼）；PDF 複製一次", async () => {
+  it("PDF 頁面的圖下面加一行原頁的連結；連到 PDF 的連結改成匯出後的 <原本的檔名>（帶頁碼）；PDF 複製一次", async () => {
     const r = await transformNote("![講義 第 3 頁](figures/p.svg)\n\n[📄 第 1 頁](documents/a.pdf#page=1) 和 [整份](documents/a.pdf)", figures, renderer, media, { pdfNames: names });
-    expect(r.text.split("\n")).toEqual(["![講義 第 3 頁](images/p.png)", "", "[📄 講義\\[1\\].pdf 第 3 頁](pdf/%E8%AC%9B%E7%BE%A9%5B1%5D.pdf#page=3)", "", "[📄 第 1 頁](pdf/%E8%AC%9B%E7%BE%A9%5B1%5D.pdf#page=1) 和 [整份](pdf/%E8%AC%9B%E7%BE%A9%5B1%5D.pdf)"]);
-    expect(r.pdfs).toEqual([{ from: "documents/a.pdf", to: "pdf/講義[1].pdf" }]);
+    expect(r.text.split("\n")).toEqual(["![講義 第 3 頁](p.png)", "", "[📄 講義\\[1\\].pdf 第 3 頁](講義%5B1%5D.pdf#page=3)", "", "[📄 第 1 頁](講義%5B1%5D.pdf#page=1) 和 [整份](講義%5B1%5D.pdf)"]);
+    expect(r.pdfs).toEqual([{ from: "documents/a.pdf", to: "講義[1].pdf" }]);
   });
 
   it("給 Obsidian 用：路徑不編碼、用 <./…> 包起來（點了在 PDF 檢視器打開那一頁），檔名去掉 [ ]", async () => {
     const r = await transformNote("![講義 第 3 頁](figures/p.svg)\n[看](documents/a.pdf#page=2)", figures, renderer, media, { obsidian: true, pdfNames: names });
-    expect(r.text).toContain("](<./pdf/講義 1.pdf#page=3>)");
-    expect(r.text).toContain("[看](<./pdf/講義 1.pdf#page=2>)");
+    expect(r.text).toContain("](<./講義 1.pdf#page=3>)");
+    expect(r.text).toContain("[看](<./講義 1.pdf#page=2>)");
   });
 
   it("PDF 不見了：連結照留、列進找不到的；不在獨立一行的頁面圖（清單、表格裡）不加連結；後面影片的位置照實際的行算", async () => {
@@ -177,7 +177,7 @@ describe("匯出：白板上的 PDF", () => {
     expect(gone.text).toBe("[看](documents/b.pdf#page=2)");
     expect(gone.missing).toEqual(["documents/b.pdf"]);
     const inList = await transformNote("- ![p](figures/p.svg)", figures, renderer, media);
-    expect(inList.text).toBe("- ![p](images/p.png)");
+    expect(inList.text).toBe("- ![p](p.png)");
     const withVideo = await transformNote("![p](figures/p.svg)\n![影片](media/v.mp4)", figures, renderer, media);
     const lines = withVideo.text.split("\n");
     const use = withVideo.videos[0].uses[0];

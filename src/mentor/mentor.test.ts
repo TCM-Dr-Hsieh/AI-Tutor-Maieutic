@@ -174,7 +174,7 @@ describe("使用教學", () => {
 });
 
 describe("匯出總導師的對話", () => {
-  it("白板寫成 note.md；完整版加上對話；空的對話不匯出", async () => {
+  it("白板寫成「對話名.md」；完整版加上 AI 對話；空的對話不匯出", async () => {
     const { collectConversation } = await import("./export");
     const { exportMarkdown } = await import("../export/run");
     const { loadConversation, saveConversation } = await import("./store");
@@ -195,7 +195,8 @@ describe("匯出總導師的對話", () => {
       sink: { begin: async (n) => n, write: async (p, d) => void files.set(p, d), finish: async () => ({ location: "mem" }) },
       renderer: { svgToPng: async () => null, blockSvg: async () => null },
     });
-    expect(String(files.get("國中數學 完整分析 11 18/note.md") ?? files.get(`${[...files.keys()].find((k) => k.endsWith("/note.md"))}`))).toContain("# 報告");
-    expect([...files.keys()].some((k) => k.endsWith("/chat.md"))).toBe(true);
+    // 一個對話一個 md（對話名）；完整版加 AI 對話、評分紀錄（SPEC §14.2）
+    expect(String(files.get("國中數學 完整分析 11 18.md"))).toContain("# 報告");
+    expect(files.has("國中數學 完整分析 11 18 AI 對話.md")).toBe(true);
   });
 });

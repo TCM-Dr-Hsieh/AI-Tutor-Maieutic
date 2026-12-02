@@ -3,24 +3,26 @@
 /**
  * 一刷 → Markdown 檔案（SPEC §14.2）。不需要瀏覽器：畫圖的部分由呼叫端提供（ExportRenderer）。
  *
- * - 白板上的圖檔 figures/x.svg → images/x.png（原始 SVG 放 images/_source/x.svg，含可重新編輯的資料）
- * - ```mermaid、```smiles、```reaction 區塊 → images/block-N.png，原始碼存在 images/_source/block-N.<語言>，
+ * 檔案都平放在這一刷的 assets 資料夾（opts.assets，例如「第 1 刷.assets」；2026-12-02 使用者定案），
+ * 下面寫的檔名都在那個資料夾裡；名稱撞到（不分大小寫）時加「（2）」。
+ * - 白板上的圖檔 figures/x.svg → x.png（原始 SVG x.svg 放在旁邊，含可重新編輯的資料；顯示用的本來就是 SVG 時只放 x.svg）
+ * - ```mermaid、```smiles、```reaction 區塊 → block-N.png，原始碼存在 block-N.<語言>，
  *   並在圖片後面用 HTML 註解註明（原始碼常含「-->」，不能直接放進 HTML 註解）
  * - 數學式、化學方程式保留 $...$ 原文
  * - PNG 畫不出來時（例如圖裡有網頁元素），改用 SVG
- * - 影片（SPEC §9.2）：本機影片複製到 media/，白板上換成截圖（images/video-N.png）連到影片檔（帶 #t=開始,結束）；
+ * - 影片（SPEC §9.2）：本機影片複製到 assets（原本的檔名），白板上換成截圖（video-N.png）連到影片檔（帶 #t=開始,結束）；
  *   截不到圖時用文字連結。線上影片換成連結（網址帶開始時間）
  * - 圖檔與影片和白板顯示時一樣：不在程式碼裡的都算，不限整行（引文、清單、表格、句子中間、參照式；Q67、Q71、Q72），
  *   位置由 markdown-it 記下（Q79、Q80）；連到這一刷圖檔、影片的連結改成匯出後的檔案（Q78）
- * - 「給 Obsidian 用」（SPEC §14.2，2026-11-21）：本機影片寫成 Obsidian 的嵌入 ![[./media/原檔名.mp4]]（直接播放，不截圖；
- *   Obsidian 不支援起訖時間，在後面寫「只播 0:30–0:45」）；連到影片的連結用不編碼的 <./路徑>；對話附件用 [[./appendix/原檔名|名稱]]。
+ * - 「給 Obsidian 用」（SPEC §14.2，2026-11-21）：本機影片寫成 Obsidian 的嵌入 ![[./第 1 刷.assets/原檔名.mp4]]（直接播放，不截圖；
+ *   Obsidian 不支援起訖時間，在後面寫「只播 0:30–0:45」）；連到影片的連結用不編碼的 <./路徑>；對話附件用 [[./第 1 刷.assets/原檔名|名稱]]。
  *   路徑一律以 ./ 開頭：指向筆記旁的資料夾（不加的話 Obsidian 可能找到 Vault 根目錄的同名檔；審查第 1 輪）；
- *   白板圖檔、原始 SVG 的連結、工具圖也一樣（審查第 2 輪），寫法照標準 Markdown。
+ *   白板圖檔、原始 SVG 的連結、工具圖也一樣（審查第 2 輪），寫法照標準 Markdown，路徑用 <…> 包起來（assets 資料夾的名稱有空白）。
  *   檔名去掉 Obsidian 連結不能用的 [ ] # ^ |
- * - 白板上的 PDF（SPEC §11.5）：連到 PDF（documents/、attachments/ 的 .pdf，可以帶 #page=n）的連結改成匯出後的 pdf/<原本的檔名>；
+ * - 白板上的 PDF（SPEC §11.5）：連到 PDF（documents/、attachments/ 的 .pdf，可以帶 #page=n）的連結改成匯出後的 <原本的檔名>；
  *   PDF 頁面的圖（整行只有這張圖）下面加一行「📄 講義.pdf 第 3 頁」連到原檔的那一頁（Obsidian 點了在 PDF 檢視器打開那一頁）
- * - 白板裡的互動網頁（SPEC §9.3）：網頁寫進 interactive/<圖說>.html（內附的套件寫進檔案裡，雙擊就能用瀏覽器離線打開）；
- *   筆記裡換成預覽圖（images/interactive-N.png）連到網頁，自成一行時下面加「🧪 開啟互動模擬：圖說（用瀏覽器開啟）」。
+ * - 白板裡的互動網頁（SPEC §9.3）：網頁寫進 <圖說>.html（內附的套件寫進檔案裡，雙擊就能用瀏覽器離線打開）；
+ *   筆記裡換成預覽圖（interactive-N.png）連到網頁，自成一行時下面加「🧪 開啟互動模擬：圖說（用瀏覽器開啟）」。
  *   起始值（#k=8）照留；存的進度不匯出。連到互動網頁的連結也改成匯出後的檔案
  */
 import { readFigureMeta, stripFigureMeta } from "../figure/svgFile";
@@ -61,7 +63,7 @@ export interface ExportMedia {
 }
 
 /**
- * 白板上用到一支影片的一處：note.md 的第幾行、第幾個字（0 起算）、換成的文字、說明（已跳脫）、截圖。
+ * 白板上用到一支影片的一處：匯出的 md 的第幾行、第幾個字（0 起算）、換成的文字、說明（已跳脫）、截圖。
  * kind：沒有是影片本身（失敗時換成「🎬 說明（影片沒有匯出：原因）」）；link 是連到影片的連結，text 是整個連結、
  * label 是連結文字（失敗時換成「連結文字（影片沒有匯出：原因）」，Q84）；linkTail 是連結文字跨行、只記得網址那一段的連結；
  * inner 是寫在連結文字裡的影片（匯出成純文字「🎬 說明」，不另外加連結，Q88）：outerSame 表示外層連結連到同一支影片，
@@ -118,7 +120,7 @@ function tidyPath(p: string): string {
   return p.replace(/^(?:\.\/)+/, "").replace(/\/(?:\.\/)+/g, "/");
 }
 
-/** 匯出時要複製的影片：from 相對於這一刷的資料夾，to 相對於匯出的這一刷資料夾 */
+/** 匯出時要複製的影片：from 相對於這一刷的資料夾，to 相對於匯出的 md 所在的資料夾（含 assets 資料夾） */
 export interface ExportVideo {
   from: string;
   to: string;
@@ -150,10 +152,19 @@ export function wikiSafe(name: string): string {
 
 /**
  * Obsidian 格式的本機路徑：加上 ./，明確指向筆記旁的資料夾。
- * 不加的話 Obsidian 依整個 Vault 找檔案，Vault 根目錄有同名的 media/、appendix/ 檔案時會播錯、開錯（Obsidian 1.15.1 實測）。
+ * 不加的話 Obsidian 依整個 Vault 找檔案，Vault 根目錄有同名的檔案時會播錯、開錯（Obsidian 1.15.1 實測）。
  */
 export function obsidianPath(rel: string): string {
   return rel.startsWith("./") ? rel : `./${rel}`;
+}
+
+/**
+ * Obsidian 格式、用 <…> 包起來的本機路徑（不編碼，好讀）：以 ./ 開頭；tail 是 #page=3 這類網址片段。
+ * <…> 裡的 HTML 實體會被解碼（「甲&amp;乙」變成「甲&乙」），像實體的 & 前面加反斜線；
+ * 一般的 &（「A&B」）照留，不依賴每個閱讀器都支援跳脫（外部審查 P3）
+ */
+export function obsidianDest(rel: string, tail = ""): string {
+  return `<${obsidianPath(rel).replace(/&(?=#?[0-9a-z]+;)/gi, "\\&")}${tail}>`;
 }
 
 /** Obsidian 連結的別名（顯示文字）：不能有 | 與 ] */
@@ -161,24 +172,24 @@ function wikiAlias(text: string): string {
   return text.replace(/[|[\]]/g, " ").replace(/\s+/g, " ").trim();
 }
 
-/** 匯出的 PDF 檔名：pdf/<原本的檔名>（去掉不能用的字元），同名時加編號；給 Obsidian 用時也去掉 [ ] # ^ | */
+/** 匯出的 PDF 檔名：<原本的檔名>（去掉不能用的字元），同名時加編號；給 Obsidian 用時也去掉 [ ] # ^ | */
 function exportPdfName(name: string, used: Set<string>, obsidian = false): string {
   let base = name.replace(/\.pdf$/i, "").replace(/[\\/:*?"<>|\u0000-\u001f#%]/g, " ").replace(/\s+/g, " ").trim() || "講義";
   if (obsidian) base = wikiSafe(base) || "講義";
   let file = `${base}.pdf`;
   for (let n = 2; used.has(file.toLowerCase()); n++) file = `${base}（${n}）.pdf`;
   used.add(file.toLowerCase());
-  return `pdf/${file}`;
+  return file;
 }
 
-/** 匯出的互動網頁檔名：interactive/<圖說>.html（去掉不能用的字元），同名時加編號；給 Obsidian 用時也去掉 [ ] # ^ | */
+/** 匯出的互動網頁檔名：<圖說>.html（去掉不能用的字元），同名時加編號；給 Obsidian 用時也去掉 [ ] # ^ | */
 function exportInteractiveName(name: string, used: Set<string>, obsidian = false): string {
   let base = name.replace(/\.html?$/i, "").replace(/[\\/:*?"<>|\u0000-\u001f#%]/g, " ").replace(/\s+/g, " ").trim() || "互動模擬";
   if (obsidian) base = wikiSafe(base) || "互動模擬";
   let file = `${base}.html`;
   for (let n = 2; used.has(file.toLowerCase()); n++) file = `${base}（${n}）.html`;
   used.add(file.toLowerCase());
-  return `interactive/${file}`;
+  return file;
 }
 
 /** 沒有預覽圖時的卡片（SVG）：寫著圖說 */
@@ -203,11 +214,11 @@ function exportVideoName(src: string, used: Set<string>, obsidian = false): stri
   let name = `${base}.${ext}`;
   for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base}（${n}）.${ext}`;
   used.add(name.toLowerCase());
-  return `media/${name}`;
+  return name;
 }
 
 /**
- * 白板的 Markdown → 匯出的 note.md 與圖檔；videos 是要另外複製的影片檔（大檔，不放進 files），
+ * 白板的 Markdown → 匯出的 md 與圖檔；videos 是要另外複製的影片檔（大檔，不放進 files），
  * missing 是白板上用到、但匯出前就找不到的本機影片；unconverted 是對不回原文、沒有轉換的影片、圖檔與連結（都在完成時列出來）。
  * 程式碼區塊（工具圖、結構式、反應式以外）的內容原樣保留：裡面的圖片、影片語法只是範例，不轉換。
  * 哪裡是圖片、連結，由 markdown-it 記下的確切位置決定（markdownSpans；Q79、Q80），只換那幾個位置。
@@ -217,14 +228,19 @@ export async function transformNote(
   figures: Record<string, string>,
   r: ExportRenderer,
   media?: ExportMedia,
-  opts: { obsidian?: boolean; pdfNames?: Record<string, string> } = {},
-): Promise<{ text: string; files: ExportFile[]; videos: ExportVideo[]; pdfs: Array<{ from: string; to: string }>; missing: string[]; unconverted: string[] }> {
+  opts: { obsidian?: boolean; pdfNames?: Record<string, string>; assets?: string } = {},
+): Promise<{ text: string; files: ExportFile[]; videos: ExportVideo[]; pdfs: Array<{ from: string; to: string }>; missing: string[]; unconverted: string[]; taken: Set<string> }> {
   const obsidian = !!opts.obsidian;
+  /** 放進 assets 資料夾（沒給時就是 md 旁邊）：回傳相對於 md 的路徑 */
+  const put = (name: string) => (opts.assets ? `${opts.assets}/${name}` : name);
+  /** assets 裡已經用掉的檔名（小寫）：照原本名稱的影片、PDF、網頁撞名時加編號；呼叫端放對話附件時也照這份避開 */
+  const taken = new Set<string>();
   /**
-   * 筆記裡寫的本機路徑（圖檔、原始 SVG、工具圖）：給 Obsidian 用時加上 ./，指向筆記旁的資料夾
-   * （不加的話 Vault 根目錄有同名的 images/ 檔案時會顯示錯圖；審查第 2 輪）。實際寫出的檔案位置不變
+   * 筆記裡顯示的本機圖片（圖檔、工具圖、預覽圖、影片截圖）：標準寫法編碼會讓連結斷掉的字元（linkPath）；
+   * 給 Obsidian 用時加上 ./（指向筆記旁的資料夾，不加的話 Vault 根目錄有同名檔案時會顯示錯圖；審查第 2 輪），
+   * 路徑不編碼、用 <…> 包起來（assets 資料夾的名稱有空白）
    */
-  const here = (rel: string) => (obsidian ? obsidianPath(rel) : rel);
+  const imgDest = (rel: string) => (obsidian ? obsidianDest(rel) : linkPath(rel));
   // 換行統一成 LF（和 markdown-it 一樣；CRLF 的原文位置才對得上，Q87）
   markdown = normalizeNewlines(markdown);
   const files: ExportFile[] = [];
@@ -237,15 +253,13 @@ export async function transformNote(
   let videoNo = 0;
   const done = new Map<string, string>();
   const videoTarget = new Map<string, string | null>();
-  const videoNames = new Set<string>();
-  /** 白板上用到的 PDF（SPEC §11.5）：這一刷資料夾裡的路徑 → 匯出後的 pdf/<檔名>（找不到是 null） */
+  /** 白板上用到的 PDF（SPEC §11.5）：這一刷資料夾裡的路徑 → 匯出後的 <檔名>（找不到是 null） */
   const pdfs: Array<{ from: string; to: string }> = [];
   const pdfTarget = new Map<string, string | null>();
-  const pdfNamesUsed = new Set<string>();
   const pdfTargetOf = async (path: string, name?: string): Promise<string | null> => {
     let target = pdfTarget.get(path);
     if (target === undefined) {
-      target = media && (await media.exists(path).catch(() => false)) ? exportPdfName(opts.pdfNames?.[path] ?? name ?? path.split("/").pop() ?? "講義.pdf", pdfNamesUsed, obsidian) : null;
+      target = media && (await media.exists(path).catch(() => false)) ? put(exportPdfName(opts.pdfNames?.[path] ?? name ?? path.split("/").pop() ?? "講義.pdf", taken, obsidian)) : null;
       pdfTarget.set(path, target);
       if (target) pdfs.push({ from: path, to: target });
       else if (!missing.includes(path)) missing.push(path);
@@ -255,11 +269,10 @@ export async function transformNote(
   /** 連到匯出後 PDF 某一頁的網址（給 Obsidian 用時不編碼、用 <…> 包起來） */
   const pdfLinkTail = (to: string, page?: number) => {
     const hash = page ? `#page=${page}` : "";
-    return obsidian ? `](<${obsidianPath(to)}${hash}>)` : `](${linkPath(to)}${hash})`;
+    return obsidian ? `](${obsidianDest(to, hash)})` : `](${linkPath(to)}${hash})`;
   };
-  /** 白板裡的互動網頁（SPEC §9.3）：這一刷的路徑 → 匯出後的 interactive/<圖說>.html（找不到、讀不到是 null） */
+  /** 白板裡的互動網頁（SPEC §9.3）：這一刷的路徑 → 匯出後的 <圖說>.html（找不到、讀不到是 null） */
   const interactiveTarget = new Map<string, string | null>();
-  const interactiveNames = new Set<string>();
   let interactiveNo = 0;
   const interactiveOut = async (path: string, name: string): Promise<string | null> => {
     let target = interactiveTarget.get(path);
@@ -269,7 +282,7 @@ export async function transformNote(
         try {
           const html = new TextDecoder().decode(await media.bytes(path));
           const page = r.interactivePage ? await r.interactivePage(html) : html;
-          target = exportInteractiveName(name, interactiveNames, obsidian);
+          target = put(exportInteractiveName(name, taken, obsidian));
           files.push({ path: target, data: page });
         } catch {
           target = null;
@@ -281,7 +294,7 @@ export async function transformNote(
     return target;
   };
   /** 連到匯出後的互動網頁（帶起始值；給 Obsidian 用時不編碼、用 <…> 包起來） */
-  const interactiveHref = (to: string, key: string) => (obsidian ? `<${obsidianPath(to)}${key ? `#${key}` : ""}>` : `${linkPath(to)}${key ? `#${key}` : ""}`);
+  const interactiveHref = (to: string, key: string) => (obsidian ? obsidianDest(to, key ? `#${key}` : "") : `${linkPath(to)}${key ? `#${key}` : ""}`);
   /** 預覽圖：網頁旁邊的 .preview.svg 轉成 PNG；沒有時用寫著圖說的卡片 */
   const interactivePoster = async (path: string, caption: string): Promise<string> => {
     let svg: string | null = null;
@@ -297,37 +310,37 @@ export async function transformNote(
     return addImage(`interactive-${++interactiveNo}`, svg ?? interactiveCardSvg(caption));
   };
 
+  /** App 產生的檔案（檔名是 App 定的，不會彼此撞名）：記進 taken，回傳相對於 md 的路徑 */
+  const generated = (name: string, data: Uint8Array | string): string => {
+    taken.add(name.toLowerCase());
+    files.push({ path: put(name), data });
+    return put(name);
+  };
   const addImage = async (base: string, svg: string): Promise<string> => {
     const png = await r.svgToPng(svg);
-    if (png) {
-      files.push({ path: `images/${base}.png`, data: png });
-      return `images/${base}.png`;
-    }
-    files.push({ path: `images/${base}.svg`, data: svg });
-    return `images/${base}.svg`;
+    return png ? generated(`${base}.png`, png) : generated(`${base}.svg`, svg);
   };
 
   /** 這一刷的圖檔（路徑原樣或解碼後的寫法）；不是的回傳 null */
   const figurePath = (raw: string, decoded: string): string | null =>
     [raw, decoded, tidyPath(raw), tidyPath(decoded)].find((p) => figures[p] !== undefined) ?? null;
-  /** 匯出一張圖檔（只匯出一次）：回傳顯示用的 images/x.png 與原始 SVG images/_source/x.svg */
+  /**
+   * 匯出一張圖檔（只匯出一次）：回傳顯示用的 x.png 與原始 SVG x.svg（同名、副檔名不同，放在一起）。
+   * 顯示用的本來就是 SVG 時（動畫、PNG 畫不出來）只放原始 SVG 一份，筆記直接顯示它（metadata 不影響顯示）
+   */
   const exportFigure = async (path: string): Promise<{ shown: string; source: string }> => {
     const svg = figures[path];
     const base = path.replace(/^figures\//, "").replace(/\.svg$/i, "");
+    const source = put(`${base}.svg`);
     let shown = done.get(path);
-    if (!shown && isAnimatedFigure(svg)) {
-      // 動畫（SPEC §11.3）：保留 SVG（Obsidian、瀏覽器裡會自己播放），轉成 PNG 就不會動了
-      shown = `images/${base}.svg`;
-      files.push({ path: shown, data: stripFigureMeta(svg) });
-      files.push({ path: `images/_source/${base}.svg`, data: svg });
-      done.set(path, shown);
-    }
     if (!shown) {
-      shown = await addImage(base, stripFigureMeta(svg));
-      files.push({ path: `images/_source/${base}.svg`, data: svg });
+      // 動畫（SPEC §11.3）：保留 SVG（Obsidian、瀏覽器裡會自己播放），轉成 PNG 就不會動了
+      const png = isAnimatedFigure(svg) ? null : await r.svgToPng(stripFigureMeta(svg));
+      shown = png ? generated(`${base}.png`, png) : source;
+      generated(`${base}.svg`, svg);
       done.set(path, shown);
     }
-    return { shown, source: `images/_source/${base}.svg` };
+    return { shown, source };
   };
   /**
    * 有旁白的動畫（SPEC §11.6）：旁白稿（一行一句，對話加角色名）；聲音都存好時再附一個合成好的旁白音檔（照播放時的時間）
@@ -352,18 +365,16 @@ export async function transformNote(
       n.lines,
       loaded.map((x) => ({ pcm: x!.pcm, chars: x!.words.chars })),
     );
-    const wav = `images/${base}-narration.wav`;
-    const vtt = `images/${base}-narration.vtt`;
-    files.push({ path: wav, data: pcmToWavFile(mixTrack(built.clips)) });
-    files.push({ path: vtt, data: narrationVtt(n.lines, built.plan.lines) });
-    const audio = obsidian ? `![[${obsidianPath(wav)}]]\n[字幕](<${obsidianPath(vtt)}>)` : `🔊 [旁白音檔](${linkPath(wav)})（[字幕](${linkPath(vtt)})）`;
+    const wav = generated(`${base}-narration.wav`, pcmToWavFile(mixTrack(built.clips)));
+    const vtt = generated(`${base}-narration.vtt`, narrationVtt(n.lines, built.plan.lines));
+    const audio = obsidian ? `![[${obsidianPath(wav)}]]\n[字幕](${obsidianDest(vtt)})` : `🔊 [旁白音檔](${linkPath(wav)})（[字幕](${linkPath(vtt)})）`;
     return `${audio}（不會和動畫自動同步，按播放跟著看）\n\n${script}`;
   };
   /** 這一刷的一支本機影片匯出後的位置（第一次用到時決定、排進要複製的清單）；找不到回傳 null */
   const videoTargetOf = async (src: string): Promise<string | null> => {
     let target = videoTarget.get(src);
     if (target === undefined) {
-      target = media && (await media.exists(src).catch(() => false)) ? exportVideoName(src, videoNames, obsidian) : null;
+      target = media && (await media.exists(src).catch(() => false)) ? put(exportVideoName(src, taken, obsidian)) : null;
       videoTarget.set(src, target);
       if (target) videos.push({ from: src, to: target, uses: [] });
     }
@@ -405,9 +416,8 @@ export async function transformNote(
     const use: VideoUse = { line: 0, col: 0, text: "", label };
     videos.find((v) => v.from === video.src)!.uses.push(use);
     if (png) {
-      use.shot = `images/video-${++videoNo}.png`;
-      files.push({ path: use.shot, data: png });
-      use.text = `[![🎬 ${label}](${use.shot})](${href})`;
+      use.shot = generated(`video-${++videoNo}.png`, png);
+      use.text = `[![🎬 ${label}](${imgDest(use.shot)})](${href})`;
     } else use.text = `[🎬 ${label}](${href})`;
     return { text: use.text, use };
   };
@@ -434,7 +444,7 @@ export async function transformNote(
         if (!to) return { text: `🧪 ${label}（互動網頁不見了：${escapeLinkText(iref.path)}）` };
         if (sp.parentLink) return { text: `🧪 ${label}` };
         const href = interactiveHref(to, iref.paramsKey);
-        const shot = here(await interactivePoster(iref.path, caption));
+        const shot = imgDest(await interactivePoster(iref.path, caption));
         const whole = lines[sp.line]?.trim() === lines[sp.line]?.slice(sp.from, sp.to).trim();
         return { text: `[![🧪 ${label}](${shot})](${href})`, ...(whole && !sp.inTable ? { after: `🧪 [開啟互動模擬：${label}](${href})（用瀏覽器開啟）` } : {}) };
       }
@@ -453,7 +463,7 @@ export async function transformNote(
         const outerVideo = videoRefOf(linkTextOf(String(sp.parentLink.attrGet("href") ?? "")), null, "");
         return videoOut(video, { outerSame: !!outer && outer.line >= 0 && !!outerVideo && !outerVideo.online && outerVideo.src === video.src });
       }
-      const shown = `![${sp.token.content}](${here((await exportFigure(fig!)).shown)})`; // 說明照原文（token.content 是原本的寫法）
+      const shown = `![${sp.token.content}](${imgDest((await exportFigure(fig!)).shown)})`; // 說明照原文（token.content 是原本的寫法）
       const meta = readFigureMeta(figures[fig!]);
       const from = meta?.origin === "page" && meta.from?.kind === "pdf" ? meta.from : null;
       const whole = lines[sp.line]?.trim() === lines[sp.line]?.slice(sp.from, sp.to).trim();
@@ -471,7 +481,7 @@ export async function transformNote(
       }
       return { text: shown };
     }
-    // 連結：連到白板裡的互動網頁（SPEC §9.3）→ 匯出後的 interactive/<檔名>.html（帶起始值）；只換網址那一段
+    // 連結：連到白板裡的互動網頁（SPEC §9.3）→ 匯出後的 <檔名>.html（帶起始值）；只換網址那一段
     const ilink = parseInteractiveRef(target);
     if (ilink) {
       if (sp.line < 0) {
@@ -482,7 +492,7 @@ export async function transformNote(
       const to = await interactiveOut(ilink.path, name);
       return to ? { text: `](${interactiveHref(to, ilink.paramsKey)}${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})` } : null;
     }
-    // 連結：連到這一刷的 PDF（SPEC §11.5）→ 匯出後的 pdf/<檔名>（帶頁碼）；只換網址那一段（標籤照留）
+    // 連結：連到這一刷的 PDF（SPEC §11.5）→ 匯出後的 <檔名>（帶頁碼）；只換網址那一段（標籤照留）
     const pdf = parsePdfHref(rawSrc) ?? parsePdfHref(target);
     if (pdf) {
       if (sp.line < 0) {
@@ -519,14 +529,17 @@ export async function transformNote(
       unconverted.push(`第 ${sp.blockLine + 1} 行附近連到${fig ? "圖檔" : "影片"} ${(fig ?? local!.src).split("/").pop()} 的連結沒有改（白板上的寫法匯出認不出來）`);
       return null;
     }
-    if (fig) return { text: tail(here(linkPath((await exportFigure(fig)).source))) };
+    if (fig) {
+      const source = (await exportFigure(fig)).source;
+      return { text: obsidian ? `](${obsidianDest(source)}${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})` : tail(linkPath(source)) };
+    }
     const to = await videoTargetOf(local!.src);
     if (!to) return null; // 影片檔不見了：連結照留，完成時列出來
     // 連到影片的連結也記下用到的地方：複製失敗時換成文字說明（Q84）
     const use: VideoUse = { line: 0, col: 0, text: "", label: "", kind: sp.linkStart >= 0 ? "link" : "linkTail" };
     videos.find((v) => v.from === local!.src)!.uses.push(use);
     // 給 Obsidian 用：路徑不編碼（好讀）、用 <…> 包起來、以 ./ 開頭（指向筆記旁的資料夾）；Obsidian 不支援 #t=，不帶時間
-    if (obsidian) return { text: `](<${obsidianPath(to)}>${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})`, use };
+    if (obsidian) return { text: `](${obsidianDest(to)}${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})`, use };
     return { text: tail(`${linkPath(to)}${local!.start || local!.end ? `#t=${local!.start ?? 0}${local!.end ? `,${local!.end}` : ""}` : ""}`), use };
   };
 
@@ -558,13 +571,13 @@ export async function transformNote(
         block++;
         const base = `block-${block}`;
         const svg = await r.blockSvg(lang, code.content);
-        files.push({ path: `images/_source/${base}.${lang}`, data: code.content });
+        const source = generated(`${base}.${lang}`, code.content);
         if (svg) {
           const target = await addImage(base, svg);
           // 在引文、列表裡的區塊：圖片留在原本的位置（第二行的列表符號換成空白，不會多出一個項目）
           const prefix = /^(.*?)(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
           const cont = prefix.replace(/[^>\s]/g, " ");
-          out.push(`${prefix}![${BLOCK_LABEL[lang]}](${here(target)})`, `${cont}<!-- ${BLOCK_LABEL[lang]}的原始碼：images/_source/${base}.${lang} -->`);
+          out.push(`${prefix}![${BLOCK_LABEL[lang]}](${imgDest(target)})`, `${cont}<!-- ${BLOCK_LABEL[lang]}的原始碼：${source} -->`);
         } else out.push(...lines.slice(code.start, code.end)); // 畫不出來：保留原始碼區塊
       } else out.push(...lines.slice(code.start, code.end));
       i = code.end - 1;
@@ -575,7 +588,7 @@ export async function transformNote(
     let last = 0;
     const after: string[] = [];
     const applied: Array<{ from: number; to: number; len: number }> = [];
-    /** 原文這一行的第幾個字，在換過之後的 note.md 那一行是第幾個字 */
+    /** 原文這一行的第幾個字，在換過之後的 md 那一行是第幾個字 */
     const outCol = (col: number) => applied.reduce((c, a) => (a.to <= col ? c + a.len - (a.to - a.from) : c), col);
     for (const sp of (spansAt.get(i) ?? []).sort((x, y) => x.from - y.from)) {
       if (sp.from < last) continue;
@@ -610,7 +623,7 @@ export async function transformNote(
     // 旁白有好幾行，拆成一行一個，之後影片的行號才對得上）
     if (after.length) out.push("", ...after.flatMap((a) => a.split("\n")));
   }
-  return { text: out.join("\n"), files, videos, pdfs, missing, unconverted };
+  return { text: out.join("\n"), files, videos, pdfs, missing, unconverted, taken };
 }
 
 const MODE_NAME: Record<string, string> = {
@@ -626,14 +639,17 @@ const MODE_NAME: Record<string, string> = {
 };
 
 /**
- * 相對路徑 → Markdown 連結網址：每一段各自編碼（encodeURI 不會編碼 # 和 ?，
- * 「Homework #1.txt」的 #1.txt 會被當成頁內錨點）。encodeURIComponent 也不編碼括號，
- * 但連結網址遇到不成對的 ) 就結束（「1) Homework.txt」會被截成 appendix/1），所以括號另外編碼。
+ * 相對路徑 → Markdown 連結網址：只編碼會讓連結斷掉或被誤讀的字元，中文照原字（好讀；SPEC §14.2，2026-12-02）。
+ * - 空白、控制字元：連結網址不能有。
+ * - # 和 ?：「Homework #1.txt」的 #1.txt 會被當成頁內錨點；% 會被當成編碼的開頭。
+ * - 括號：連結網址遇到不成對的 ) 就結束（「1) Homework.txt」會被截斷）；< > [ ] \ " ` & { } | ^ 也會被 Markdown 誤讀。
+ * - $：有的軟體先抓行內數學式，兩個 $ 之間會被當成公式（子 agent 複查 F6）。
  */
 export function linkPath(rel: string): string {
+  const enc = (c: string) => (c.charCodeAt(0) < 128 ? `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}` : encodeURIComponent(c));
   return rel
     .split("/")
-    .map((seg) => encodeURIComponent(seg).replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29")))
+    .map((seg) => seg.replace(/[\s%#?()<>[\]\\"`&{}|^$\u0000-\u001f\u007f]/g, enc))
     .join("/");
 }
 
@@ -646,10 +662,10 @@ export function escapeLinkText(text: string): string {
 }
 
 /**
- * 完整版：這一刷的 AI 對話。links：附件 id → appendix/（或 media/）裡的相對路徑。
- * 給 Obsidian 用：圖片 ![[./appendix/x.png]]、其他附件 [[./appendix/x.pdf|名稱]]（路徑不編碼，以 ./ 開頭指向筆記旁的資料夾）
+ * 完整版：這一刷的 AI 對話。links：附件 id → 相對於 md 的路徑（assets 資料夾裡）。analysis：評分紀錄的檔名。
+ * 給 Obsidian 用：圖片 ![[./第 1 刷.assets/x.png]]、其他附件 [[./第 1 刷.assets/x.pdf|名稱]]（路徑不編碼，以 ./ 開頭指向筆記旁的資料夾）
  */
-export function chatMarkdown(title: string, chat: ChatMessage[], links: Map<string, string> = new Map(), opts: { obsidian?: boolean } = {}): string {
+export function chatMarkdown(title: string, chat: ChatMessage[], links: Map<string, string> = new Map(), opts: { obsidian?: boolean; analysis?: string } = {}): string {
   const parts = [`# ${title}：AI 對話`, ""];
   if (!chat.length) parts.push("（沒有對話）");
   for (const m of chat) {
@@ -673,7 +689,7 @@ export function chatMarkdown(title: string, chat: ChatMessage[], links: Map<stri
       if (m.simLog?.items.length) parts.push(...simLogForAi(m.simLog).split("\n").map((l) => `> ${escapeLinkText(l)}`), "");
     }
     else if (m.quiz) parts.push(`## 🙋 口試官　${time}`, "", m.text, "");
-    else if (m.assessment) parts.push(`## 📝 評分　${time}`, "", `${m.assessment.score}／10（詳見 analysis.md）`, "");
+    else if (m.assessment) parts.push(`## 📝 評分　${time}`, "", `${m.assessment.score}／10（詳見${opts.analysis ? `「${escapeLinkText(opts.analysis)}」` : "評分紀錄"}）`, "");
     else parts.push(`## 🤖 AI 家教　${time}`, "", m.text, "");
   }
   return parts.join("\n");

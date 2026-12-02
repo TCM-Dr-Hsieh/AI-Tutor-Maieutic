@@ -174,7 +174,7 @@ describe("P3 view_video 的起點寫錯時照實說", () => {
 // ---------------------------------------------------------------------------
 
 describe("#11 影片複製失敗", () => {
-  it("note.md 那一行改成文字說明、不放截圖；完成時列出來", async () => {
+  it("筆記那一行改成文字說明、不放截圖；完成時列出來", async () => {
     const store = new MemoryStore();
     await store.writeBytes("d/media/a.mp4", new TextEncoder().encode("A"));
     await store.writeBytes("d/media/b.mp4", new TextEncoder().encode("B"));
@@ -189,7 +189,7 @@ describe("#11 影片複製失敗", () => {
     const sink: ExportSink = {
       begin: async (n) => n,
       write: async (p, d) => {
-        if (p.endsWith("media/a.mp4")) throw new Error("磁碟空間不足");
+        if (p.endsWith(".assets/a.mp4")) throw new Error("磁碟空間不足");
         files.set(p, d);
       },
       finish: async () => ({ location: "mem" }),
@@ -201,10 +201,10 @@ describe("#11 影片複製失敗", () => {
       sink,
       renderer: { svgToPng: async () => null, blockSvg: async () => null, videoFrame: async () => new Uint8Array([1]) },
     });
-    const note = String(files.get("n/第 1 刷/note.md")).split("\n");
+    const note = String(files.get("n/第 1 刷.md")).split("\n");
     expect(note[0]).toBe("🎬 心音（0:01–0:02）（影片沒有匯出：磁碟空間不足）");
-    expect(note[1]).toBe("[![🎬 正常](images/video-2.png)](media/b.mp4)");
-    expect([...files.keys()].sort()).toEqual(["n/第 1 刷/images/video-2.png", "n/第 1 刷/media/b.mp4", "n/第 1 刷/note.md"]);
+    expect(note[1]).toBe("[![🎬 正常](第%201%20刷.assets/video-2.png)](第%201%20刷.assets/b.mp4)");
+    expect([...files.keys()].sort()).toEqual(["n/第 1 刷.assets/b.mp4", "n/第 1 刷.assets/video-2.png", "n/第 1 刷.md"]);
     expect(r.warnings).toEqual(["n/第 1 刷：影片 a.mp4 沒有匯出（磁碟空間不足；筆記裡改成文字說明）"]);
   });
 });

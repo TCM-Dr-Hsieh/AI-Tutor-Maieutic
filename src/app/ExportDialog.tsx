@@ -15,8 +15,10 @@ const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in 
 
 /** 要匯出什麼：專案裡選取的範圍，或學習總導師的某個對話 */
 export interface ExportSource {
-  /** 匯出的根資料夾與 PDF 的標題 */
+  /** PDF 的標題；Markdown 最外層的資料夾沒有另外給時也用它 */
   title: string;
+  /** Markdown 最外層的資料夾名稱：選取的節點（SPEC §14.1）；沒給時用 title */
+  folder?: string;
   /** 範圍的說明 */
   scope: string;
   /** 匯出前要做的事（把目前這一刷存好） */
@@ -81,6 +83,7 @@ export default function ExportDialog(props: { source: ExportSource; onClose(): v
         } else sink = new sinks.ZipSink();
         const r = await exportMarkdown({
           pack,
+          root: source.folder,
           items,
           full,
           sink,

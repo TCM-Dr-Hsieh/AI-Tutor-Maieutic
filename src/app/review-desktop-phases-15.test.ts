@@ -11,12 +11,12 @@ const out = async (md: string) => (await transformNote(md, {}, renderer, media))
 
 describe("Q103 本機影片的起訖只有一端有效", () => {
   it("外層 #t=10,invalid、#t=invalid,15：和白板一樣整段不算，帶上裡面那支的起訖", async () => {
-    expect(await out("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=10,invalid)")).toBe("[🎬 選段（0:05–0:20）](media/real.mp4#t=5,20)");
-    expect(await out("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=invalid,15)")).toBe("[🎬 選段（0:05–0:20）](media/real.mp4#t=5,20)");
+    expect(await out("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=10,invalid)")).toBe("[🎬 選段（0:05–0:20）](real.mp4#t=5,20)");
+    expect(await out("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=invalid,15)")).toBe("[🎬 選段（0:05–0:20）](real.mp4#t=5,20)");
   });
 
   it("整段有效的照外層的", async () => {
-    expect(await out("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=10,30)")).toBe("[🎬 選段（0:05–0:20）](media/real.mp4#t=10,30)");
+    expect(await out("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=10,30)")).toBe("[🎬 選段（0:05–0:20）](real.mp4#t=10,30)");
   });
 
   it("hasTimeRange 和 parseTimeRange 同一個規則：判斷沒寫時間的，讀出來也一定是空的", () => {

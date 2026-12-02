@@ -56,7 +56,7 @@ async function exportFailing(markdown: string) {
     sink: { begin: async (x) => x, write: async (p, d) => void files.set(p, d), finish: async () => ({ location: "mem" }) },
     renderer: { svgToPng: async () => null, blockSvg: async () => null },
   });
-  return { note: String(files.get("n/第 1 刷/note.md")), warnings: r.warnings };
+  return { note: String(files.get("n/第 1 刷.md")), warnings: r.warnings };
 }
 
 // ---------------------------------------------------------------------------
@@ -71,7 +71,7 @@ describe("#1 紅筆與跨行的參照式定義", () => {
       const { markdown } = applyRedPen(md, ann(mark({ quote: line === 3 ? "clip" : "media", line })), "md");
       expect(markdown.split("\n").slice(0, 5)).toEqual(["看 ![心音][clip] 這段", "", "[clip]:", "  media/a.mp4", "🖍 [^rp1]"]);
       const r = await transformNote(markdown, {}, renderer, media);
-      expect(r.text.split("\n")[0]).toBe("看 [🎬 心音](media/a.mp4) 這段");
+      expect(r.text.split("\n")[0]).toBe("看 [🎬 心音](a.mp4) 這段");
       expect(r.unconverted).toEqual([]);
     }
   });
@@ -94,7 +94,7 @@ describe("#2 表格裡的 \\|", () => {
   it("說明寫成 A \\| B 的影片照常匯出；換上去的說明也寫成 \\|，表格不會被切開", async () => {
     const md = [...TABLE_HEAD, "| x | ![A \\| B](media/real.mp4) |"].join("\n");
     const r = await transformNote(md, {}, renderer, media);
-    expect(r.text.split("\n")[2]).toBe("| x | [🎬 A \\| B](media/real.mp4) |");
+    expect(r.text.split("\n")[2]).toBe("| x | [🎬 A \\| B](real.mp4) |");
     expect(r.videos.map((v) => v.from)).toEqual(["media/real.mp4"]);
     expect(r.unconverted).toEqual([]);
   });
@@ -102,7 +102,7 @@ describe("#2 表格裡的 \\|", () => {
   it("前一欄有 \\| 和同一張圖的程式碼範例：範例不動，真正的圖轉換", async () => {
     const md = [...TABLE_HEAD, "| `![圖](figures/a.svg)` \\| 範例 | ![圖](figures/a.svg) |"].join("\n");
     const r = await transformNote(md, FIG, renderer, media);
-    expect(r.text.split("\n")[2]).toBe("| `![圖](figures/a.svg)` \\| 範例 | ![圖](images/a.png) |");
+    expect(r.text.split("\n")[2]).toBe("| `![圖](figures/a.svg)` \\| 範例 | ![圖](a.png) |");
   });
 
   it("表格裡的影片複製失敗：換上去的說明也把「|」寫成 \\|", async () => {
@@ -146,12 +146,12 @@ describe("#3 連到影片的連結：複製失敗時換成文字", () => {
 describe("#4 路徑開頭的 ./", () => {
   it("./figures/a.svg 就是 figures/a.svg：連結與圖片都匯出", async () => {
     const r = await transformNote("[下載原圖](./figures/a.svg) ![圖](./figures/a.svg)", FIG, renderer, media);
-    expect(r.text).toBe("[下載原圖](images/_source/a.svg) ![圖](images/a.png)");
-    expect(r.files.map((f) => f.path)).toEqual(["images/a.png", "images/_source/a.svg"]);
+    expect(r.text).toBe("[下載原圖](a.svg) ![圖](a.png)");
+    expect(r.files.map((f) => f.path)).toEqual(["a.png", "a.svg"]);
   });
 
   it("./media/real.mp4 和 media/real.mp4 是同一支，只複製一次", async () => {
     const r = await transformNote("![一](./media/real.mp4) ![二](media/real.mp4)", {}, renderer, media);
-    expect(r.videos.map((v) => [v.from, v.to, v.uses.length])).toEqual([["media/real.mp4", "media/real.mp4", 2]]);
+    expect(r.videos.map((v) => [v.from, v.to, v.uses.length])).toEqual([["media/real.mp4", "real.mp4", 2]]);
   });
 });

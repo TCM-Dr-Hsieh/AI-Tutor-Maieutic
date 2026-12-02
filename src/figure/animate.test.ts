@@ -519,20 +519,18 @@ describe("匯出", () => {
   const renderer: ExportRenderer = { svgToPng: vi.fn(async () => new Uint8Array([1])), blockSvg: async () => null, videoFrame: async () => null };
   const file = wrapFigure(renderAnimatedFigure(SHM).svg, { format: "wb-figure", version: 1, origin: "dsl", caption: "簡諧運動", spec: SHM, createdBy: "agent", createdAt: "x" });
 
-  it("Markdown：動畫保留 SVG（不轉 PNG），會自己播放；原始檔照樣放在 _source", async () => {
+  it("Markdown：動畫保留 SVG（不轉 PNG），會自己播放；顯示的就是原始檔（只放一份，含可重新編輯的資料；SPEC §14.2）", async () => {
     const r = await transformNote("![簡諧運動](figures/fig-anim.svg)", { "figures/fig-anim.svg": file }, renderer);
-    expect(r.text).toBe("![簡諧運動](images/fig-anim.svg)");
-    const shown = r.files.find((f) => f.path === "images/fig-anim.svg")!;
-    expect(String(shown.data)).toContain("<animate");
-    expect(String(shown.data)).not.toContain("wb-figure");
-    expect(r.files.some((f) => f.path === "images/_source/fig-anim.svg")).toBe(true);
-    expect(r.files.some((f) => f.path.endsWith(".png"))).toBe(false);
+    expect(r.text).toBe("![簡諧運動](fig-anim.svg)");
+    expect(r.files.map((f) => f.path)).toEqual(["fig-anim.svg"]);
+    expect(String(r.files[0].data)).toContain("<animate");
+    expect(r.files[0].data).toBe(file);
     expect(renderer.svgToPng).not.toHaveBeenCalled();
   });
 
   it("給 Obsidian 用：路徑以 ./ 開頭", async () => {
     const r = await transformNote("![簡諧運動](figures/fig-anim.svg)", { "figures/fig-anim.svg": file }, renderer, undefined, { obsidian: true });
-    expect(r.text).toBe("![簡諧運動](./images/fig-anim.svg)");
+    expect(r.text).toBe("![簡諧運動](<./fig-anim.svg>)");
   });
 });
 

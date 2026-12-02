@@ -150,10 +150,10 @@ describe("[P2] 完整版匯出缺附件時要列出來", () => {
     const store = new MemoryStore();
     await writeText(store, "s/attachments/f1.txt", "abc");
     await writeText(store, "s/attachments/f2.txt", "def");
-    const sink = new MemSink((p) => p.endsWith("appendix/講義.txt"));
+    const sink = new MemSink((p) => p.endsWith(".assets/講義.txt"));
     const r = await exportMarkdown({ pack: { title: "包" }, items: [item(store)], full: true, sink, renderer });
     expect(r.warnings.join("\n")).toMatch(/對話附件 講義\.txt 沒有匯出（磁碟已滿/);
-    expect([...sink.files.keys()].some((k) => k.endsWith("appendix/不見了.txt"))).toBe(true);
+    expect([...sink.files.keys()].some((k) => k.endsWith(".assets/不見了.txt"))).toBe(true);
   });
 });
 
@@ -244,7 +244,7 @@ describe("第三輪：步驟用完了、評分細項的欄位", () => {
     const attempt = emptyAttempt("a1");
     const sink = new MemSink();
     await exportMarkdown({ pack: { title: "包" }, items: [{ unit: { session: { kind: "notes", node: "ch1" }, dirs: ["ch1"], crumbs: ["ch1"] }, meta: { id: "a1", name: "第 1 刷", createdAt: "" }, attempt, records: recs }], full: true, sink, renderer });
-    expect(String(sink.files.get("ch1/第 1 刷/analysis.md"))).toContain("| 清晰度 | 1／2 | AI | 好（第 2 行） |");
+    expect(String(sink.files.get("ch1/第 1 刷 評分紀錄.md"))).toContain("| 清晰度 | 1／2 | AI | 好（第 2 行） |");
   });
 });
 

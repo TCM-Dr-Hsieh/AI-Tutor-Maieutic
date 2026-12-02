@@ -6,9 +6,9 @@ import { findImages, parseSlides } from "../pack/markdown";
 import type { ChatMessage } from "../session/types";
 
 describe("#1 附件檔名含 # 的匯出連結", () => {
-  it("每一段路徑各自編碼：# 不會被當成頁內錨點", () => {
+  it("每一段路徑各自編碼：# 不會被當成頁內錨點（2026-12-02 起中文照原字，只編碼會斷掉的字元）", () => {
     expect(linkPath("appendix/Homework #1.txt")).toBe("appendix/Homework%20%231.txt");
-    expect(linkPath("appendix/問題?.pdf")).toBe(`appendix/${encodeURIComponent("問題?.pdf")}`);
+    expect(linkPath("appendix/問題?.pdf")).toBe("appendix/問題%3F.pdf");
   });
 
   it("對話紀錄裡的附件連結與連結文字", () => {

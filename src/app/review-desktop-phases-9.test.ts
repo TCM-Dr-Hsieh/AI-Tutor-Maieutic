@@ -55,7 +55,7 @@ async function exportFailing(markdown: string) {
     sink: { begin: async (x) => x, write: async (p, d) => void files.set(p, d), finish: async () => ({ location: "mem" }) },
     renderer: { svgToPng: async () => null, blockSvg: async () => null },
   });
-  return String(files.get("n/第 1 刷/note.md"));
+  return String(files.get("n/第 1 刷.md"));
 }
 const NOTE = "（影片沒有匯出：磁碟空間不足）";
 
@@ -69,7 +69,7 @@ describe("#1 紅筆另起一行的註腳", () => {
     const { markdown } = applyRedPen(md, ann(mark({ quote: "media", line: 3 })), "md");
     expect(markdown.split("\n").slice(2, 6)).toEqual(["[a]: media/a.mp4", "🖍 [^rp1]", "", "[b]: media/b.mp4"]);
     const r = await transformNote(markdown, {}, renderer, media);
-    expect(r.text.split("\n")[0]).toBe("[🎬 甲](media/a.mp4) [🎬 乙](media/b.mp4)");
+    expect(r.text.split("\n")[0]).toBe("[🎬 甲](a.mp4) [🎬 乙](b.mp4)");
     expect(r.unconverted).toEqual([]);
   });
 
@@ -102,7 +102,7 @@ describe("#2 CRLF 換行", () => {
   it("表格裡的影片與圖檔照常匯出（換行統一成 LF）", async () => {
     const md = ["| 甲 | 乙 |", "|---|---|", "| ![v](media/real.mp4) | ![圖](figures/a.svg) |"].join("\r\n");
     const r = await transformNote(md, FIG, renderer, media);
-    expect(r.text.split("\n")[2]).toBe("| [🎬 v](media/real.mp4) | ![圖](images/a.png) |");
+    expect(r.text.split("\n")[2]).toBe("| [🎬 v](real.mp4) | ![圖](a.png) |");
     expect(r.text).not.toContain("\r");
     expect(r.videos.map((v) => v.from)).toEqual(["media/real.mp4"]);
     expect(r.unconverted).toEqual([]);
@@ -132,7 +132,7 @@ describe("#3 連結文字裡的影片", () => {
 
   it("外層連到同一支影片：外層就是播放連結", async () => {
     const r = await transformNote("[![影片](media/real.mp4#t=5)](media/real.mp4#t=5)", {}, renderer, media);
-    expect(r.text).toBe("[🎬 影片（從 0:05 開始）](media/real.mp4#t=5)");
+    expect(r.text).toBe("[🎬 影片（從 0:05 開始）](real.mp4#t=5)");
   });
 
   it("複製失敗：同一支影片只寫一次原因；不同影片各自寫；外層是一般連結時，連結照留", async () => {

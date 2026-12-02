@@ -37,7 +37,7 @@ async function exportFailing(markdown: string) {
     sink: { begin: async (n) => n, write: async (p, d) => void files.set(p, d), finish: async () => ({ location: "mem" }) },
     renderer: { svgToPng: async () => null, blockSvg: async () => null },
   });
-  return { note: String(files.get("n/第 1 刷/note.md")), warnings: r.warnings };
+  return { note: String(files.get("n/第 1 刷.md")), warnings: r.warnings };
 }
 
 // ---------------------------------------------------------------------------
@@ -48,7 +48,7 @@ describe("#1 表格", () => {
   it("同一列的影片與圖檔都轉換；表頭的也是", async () => {
     const md = ["| ![表頭圖](figures/a.svg) | 說明 |", "|---|---|", "| ![v](media/real.mp4) | ![圖](figures/a.svg) |"].join("\n");
     const r = await transformNote(md, FIG, renderer, media);
-    expect(r.text.split("\n")).toEqual(["| ![表頭圖](images/a.png) | 說明 |", "|---|---|", "| [🎬 v](media/real.mp4) | ![圖](images/a.png) |"]);
+    expect(r.text.split("\n")).toEqual(["| ![表頭圖](a.png) | 說明 |", "|---|---|", "| [🎬 v](real.mp4) | ![圖](a.png) |"]);
     expect(r.videos.map((v) => v.from)).toEqual(["media/real.mp4"]);
     expect(r.videos[0].uses.map((u) => [u.line, u.col])).toEqual([[2, 2]]);
     expect(r.unconverted).toEqual([]);
@@ -64,8 +64,8 @@ describe("#2 參照式", () => {
     const md = ["看 ![影片][片段] 和 ![圖][示意圖]", "再一次 ![片段][] 與 ![片段]", "", "[片段]: media/real.mp4", "[示意圖]: figures/a.svg"].join("\n");
     const r = await transformNote(md, FIG, renderer, media);
     expect(r.text.split("\n")).toEqual([
-      "看 [🎬 影片](media/real.mp4) 和 ![圖](images/a.png)",
-      "再一次 [🎬 片段](media/real.mp4) 與 [🎬 片段](media/real.mp4)",
+      "看 [🎬 影片](real.mp4) 和 ![圖](a.png)",
+      "再一次 [🎬 片段](real.mp4) 與 [🎬 片段](real.mp4)",
       "",
       "[片段]: media/real.mp4",
       "[示意圖]: figures/a.svg",
@@ -95,7 +95,7 @@ describe("#3 跨行的程式碼範例", () => {
   it("範例原樣保留，後面真正的影片換成播放連結", async () => {
     const md = ["`範例開頭", "![範例](media/real.mp4#t=5)", "結尾` 然後 ![真的](media/real.mp4#t=5)"].join("\n");
     const r = await transformNote(md, {}, renderer, media);
-    expect(r.text.split("\n")).toEqual(["`範例開頭", "![範例](media/real.mp4#t=5)", "結尾` 然後 [🎬 真的（從 0:05 開始）](media/real.mp4#t=5)"]);
+    expect(r.text.split("\n")).toEqual(["`範例開頭", "![範例](media/real.mp4#t=5)", "結尾` 然後 [🎬 真的（從 0:05 開始）](real.mp4#t=5)"]);
     expect(r.videos[0].uses.map((u) => [u.line, u.col])).toEqual([[2, "結尾` 然後 ".length]]);
   });
 });
@@ -156,7 +156,7 @@ describe("#6 認不出來的寫法", () => {
   it("圖片語法本身跨行：沒有轉換，列在 unconverted（說明裡有中括號的，第七輪起可以轉換）", async () => {
     const md = ["![說明 [註] 文字](media/real.mp4)", "", "![說明", "第二行](figures/a.svg)"].join("\n");
     const r = await transformNote(md, FIG, renderer, media);
-    expect(r.text.split("\n")).toEqual(["[🎬 說明 \\[註\\] 文字](media/real.mp4)", "", "![說明", "第二行](figures/a.svg)"]);
+    expect(r.text.split("\n")).toEqual(["[🎬 說明 \\[註\\] 文字](real.mp4)", "", "![說明", "第二行](figures/a.svg)"]);
     expect(r.unconverted).toEqual(["第 3 行附近的圖檔 a.svg 沒有轉換（白板上的寫法匯出認不出來）"]);
   });
 

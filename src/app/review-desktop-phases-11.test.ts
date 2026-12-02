@@ -120,7 +120,7 @@ describe("#2 文末沒關的程式碼區塊", () => {
 describe("#3 影片連結的起訖", () => {
   it("本機：外層明寫 #t=0（從頭播）照外層的", async () => {
     const r = await transformNote("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=0)", {}, renderer, media);
-    expect(r.text).toBe("[🎬 選段（0:05–0:20）](media/real.mp4)");
+    expect(r.text).toBe("[🎬 選段（0:05–0:20）](real.mp4)");
   });
 
   it("線上：外層連到同一支、自己沒寫時間，帶上裡面那支的起訖", async () => {

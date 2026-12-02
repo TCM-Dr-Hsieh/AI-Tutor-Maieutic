@@ -480,16 +480,19 @@ describe("快速學習的匯出（SPEC §8.4.6）", () => {
     const full = new MemSink();
     await exportMarkdown({ pack: { title: chapter.name }, items, full: true, sink: full, renderer });
     const names = [...full.files.keys()];
-    expect(names).toContain("00 課程簡介/note.md");
-    expect(names).toContain("00 課程簡介/學習資源/講義.md");
-    expect(names).not.toContain("00 課程簡介/chat.md");
-    expect(names).not.toContain("00 課程簡介/analysis.md");
-    expect(names).toContain("01 細胞膜/note.md");
-    expect(names).toContain("01 細胞膜/chat.md");
-    expect(names).toContain("01 細胞膜/analysis.md");
-    expect(names).toContain("03 粒線體/note.md");
+    // 一個筆記一個 md，配一個同名的 assets（SPEC §8.4.6）；共用資源的原檔放進課程簡介的 assets
+    expect(names).toContain("00 課程簡介.md");
+    expect(names).toContain("00 課程簡介.assets/講義.md");
+    expect(names).not.toContain("00 課程簡介 AI 對話.md");
+    expect(names).not.toContain("00 課程簡介 評分紀錄.md");
+    expect(names).toContain("01 細胞膜.md");
+    expect(names).toContain("01 細胞膜 AI 對話.md");
+    expect(names).toContain("01 細胞膜 評分紀錄.md");
+    expect(names).toContain("03 粒線體.md");
     const lean = new MemSink();
     await exportMarkdown({ pack: { title: chapter.name }, items, full: false, sink: lean, renderer });
-    expect([...lean.files.keys()].some((k) => k.includes("學習資源"))).toBe(false);
+    // 精簡版沒有共用資源的原檔（子 agent 複查 F4：原本找「學習資源」，新結構下一定找不到，等於沒在測）
+    expect(lean.files.has("00 課程簡介.assets/講義.md")).toBe(false);
+    expect(lean.files.has("00 課程簡介.md")).toBe(true);
   });
 });

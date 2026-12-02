@@ -44,7 +44,7 @@ import { ConsentDeclinedError, type AiAccess, type AiConnection } from "./ai";
 import AppSidebar, { type QuickTarget } from "./AppSidebar";
 import ConfirmDialog from "./ConfirmDialog";
 import ExportDialog, { type ExportSource } from "./ExportDialog";
-import { scopeLabel } from "../export/paths";
+import { exportRootName, orphanFolder, scopeLabel } from "../export/paths";
 import MentorView from "../mentor/MentorView";
 import OrphanView from "./OrphanView";
 import { findOrphanSessions, type OrphanSession } from "../session/orphans";
@@ -920,6 +920,7 @@ export default function App() {
   const exportSource: ExportSource | null = quick ? quickExport : orphanOpen && current && pack
     ? {
         title: pack.title,
+        folder: orphanFolder(orphanOpen.o.label),
         scope: `${t("orphan.short")}：${orphanOpen.o.label} › ${orphanOpen.attempt.name}`,
         prepare: flushNow,
         collect: async () => (await import("../export/run")).collectOrphan(store, current.id, pack.title, orphanOpen.o, await loadRecords(store, current.id), orphanOpen.attempt.id),
@@ -934,6 +935,7 @@ export default function App() {
     : !mentor && current && pack && index
       ? {
           title: pack.title,
+          folder: exportRootName(pack, index, target),
           scope: scopeLabel(pack, target, index),
           prepare: flushNow,
           collect: async () => (await import("../export/run")).collectAttempts(store, current.id, pack, index, target, await loadRecords(store, current.id)),

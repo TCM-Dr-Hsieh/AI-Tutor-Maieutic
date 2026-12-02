@@ -159,7 +159,7 @@ describe("#4 已移除的節點", () => {
 });
 
 describe("#7 匯出：只差大小寫的兩刷不能互相覆蓋（Windows 不分大小寫）", () => {
-  it("第二刷的資料夾加上編號", async () => {
+  it("第二刷的檔名加上編號", async () => {
     const unit = { session: { kind: "notes" as const, node: "ch01/s01" }, dirs: ["教學筆記"], crumbs: ["x"] };
     const att = (id: string, markdown: string) => ({ id, markdown, figures: {}, checkpoints: [], chat: [], annotations: emptyAnnotations(), coverage: null, quizzes: [], updatedAt: "", rev: 0 });
     const items: CollectedAttempt[] = [
@@ -174,7 +174,7 @@ describe("#7 匯出：只差大小寫的兩刷不能互相覆蓋（Windows 不�
       sink: { begin: async (n) => n, write: async (p, d) => void files.set(p, d), finish: async () => ({ location: "mem" }) },
       renderer: { svgToPng: async () => null, blockSvg: async () => null },
     });
-    const notes = [...files.keys()].filter((k) => k.endsWith("note.md"));
+    const notes = [...files.keys()].filter((k) => k.endsWith(".md"));
     expect(notes).toHaveLength(2);
     expect(new Set(notes.map((k) => k.toLowerCase())).size).toBe(2);
   });

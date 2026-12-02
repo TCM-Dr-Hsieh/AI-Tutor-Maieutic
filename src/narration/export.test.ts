@@ -52,16 +52,16 @@ const API: NarrationAudioMeta = {
 describe("匯出有旁白的動畫", () => {
   it("Markdown：圖下面附旁白音檔（合成一個 WAV）、字幕檔（VTT）、旁白稿（對話加角色名）", async () => {
     const { text, files } = await transformNote("前面\n\n![振動](figures/f.svg)\n\n後面", { "figures/f.svg": figure(API) }, renderer, media());
-    expect(text).toContain("![振動](images/f.svg)\n\n🔊 [旁白音檔](images/f-narration.wav)（[字幕](images/f-narration.vtt)）（不會和動畫自動同步，按播放跟著看）\n\n> **🔊 旁白**\n> - 物體來回振動\n> - 老師：到了最左邊\n\n後面");
-    const wav = files.find((f) => f.path === "images/f-narration.wav")!.data as Uint8Array;
+    expect(text).toContain("![振動](f.svg)\n\n🔊 [旁白音檔](f-narration.wav)（[字幕](f-narration.vtt)）（不會和動畫自動同步，按播放跟著看）\n\n> **🔊 旁白**\n> - 物體來回振動\n> - 老師：到了最左邊\n\n後面");
+    const wav = files.find((f) => f.path === "f-narration.wav")!.data as Uint8Array;
     expect(String.fromCharCode(...wav.subarray(0, 4))).toBe("RIFF");
-    const vtt = files.find((f) => f.path === "images/f-narration.vtt")!.data as string;
+    const vtt = files.find((f) => f.path === "f-narration.vtt")!.data as string;
     expect(vtt).toMatch(/^WEBVTT\n\n1\n00:00:00\.\d{3} --> 00:00:0\d\.\d{3}\n物體來回振動\n\n2\n.*\n老師：到了最左邊\n$/);
   });
 
   it("Obsidian：嵌入音檔（./ 開頭）", async () => {
     const { text } = await transformNote("![振動](figures/f.svg)", { "figures/f.svg": figure(API) }, renderer, media(), { obsidian: true });
-    expect(text).toContain("![[./images/f-narration.wav]]\n[字幕](<./images/f-narration.vtt>)");
+    expect(text).toContain("![[./f-narration.wav]]\n[字幕](<./f-narration.vtt>)");
   });
 
   it("系統語音、還沒配音、讀不到聲音：只附旁白稿；不是自成一行的圖不附", async () => {
@@ -79,7 +79,7 @@ describe("匯出有旁白的動畫", () => {
 
   it("沒有旁白的動畫照舊；PDF 在圖下面附旁白稿", async () => {
     const plain = await transformNote("![動](figures/g.svg)", { "figures/g.svg": wrapFigure('<svg xmlns="http://www.w3.org/2000/svg"/>', { format: "wb-figure", version: 1, origin: "dsl", spec: { animation: { duration: 2 }, elements: [] } as never, createdBy: "agent", createdAt: "2026-11-25T00:00:00Z" }) }, renderer, media());
-    expect(plain.text).toBe("![動](images/g.svg)");
+    expect(plain.text).toBe("![動](g.svg)");
     const html = withNarrationScripts('<p><img data-path="figures/f.svg" src="x"></p><p><img data-path="figures/g.svg"></p>', { "figures/f.svg": figure(API), "figures/g.svg": "<svg/>" });
     expect(html).toBe('<p><img data-path="figures/f.svg" src="x"><div class="pr-narration"><b>🔊 旁白</b><ul><li>物體來回振動</li><li>老師：到了最左邊</li></ul></div></p><p><img data-path="figures/g.svg"></p>');
   });

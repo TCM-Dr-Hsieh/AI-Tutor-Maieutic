@@ -85,7 +85,7 @@ describe("#2 匯出的程式碼區塊", () => {
     const r = await transformNote(md, {}, plain, media);
     const out = r.text.split("\n");
     expect(out.slice(0, 3)).toEqual(['~~~markdown title="Example"', "![範例](media/sample.mp4#t=10,20)", "~~~"]);
-    expect(out[4]).toBe("[🎬 真的（從 0:05 開始）](media/real.mp4#t=5)");
+    expect(out[4]).toBe("[🎬 真的（從 0:05 開始）](real.mp4#t=5)");
     expect(r.videos.map((x) => x.from)).toEqual(["media/real.mp4"]);
     expect(r.missing).toEqual([]);
   });
@@ -103,11 +103,11 @@ describe("#2 匯出的程式碼區塊", () => {
     const r = await transformNote(md, {}, drawn);
     expect(drawn.blockSvg.mock.calls.map((c) => c[1])).toEqual(["graph TD; A-->B", "graph TD; C-->D"]);
     expect(r.text.split("\n")).toEqual([
-      "![工具圖](images/block-1.png)",
-      "<!-- 工具圖的原始碼：images/_source/block-1.mermaid -->",
+      "![工具圖](block-1.png)",
+      "<!-- 工具圖的原始碼：block-1.mermaid -->",
       "- 項目",
-      "  ![工具圖](images/block-2.png)",
-      "  <!-- 工具圖的原始碼：images/_source/block-2.mermaid -->",
+      "  ![工具圖](block-2.png)",
+      "  <!-- 工具圖的原始碼：block-2.mermaid -->",
     ]);
   });
 });

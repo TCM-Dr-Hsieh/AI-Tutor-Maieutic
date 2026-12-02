@@ -218,8 +218,8 @@ describe("匯出 appendix、語音、版面", () => {
     const names = appendixNames([{ attachments: [a("1", "照片.png", "attachments/1.jpg"), a("2", "照片.png", "attachments/2.jpg")] }, { attachments: [a("3", "講義.pdf", "attachments/3.pdf")] }]);
     expect(names.map((x) => x.file)).toEqual(["照片.jpg", "照片（2）.jpg", "講義.pdf"]);
     const md = chatMarkdown("第 1 刷", [{ id: "m", role: "user", text: "看這張", time: "2026-11-18T10:00:00Z", attachments: [a("1", "照片.png", "attachments/1.jpg"), { ...a("3", "講義.pdf", "attachments/3.pdf"), kind: "pdf" }] }], new Map([["1", "appendix/照片.jpg"], ["3", "appendix/講義.pdf"]]));
-    expect(md).toContain(`![照片.png](${encodeURI("appendix/照片.jpg")})`);
-    expect(md).toContain(`📎 [講義.pdf](${encodeURI("appendix/講義.pdf")})`);
+    expect(md).toContain("![照片.png](appendix/照片.jpg)");
+    expect(md).toContain("📎 [講義.pdf](appendix/講義.pdf)");
   });
 
   it("WAV 編碼：16 kHz 單聲道 16-bit", () => {

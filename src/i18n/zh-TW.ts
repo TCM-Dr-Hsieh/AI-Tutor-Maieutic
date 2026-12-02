@@ -317,7 +317,7 @@ export const zhTW = {
   "export.md": "Markdown（筆記＋圖片）",
   "export.pdf": "PDF（合成一份）",
   "export.obsidian": "給 Obsidian 用（影片直接播放）",
-  "export.obsidianTip": "影片寫成 Obsidian 的嵌入 ![[./media/檔名.mp4]]，在 Obsidian 裡直接播放（Obsidian 不支援起訖時間，改在旁邊寫「只播 0:30–0:45」）；對話附件也用 Obsidian 的連結。其他 Markdown 軟體（VS Code、Typora、GitHub）看不到這些影片，請不要勾選。",
+  "export.obsidianTip": "影片寫成 Obsidian 的嵌入 ![[./第 1 刷.assets/檔名.mp4]]，在 Obsidian 裡直接播放（Obsidian 不支援起訖時間，改在旁邊寫「只播 0:30–0:45」）；對話附件也用 Obsidian 的連結。其他 Markdown 軟體（VS Code、Typora、GitHub）看不到這些影片，請不要勾選。",
   "export.content": "內容",
   "export.lean": "精簡版（白板筆記）",
   "export.full": "完整版（加上 AI 對話與評分紀錄）",

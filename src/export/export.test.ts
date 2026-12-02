@@ -78,23 +78,24 @@ describe("一刷 → Markdown", () => {
     expect(text).toBe(
       [
         "# 筆記",
-        "![圖 1](images/f1.png)",
+        "![圖 1](f1.png)",
         "$x^2$",
-        "![工具圖](images/block-1.png)",
-        "<!-- 工具圖的原始碼：images/_source/block-1.mermaid -->",
+        "![工具圖](block-1.png)",
+        "<!-- 工具圖的原始碼：block-1.mermaid -->",
         "```smiles",
         "bad",
         "```",
         "![沒有的圖](figures/none.svg)",
       ].join("\n"),
     );
-    expect(files.map((f) => f.path)).toEqual(["images/f1.png", "images/_source/f1.svg", "images/_source/block-1.mermaid", "images/block-1.png", "images/_source/block-2.smiles"]);
-    expect(files.find((f) => f.path === "images/_source/block-1.mermaid")?.data).toBe("graph TD; A-->B");
+    // 沒給 assets 時檔案就在 md 旁邊（匯出時是「第 1 刷.assets/」，見 assetsLayout.test.ts）；PNG 與原始 SVG 同名
+    expect(files.map((f) => f.path)).toEqual(["f1.png", "f1.svg", "block-1.mermaid", "block-1.png", "block-2.smiles"]);
+    expect(files.find((f) => f.path === "block-1.mermaid")?.data).toBe("graph TD; A-->B");
   });
-  it("PNG 畫不出來時改用 SVG", async () => {
+  it("PNG 畫不出來時改用 SVG（只放原始 SVG 一份）", async () => {
     const { text, files } = await transformNote("![x](figures/a.svg)", { "figures/a.svg": "<svg>NOPNG</svg>" }, fakeRenderer);
-    expect(text).toBe("![x](images/a.svg)");
-    expect(files[0]).toEqual({ path: "images/a.svg", data: "<svg>NOPNG</svg>" });
+    expect(text).toBe("![x](a.svg)");
+    expect(files).toEqual([{ path: "a.svg", data: "<svg>NOPNG</svg>" }]);
   });
   it("對話與評分", () => {
     const chat = chatMarkdown("t", [
@@ -155,16 +156,16 @@ describe("匯出流程", () => {
     const r = await exportMarkdown({ pack, items, full: true, sink, renderer: fakeRenderer });
     expect(r.attempts).toBe(1);
     expect([...sink.files.keys()].sort()).toEqual([
-      "01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷/analysis.md",
-      "01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷/chat.md",
-      "01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷/note.md",
+      "01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷 AI 對話.md",
+      "01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷 評分紀錄.md",
+      "01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷.md",
       "analytics.jsonl",
     ]);
-    expect(sink.files.get("01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷/note.md")).toBe(
+    expect(sink.files.get("01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷.md")).toBe(
       '答案是 <span style="color:#d22;text-decoration:underline wavy #d22">3</span>[^rp1]\n\n[^rp1]: 🖍 ✗ 錯誤（小錯）：再算一次\n',
     );
     const lean = new MemSink();
     await exportMarkdown({ pack, items, full: false, sink: lean, renderer: fakeRenderer });
-    expect([...lean.files.keys()]).toEqual(["01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷/note.md"]);
+    expect([...lean.files.keys()]).toEqual(["01 第 1 章 整數/01 1-1 正負數/經典題目/01 溫度 高度/第 1 刷.md"]);
   });
 });

@@ -191,7 +191,7 @@ describe("#5 程式碼區塊", () => {
   it("區塊裡的影片與圖檔語法不轉換；區塊外的照常轉換", async () => {
     const md = ["```markdown", "![範例](media/sample.mp4#t=10,20)", "![圖](figures/a.svg)", "```", "![圖](figures/a.svg)"].join("\n");
     const r = await transformNote(md, { "figures/a.svg": "<svg/>" }, renderer, { exists: async () => false, url: async () => ({ url: "", release: () => undefined }) });
-    expect(r.text.split("\n")).toEqual(["```markdown", "![範例](media/sample.mp4#t=10,20)", "![圖](figures/a.svg)", "```", "![圖](images/a.png)"]);
+    expect(r.text.split("\n")).toEqual(["```markdown", "![範例](media/sample.mp4#t=10,20)", "![圖](figures/a.svg)", "```", "![圖](a.png)"]);
     expect(r.missing).toEqual([]);
   });
 
@@ -207,7 +207,7 @@ describe("#5 程式碼區塊", () => {
 // ---------------------------------------------------------------------------
 
 describe("#6 匯出前就不見的影片", () => {
-  it("note.md 照實寫，完成時也列出來", async () => {
+  it("筆記的 md 照實寫，完成時也列出來", async () => {
     const store = new MemoryStore();
     const item: CollectedAttempt = {
       unit: { session: { kind: "notes", node: "n" }, dirs: ["n"], crumbs: ["n"] },
@@ -224,7 +224,7 @@ describe("#6 匯出前就不見的影片", () => {
       sink: { begin: async (n) => n, write: async (p, d) => void files.set(p, d), finish: async () => ({ location: "mem" }) },
       renderer: { svgToPng: async () => null, blockSvg: async () => null },
     });
-    expect(String(files.get("n/第 1 刷/note.md"))).toContain("🎬 心音（影片檔不見了：media/gone.mp4）");
+    expect(String(files.get("n/第 1 刷.md"))).toContain("🎬 心音（影片檔不見了：media/gone.mp4）");
     expect(r.warnings).toEqual(["n/第 1 刷：影片 gone.mp4 找不到（匯出前就不見了）"]);
   });
 });

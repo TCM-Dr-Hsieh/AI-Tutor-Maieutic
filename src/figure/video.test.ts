@@ -232,7 +232,7 @@ describe("匯出白板上的影片", () => {
     url: async (rel) => ({ url: `mem:${rel}`, release: () => undefined }),
   });
 
-  it("本機影片：截圖連到 media/ 的影片（帶範圍）；同一支只複製一次；截不到圖用文字；不見了照實說；線上影片換成連結", async () => {
+  it("本機影片：截圖連到匯出的影片（帶範圍）；同一支只複製一次；截不到圖用文字；不見了照實說；線上影片換成連結", async () => {
     const md = [
       "![心音 *重點*](media/a.mp4#t=30,45)",
       "![再看一次](media/a.mp4)",
@@ -242,9 +242,9 @@ describe("匯出白板上的影片", () => {
     ].join("\n");
     const r = await transformNote(md, {}, renderer, media(["media/a.mp4", "attachments/noshot.mp4"]));
     expect(r.text.split("\n")).toEqual([
-      "[![🎬 心音 \\*重點\\*（0:30–0:45）](images/video-1.png)](media/a.mp4#t=30,45)",
-      "[![🎬 再看一次](images/video-2.png)](media/a.mp4)",
-      "[🎬 手機（看到 0:09 為止）](media/noshot.mp4#t=0,9)",
+      "[![🎬 心音 \\*重點\\*（0:30–0:45）](video-1.png)](a.mp4#t=30,45)",
+      "[![🎬 再看一次](video-2.png)](a.mp4)",
+      "[🎬 手機（看到 0:09 為止）](noshot.mp4#t=0,9)",
       "🎬 不見（影片檔不見了：media/gone.mp4）",
       "[🎬 講解（從 1:30 開始）](https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=90s)",
     ]);
@@ -252,21 +252,21 @@ describe("匯出白板上的影片", () => {
     expect(r.videos).toEqual([
       {
         from: "media/a.mp4",
-        to: "media/a.mp4",
+        to: "a.mp4",
         uses: [
-          { line: 0, col: 0, text: "[![🎬 心音 \\*重點\\*（0:30–0:45）](images/video-1.png)](media/a.mp4#t=30,45)", label: "心音 \\*重點\\*（0:30–0:45）", shot: "images/video-1.png" },
-          { line: 1, col: 0, text: "[![🎬 再看一次](images/video-2.png)](media/a.mp4)", label: "再看一次", shot: "images/video-2.png" },
+          { line: 0, col: 0, text: "[![🎬 心音 \\*重點\\*（0:30–0:45）](video-1.png)](a.mp4#t=30,45)", label: "心音 \\*重點\\*（0:30–0:45）", shot: "video-1.png" },
+          { line: 1, col: 0, text: "[![🎬 再看一次](video-2.png)](a.mp4)", label: "再看一次", shot: "video-2.png" },
         ],
       },
-      { from: "attachments/noshot.mp4", to: "media/noshot.mp4", uses: [{ line: 2, col: 0, text: "[🎬 手機（看到 0:09 為止）](media/noshot.mp4#t=0,9)", label: "手機（看到 0:09 為止）", shot: undefined }] },
+      { from: "attachments/noshot.mp4", to: "noshot.mp4", uses: [{ line: 2, col: 0, text: "[🎬 手機（看到 0:09 為止）](noshot.mp4#t=0,9)", label: "手機（看到 0:09 為止）", shot: undefined }] },
     ]);
     expect(r.files.map((f) => [f.path, text(f.data)])).toEqual([
-      ["images/video-1.png", "PNG@30"],
-      ["images/video-2.png", "PNG@"],
+      ["video-1.png", "PNG@30"],
+      ["video-2.png", "PNG@"],
     ]);
   });
 
-  it("精簡版也有影片；完整版的影片附件：白板上用到的連到 media/，其他的放 appendix/", async () => {
+  it("精簡版也有影片；完整版的影片附件：白板上用到的連到同一份，其他的也放進 assets", async () => {
     const store = new MemoryStore();
     await store.writeBytes("d/media/a.mp4", bytes("A"));
     await store.writeBytes("d/attachments/x.mp4", bytes("X"));
@@ -299,13 +299,13 @@ describe("匯出白板上的影片", () => {
       return files;
     };
     const lean = await run(false);
-    expect([...lean.keys()].sort()).toEqual(["n/第 1 刷/media/a.mp4", "n/第 1 刷/media/x.mp4", "n/第 1 刷/note.md"]);
-    expect(await (lean.get("n/第 1 刷/media/x.mp4") as Blob).text()).toBe("X");
+    expect([...lean.keys()].sort()).toEqual(["n/第 1 刷.assets/a.mp4", "n/第 1 刷.assets/x.mp4", "n/第 1 刷.md"]);
+    expect(await (lean.get("n/第 1 刷.assets/x.mp4") as Blob).text()).toBe("X");
     const full = await run(true);
-    expect([...full.keys()].filter((k) => k.endsWith(".mp4")).sort()).toEqual(["n/第 1 刷/appendix/另一支.mp4", "n/第 1 刷/media/a.mp4", "n/第 1 刷/media/x.mp4"]);
-    const chat = String(full.get("n/第 1 刷/chat.md"));
-    expect(chat).toContain("📎 [實驗.mp4](media/x.mp4)");
-    expect(chat).toContain("📎 [另一支.mp4](appendix/%E5%8F%A6%E4%B8%80%E6%94%AF.mp4)");
+    expect([...full.keys()].filter((k) => k.endsWith(".mp4")).sort()).toEqual(["n/第 1 刷.assets/a.mp4", "n/第 1 刷.assets/x.mp4", "n/第 1 刷.assets/另一支.mp4"]);
+    const chat = String(full.get("n/第 1 刷 AI 對話.md"));
+    expect(chat).toContain("📎 [實驗.mp4](第%201%20刷.assets/x.mp4)");
+    expect(chat).toContain("📎 [另一支.mp4](第%201%20刷.assets/另一支.mp4)");
   });
 });
 

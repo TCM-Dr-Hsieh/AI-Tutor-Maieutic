@@ -575,13 +575,13 @@ describe("匯出（SPEC §14.2）", () => {
     url: async () => ({ url: "", release: () => undefined }),
   });
 
-  it("網頁寫進 interactive/<圖說>.html（套件寫進檔案）；筆記裡是預覽圖連到網頁，自成一行時下面加「開啟互動模擬」", async () => {
+  it("網頁寫進 <圖說>.html（套件寫進檔案）；筆記裡是預覽圖連到網頁，自成一行時下面加「開啟互動模擬」", async () => {
     const files = { "interactive/a-ab12.html": "<p>彈簧</p>", "interactive/a-ab12.preview.svg": "<svg/>" };
     const out = await transformNote("前\n\n![彈簧 模擬](interactive/a-ab12.html#k=4)\n\n後", {}, renderer, media(files));
-    expect(out.text).toBe("前\n\n[![🧪 彈簧 模擬](images/interactive-1.png)](interactive/%E5%BD%88%E7%B0%A7%20%E6%A8%A1%E6%93%AC.html#k=4)\n\n🧪 [開啟互動模擬：彈簧 模擬](interactive/%E5%BD%88%E7%B0%A7%20%E6%A8%A1%E6%93%AC.html#k=4)（用瀏覽器開啟）\n\n後");
+    expect(out.text).toBe("前\n\n[![🧪 彈簧 模擬](interactive-1.png)](彈簧%20模擬.html#k=4)\n\n🧪 [開啟互動模擬：彈簧 模擬](彈簧%20模擬.html#k=4)（用瀏覽器開啟）\n\n後");
     const written = Object.fromEntries(out.files.map((f) => [f.path, typeof f.data === "string" ? f.data : new TextDecoder().decode(f.data)]));
-    expect(written["interactive/彈簧 模擬.html"]).toBe("<!--匯出--><p>彈簧</p>");
-    expect(written["images/interactive-1.png"]).toBe("PNG");
+    expect(written["彈簧 模擬.html"]).toBe("<!--匯出--><p>彈簧</p>");
+    expect(written["interactive-1.png"]).toBe("PNG");
     expect(out.missing).toEqual([]);
   });
 
@@ -589,7 +589,7 @@ describe("匯出（SPEC §14.2）", () => {
     const svgs: string[] = [];
     const r: ExportRenderer = { ...renderer, svgToPng: async (svg) => (svgs.push(svg), new TextEncoder().encode("PNG")) };
     const out = await transformNote("![彈簧](interactive/a-ab12.html)\n\n看[這裡](interactive/a-ab12.html#k=8)", {}, r, media({ "interactive/a-ab12.html": "<p/>" }), { obsidian: true });
-    expect(out.text).toBe("[![🧪 彈簧](./images/interactive-1.png)](<./interactive/彈簧.html>)\n\n🧪 [開啟互動模擬：彈簧](<./interactive/彈簧.html>)（用瀏覽器開啟）\n\n看[這裡](<./interactive/彈簧.html#k=8>)");
+    expect(out.text).toBe("[![🧪 彈簧](<./interactive-1.png>)](<./彈簧.html>)\n\n🧪 [開啟互動模擬：彈簧](<./彈簧.html>)（用瀏覽器開啟）\n\n看[這裡](<./彈簧.html#k=8>)");
     expect(out.files.filter((f) => f.path.endsWith(".html")).length).toBe(1);
     expect(svgs[0]).toContain(">彈簧</text>");
   });
@@ -598,7 +598,7 @@ describe("匯出（SPEC §14.2）", () => {
     const files = { "interactive/a-ab12.html": "<p/>", "documents/講義.pdf": "PDF" };
     const rel = await transformNote("看[這裡](interactive/a-ab12.html#k=0.2)\n\n[講義](documents/講義.pdf#page=2)", {}, renderer, media(files));
     const abs = await transformNote("看[這裡](/this/interactive/a-ab12.html#k=0.2)\n\n[講義](/this/documents/講義.pdf#page=2)", {}, renderer, media(files));
-    expect(rel.files.map((f) => f.path)).toContain("interactive/a.html");
+    expect(rel.files.map((f) => f.path)).toContain("a.html");
     expect(abs.text).toBe(rel.text);
     expect(abs.text).not.toContain("/this/");
     expect(abs.files.map((f) => f.path).sort()).toEqual(rel.files.map((f) => f.path).sort());

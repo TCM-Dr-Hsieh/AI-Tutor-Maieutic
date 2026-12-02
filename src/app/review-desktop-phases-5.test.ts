@@ -120,9 +120,9 @@ describe("#2 不在整行的影片與圖檔", () => {
     const md = ["> ![引文](media/real.mp4#t=5)", "- ![清單](media/real.mp4)", "請看 ![句中](media/real.mp4) 這段", "> ![不見](media/gone.mp4)"].join("\n");
     const r = await transformNote(md, {}, renderer, media);
     expect(r.text.split("\n")).toEqual([
-      "> [🎬 引文（從 0:05 開始）](media/real.mp4#t=5)",
-      "- [🎬 清單](media/real.mp4)",
-      "請看 [🎬 句中](media/real.mp4) 這段",
+      "> [🎬 引文（從 0:05 開始）](real.mp4#t=5)",
+      "- [🎬 清單](real.mp4)",
+      "請看 [🎬 句中](real.mp4) 這段",
       "> 🎬 不見（影片檔不見了：media/gone.mp4）",
     ]);
     expect(r.videos.map((v) => [v.from, v.uses.map((u) => u.line)])).toEqual([["media/real.mp4", [0, 1, 2]]]);
@@ -132,7 +132,7 @@ describe("#2 不在整行的影片與圖檔", () => {
   it("行內程式碼、跳脫的寫法不是影片；同一行真正的影片照常轉換", async () => {
     const md = ["`![範例](media/real.mp4)` 和 ![真的](media/real.mp4)", "", "\\![不是](media/real.mp4) 和 ![也是真的](media/real.mp4)"].join("\n");
     const r = await transformNote(md, {}, renderer, media);
-    expect(r.text.split("\n")).toEqual(["`![範例](media/real.mp4)` 和 [🎬 真的](media/real.mp4)", "", "\\![不是](media/real.mp4) 和 [🎬 也是真的](media/real.mp4)"]);
+    expect(r.text.split("\n")).toEqual(["`![範例](media/real.mp4)` 和 [🎬 真的](real.mp4)", "", "\\![不是](real.mp4) 和 [🎬 也是真的](real.mp4)"]);
     // 第 3 行跳脫了「!」：後面是連到影片的連結（第八輪起也記下來，複製失敗時換成文字）
     expect(r.videos[0].uses.map((u) => u.kind ?? "video")).toEqual(["video", "link", "video"]);
   });
@@ -141,15 +141,15 @@ describe("#2 不在整行的影片與圖檔", () => {
     // 同一段裡有真正的影片（這一段有圖片），範例在跨行的行內程式碼裡
     const md = ["![真的](media/real.mp4) `開頭", "![範例](media/gone.mp4)", "結尾`"].join("\n");
     const r = await transformNote(md, {}, renderer, media);
-    expect(r.text.split("\n")).toEqual(["[🎬 真的](media/real.mp4) `開頭", "![範例](media/gone.mp4)", "結尾`"]);
+    expect(r.text.split("\n")).toEqual(["[🎬 真的](real.mp4) `開頭", "![範例](media/gone.mp4)", "結尾`"]);
     expect(r.missing).toEqual([]);
   });
 
-  it("圖檔在清單、引文、句子中間也轉成 images/", async () => {
+  it("圖檔在清單、引文、句子中間也轉成 PNG", async () => {
     const md = ["- ![圖一](figures/a.svg)", "> 見 ![圖一](figures/a.svg)。", "![沒有的圖](figures/none.svg)"].join("\n");
     const r = await transformNote(md, { "figures/a.svg": "<svg/>" }, renderer);
-    expect(r.text.split("\n")).toEqual(["- ![圖一](images/a.png)", "> 見 ![圖一](images/a.png)。", "![沒有的圖](figures/none.svg)"]);
-    expect(r.files.map((f) => f.path)).toEqual(["images/a.png", "images/_source/a.svg"]);
+    expect(r.text.split("\n")).toEqual(["- ![圖一](a.png)", "> 見 ![圖一](a.png)。", "![沒有的圖](figures/none.svg)"]);
+    expect(r.files.map((f) => f.path)).toEqual(["a.png", "a.svg"]);
   });
 
   it("複製失敗時只換掉那一段，引文符號與同一行的文字照留", async () => {
@@ -175,7 +175,7 @@ describe("#2 不在整行的影片與圖檔", () => {
       sink: { begin: async (n) => n, write: async (p, d) => void files.set(p, d), finish: async () => ({ location: "mem" }) },
       renderer: { svgToPng: async () => null, blockSvg: async () => null },
     });
-    expect(String(files.get("n/第 1 刷/note.md"))).toBe("> 先看 🎬 心音（影片沒有匯出：磁碟空間不足） 再回答");
+    expect(String(files.get("n/第 1 刷.md"))).toBe("> 先看 🎬 心音（影片沒有匯出：磁碟空間不足） 再回答");
     expect(r.warnings).toEqual(["n/第 1 刷：影片 a.mp4 沒有匯出（磁碟空間不足；筆記裡改成文字說明）"]);
   });
 });

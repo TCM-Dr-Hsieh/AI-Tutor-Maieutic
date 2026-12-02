@@ -78,12 +78,12 @@ describe("#2 縮排程式碼的紅筆註腳", () => {
 describe("#3 影片片段的外層連結", () => {
   it("外層連到同一支、自己沒寫起訖：用裡面影片的起訖", async () => {
     const r = await transformNote("[![選段](media/real.mp4#t=5,20)](media/real.mp4)", {}, renderer, media);
-    expect(r.text).toBe("[🎬 選段（0:05–0:20）](media/real.mp4#t=5,20)");
+    expect(r.text).toBe("[🎬 選段（0:05–0:20）](real.mp4#t=5,20)");
   });
 
   it("外層自己寫了起訖、或連到別支影片：照外層的", async () => {
-    expect((await transformNote("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=30)", {}, renderer, media)).text).toBe("[🎬 選段（0:05–0:20）](media/real.mp4#t=30)");
-    expect((await transformNote("[![選段](media/real.mp4#t=5,20)](media/other.mp4)", {}, renderer, media)).text).toBe("[🎬 選段（0:05–0:20）](media/other.mp4)");
+    expect((await transformNote("[![選段](media/real.mp4#t=5,20)](media/real.mp4#t=30)", {}, renderer, media)).text).toBe("[🎬 選段（0:05–0:20）](real.mp4#t=30)");
+    expect((await transformNote("[![選段](media/real.mp4#t=5,20)](media/other.mp4)", {}, renderer, media)).text).toBe("[🎬 選段（0:05–0:20）](other.mp4)");
   });
 });
 
