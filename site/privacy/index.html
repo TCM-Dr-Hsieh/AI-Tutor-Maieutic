@@ -1,0 +1,165 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md -->
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; script-src 'self'; style-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>隱私權政策｜AI-Tutor-Maieutic</title>
+  <meta name="description" content="AI-Tutor-Maieutic 的隱私權政策：沒有我們的伺服器、不蒐集資料；學習資料存在你的電腦。這裡列出 App 什麼時候會把什麼送到哪裡。">
+  <link rel="canonical" href="https://tcm-dr-hsieh.github.io/AI-Tutor-Maieutic/privacy/">
+  <meta name="theme-color" content="#f5efe1" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#151b1f" media="(prefers-color-scheme: dark)">
+  <meta property="og:type" content="article">
+  <meta property="og:locale" content="zh_TW">
+  <meta property="og:site_name" content="AI-Tutor-Maieutic">
+  <meta property="og:title" content="隱私權政策｜AI-Tutor-Maieutic">
+  <meta property="og:description" content="沒有我們的伺服器、不蒐集資料；學習資料存在你的電腦。這裡列出 App 什麼時候會把什麼送到哪裡。">
+  <meta property="og:url" content="https://tcm-dr-hsieh.github.io/AI-Tutor-Maieutic/privacy/">
+  <meta property="og:image" content="https://tcm-dr-hsieh.github.io/AI-Tutor-Maieutic/assets/img/og.jpg">
+  <link rel="icon" type="image/png" href="../assets/img/favicon-64.png">
+  <link rel="apple-touch-icon" href="../assets/img/apple-touch-icon.png">
+  <link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+  <a class="skip" href="#main">跳到主要內容</a>
+
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="../">
+        <img class="logo" src="../assets/img/logo-192.webp" width="192" height="192" alt="">
+        AI-Tutor-Maieutic
+      </a>
+      <nav class="nav" aria-label="主要導覽">
+        <a href="../#features">功能</a>
+        <a href="../#start">開始使用前</a>
+        <a href="../#faq">常見問題</a>
+        <a class="btn" href="../#download">下載</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="doc">
+    <h1>隱私權政策</h1>
+    <p class="updated">最後更新：2026 年 12 月 2 日・適用於 AI-Tutor-Maieutic（Windows 桌面版）</p>
+
+    <div class="summary">
+      <ul>
+        <li><strong>沒有我們的伺服器，不蒐集任何資料</strong>：沒有帳號系統，沒有廣告、追蹤、使用統計或當機回報。</li>
+        <li><strong>學習資料存在你自己的電腦</strong>，我們（開發者）看不到。</li>
+        <li>用到 AI 功能時，內容<strong>直接從你的電腦送到你自己選、自己設定的服務</strong>，不經過我們。</li>
+        <li>另外有幾種情況會連到其他地方（微軟的語音、PubChem、下載 Python、網路圖片），下面的表都列出來了。</li>
+      </ul>
+    </div>
+
+    <h2>資料存在哪裡</h2>
+    <ul>
+      <li>學習包、白板、對話、評分紀錄等學習資料：<code>%APPDATA%\io.github.tcmdrhsieh.aitutormaieutic</code>。</li>
+      <li>App 介面（Microsoft Edge WebView2）的資料：<code>%LOCALAPPDATA%\io.github.tcmdrhsieh.aitutormaieutic</code>。</li>
+      <li>API 金鑰存在 Windows 的認證管理員（名稱含 <code>io.github.tcmdrhsieh.aitutormaieutic</code>），不寫進設定檔，也不會出現在網址與紀錄裡。</li>
+    </ul>
+
+    <h2>什麼時候會把資料送出去</h2>
+    <p>App 在下面這些情況會連線，資料直接從你的電腦送到表上的地方，不經過我們。這些服務怎麼處理你的資料，照各服務自己的條款與隱私權政策；費用由金鑰的擁有者負擔。</p>
+    <div class="table">
+      <table>
+        <thead>
+          <tr><th scope="col">送到哪裡</th><th scope="col">送出什麼</th><th scope="col">什麼時候</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="送到哪裡">你設定的 AI 服務（預設 OpenRouter，或你填的 OpenAI 相容服務）</td>
+            <td data-label="送出什麼">你的提問與對話、白板內容、需要的講義片段、對話附件、圖片與截圖；學習總導師會讀你所有專案的紀錄；AI 看影片時的影片截圖，或（模型支援時）整段影片。語音辨識沒有另外設定服務時，錄音、AI 看影片時沒有字幕那一段的聲音也送到這裡</td>
+            <td data-label="什麼時候">使用 AI 功能時（家教、紅筆批改、涵蓋度檢查、口試官、評分、學習總導師、產圖、AI 語音辨識等）。第一次使用前會先請你同意；同意綁定網址，網址改了要重新同意，也可以隨時撤回。</td>
+          </tr>
+          <tr>
+            <td data-label="送到哪裡">你另外設定的服務：語音辨識、LLM 校稿、朗讀、對齊、產圖、向量（語意搜尋）、LLM Rerank</td>
+            <td data-label="送出什麼">錄音（與前後文）、AI 看影片時沒有字幕那一段的聲音、要校稿或朗讀的文字、旁白的聲音與原稿（對齊）、產圖的描述與參考圖。語意搜尋：搜尋的查詢句，以及要建索引的文字（依搜尋範圍，可能包括講義、題目、影片字幕、對話紀錄、對話附件、白板）；開了 LLM Rerank 時，查詢句與候選的片段也會送到 Rerank 服務</td>
+            <td data-label="什麼時候">開啟這些功能時。服務不在你自己的電腦上（不是 localhost）時，要在設定另外打勾同意。</td>
+          </tr>
+          <tr>
+            <td data-label="送到哪裡">微軟的線上語音辨識</td>
+            <td data-label="送出什麼">語音輸入的錄音</td>
+            <td data-label="什麼時候">語音輸入用「瀏覽器內建」（預設）時，由 WebView2（Microsoft Edge 的元件）送到微軟的線上語音辨識。不想這樣，可以改用你自己設定的 AI 語音辨識。</td>
+          </tr>
+          <tr>
+            <td data-label="送到哪裡">微軟的線上語音</td>
+            <td data-label="送出什麼">要朗讀的文字</td>
+            <td data-label="什麼時候">朗讀 AI 的回覆、動畫旁白還沒配音時，用「系統語音」（預設）：電腦上有微軟的線上自然語音（名稱有 Online、Natural）的話，「自動」會優先用它，文字由 WebView2 送到微軟。不想這樣，在「設定 → 🎤 語音與影片」選名稱沒有 Online、Natural 的聲音。旁白投影片沒有音檔時，照學習包的語言挑第一個系統聲音（不照這個設定），也可能是線上語音。</td>
+          </tr>
+          <tr>
+            <td data-label="送到哪裡">圖片所在的網站</td>
+            <td data-label="送出什麼">一般的圖片請求（對方看得到你的 IP 位址）</td>
+            <td data-label="什麼時候">App 顯示的 Markdown 內容（對話、白板、學習檔案、快速學習的課程簡介、匯出的 PDF 等）裡有網路圖片的網址時，例如 AI 的回覆用 Markdown 附了一張網路上的圖片。學習包、白板插入的圖片都在你的電腦，不會這樣。</td>
+          </tr>
+          <tr>
+            <td data-label="送到哪裡">PubChem（美國國家醫學圖書館的化學資料庫）</td>
+            <td data-label="送出什麼">只有化合物的英文名稱</td>
+            <td data-label="什麼時候">用化合物名稱查結構時。可以在「設定 → AI 行為」關閉。</td>
+          </tr>
+          <tr>
+            <td data-label="送到哪裡">jsDelivr、PyPI（公開的下載站）</td>
+            <td data-label="送出什麼">不送學習內容，只下載 Python 與套件</td>
+            <td data-label="什麼時候">第一次用到 Python 時（資料分析、iPhone 的 HEIC 照片轉檔、在設定按「預先下載完整套件」），以及第一次用到還沒下載的套件時。</td>
+          </tr>
+          <tr>
+            <td data-label="送到哪裡">你填的服務（或 OpenRouter）</td>
+            <td data-label="送出什麼">不送學習內容：讀模型清單；測試用 App 內建的範例。朗讀的「測試」還會把合成的範例聲音送到你設定並同意的對齊或語音辨識服務</td>
+            <td data-label="什麼時候">在設定按「讀取模型清單」「測試」「🆓 使用免費模型」時。使用免費模型會先讀 OpenRouter 的模型清單；已經同意使用 AI 服務的話，還會用你的金鑰對推薦的模型各送一次「hi」，確認能不能用。</td>
+          </tr>
+          <tr>
+            <td data-label="送到哪裡">OpenRouter 的授權頁</td>
+            <td data-label="送出什麼">在你的瀏覽器裡登入、授權</td>
+            <td data-label="什麼時候">按「一鍵連結 OpenRouter」時。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>免費模型</h3>
+    <p>使用 OpenRouter 的免費模型時，部分供應商會保留你的輸入內容，或拿去訓練模型。用免費模型時請不要寫個人資料；可以在 OpenRouter 帳號的 Settings → Privacy 調整允許的範圍。</p>
+
+    <h3>WebView2</h3>
+    <p>App 的介面用 Microsoft Edge WebView2 顯示。電腦沒有 WebView2 時，安裝程式會從微軟下載。WebView2 本身的更新、安全檢查（SmartScreen）與診斷資料，照微軟的設定與<a href="https://www.microsoft.com/zh-tw/privacy/privacystatement">隱私權聲明</a>。</p>
+
+    <h2>刪除資料</h2>
+    <ul>
+      <li>刪除上面兩個資料夾，就刪除 App 在這台電腦上的所有學習資料與設定。</li>
+      <li>金鑰：到 Windows 的「認證管理員」→「Windows 認證」，刪除名稱含 <code>io.github.tcmdrhsieh.aitutormaieutic</code> 的項目。</li>
+      <li>已經送到 AI 服務或其他服務的內容，請照那個服務的方式刪除（例如到 OpenRouter 的帳號設定）。</li>
+    </ul>
+
+    <h2>Google 雲端硬碟同步</h2>
+    <p>目前的版本沒有同步功能。之後加入時，只會用你自己的 Google 雲端硬碟裡 App 專用的資料夾（App 看不到你其他的檔案），並會先更新這份隱私權政策。</p>
+
+    <h2>兒童</h2>
+    <p>App 的分級是 13 歲以上。我們不蒐集任何人的資料，包括兒童。</p>
+
+    <h2>這個網站</h2>
+    <p>這個網站放在 GitHub Pages。網站本身沒有分析、追蹤或 cookie，也不載入外部字型；教學影片要按了才會從 YouTube（youtube-nocookie.com）載入，之後照 YouTube 的隱私權政策。GitHub 可能為了安全與維運記錄造訪者的 IP 位址，請見 <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub 的隱私聲明</a>。</p>
+
+    <h2>政策變更</h2>
+    <p>政策有變更時，會更新這一頁與上面的「最後更新」日期；重大變更也會寫在新版的 Release 說明。</p>
+
+    <h2>聯絡</h2>
+    <p>有問題或疑慮，請到 <a href="https://github.com/TCM-Dr-Hsieh/AI-Tutor-Maieutic/issues">GitHub Issues</a> 提出。Issues 是公開的，請不要寫個人資料或金鑰。</p>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap">
+      <div class="lab">
+        <img class="logo" src="../assets/img/logo-192.webp" width="192" height="192" alt="">
+        <div><b>謝醫師的 AI 實驗室</b>臨床中醫師的開源 AI 工具與實戰教學</div>
+      </div>
+      <ul>
+        <li><a href="https://github.com/TCM-Dr-Hsieh/AI-Tutor-Maieutic/releases/latest">下載</a></li>
+        <li><a href="https://github.com/TCM-Dr-Hsieh/AI-Tutor-Maieutic">原始碼（GitHub）</a></li>
+        <li><a href="https://github.com/TCM-Dr-Hsieh/AI-Tutor-Maieutic/issues">回報問題</a></li>
+        <li><a href="../">首頁</a></li>
+      </ul>
+      <p class="copy">© 2026 TCM-Dr-Hsieh (Hong-Wen Hsieh)</p>
+    </div>
+  </footer>
+</body>
+</html>

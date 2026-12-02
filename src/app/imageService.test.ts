@@ -264,7 +264,7 @@ describe("複查", () => {
     expect(Object.keys(headersOf(sent[1])).sort()).toEqual(["Authorization"]);
     expect(Object.keys(headersOf(sent[2])).sort()).toEqual(["Content-Type"]);
     await agentImageGenerator(mainLlm(), () => ({ ...imageSettingOf(S({ imageModel: "seedream" })), rev: 0 }))("a heart");
-    expect(headersOf(sent[3])["X-Title"]).toBeTruthy();
+    expect(headersOf(sent[3])["X-Title"]).toBe("AI-Tutor-Maieutic");
   });
 
   it("P3：不能產圖時，FigureAi 說明原因（產圖服務還沒同意、沒有產圖模型）", () => {

@@ -110,7 +110,7 @@ describe("設定頁：語音辨識服務、前後文、LLM 校稿", () => {
   it("LLM 校稿：開啟後填服務；外部服務要同意；測試校稿用內建的範例，說明有沒有改對", async () => {
     const { onSave } = open({ speechMode: "asr" });
     act(() => field("開啟 LLM 校稿", "checkbox").click());
-    type("校稿服務網址", "http://100.85.255.46:8080/v1");
+    type("校稿服務網址", "http://100.64.0.10:8080/v1");
     type("模型（建議用 instruct", "qwen3.8-27b");
     expect(text()).toContain("我同意把前後文（白板、對話的內容）和辨識結果送到這個校稿服務");
     const sent: Array<Record<string, unknown>> = [];
@@ -126,7 +126,7 @@ describe("設定頁：語音辨識服務、前後文、LLM 校稿", () => {
     expect(sent[0].model).toBe("qwen3.8-27b");
     act(() => field("我同意把前後文", "checkbox").click());
     save();
-    expect(onSave.mock.calls[0][0]).toMatchObject({ proofEnabled: true, proofUrl: "http://100.85.255.46:8080/v1", proofModel: "qwen3.8-27b", proofConsentUrl: "http://100.85.255.46:8080/v1" });
+    expect(onSave.mock.calls[0][0]).toMatchObject({ proofEnabled: true, proofUrl: "http://100.64.0.10:8080/v1", proofModel: "qwen3.8-27b", proofConsentUrl: "http://100.64.0.10:8080/v1" });
   });
 
   it("朗讀：預設系統語音；改成 API 後網址空白用上面的 AI 服務，填外部網址要同意；試聽送一句範例；儲存帶著這些設定", async () => {

@@ -42,8 +42,8 @@ export interface LlmConfig {
   /** 可以不用金鑰（另外填網址的產圖服務，例如本機的；2026-11-26）：沒有金鑰時不帶 Authorization */
   keyless?: boolean;
   /**
-   * 只帶 Content-Type 與 Authorization，不帶 X-Title（另外填網址的產圖服務：服務的 CORS 可能只允許這兩個，
-   * 多一個標頭瀏覽器就擋下；X-Title 是給 OpenRouter 看的。複查 P2）
+   * 只帶 Content-Type 與 Authorization，網址是 OpenRouter 也不帶 X-Title（另外填網址的產圖服務；複查 P2）。
+   * 其他請求的 X-Title 照網址判斷，只送給 OpenRouter（isOpenRouterUrl，v1.0.1）
    */
   bareHeaders?: boolean;
   /** 設定的「每次回應最多幾個 token」（沒有帶用預設）：chatCompletion 沒有指定 max_tokens 時照這個送（2026-11-27） */
@@ -76,18 +76,38 @@ export class LlmError extends Error {
   }
 }
 
+/**
+ * 網址的主機是 OpenRouter（openrouter.ai 或它的子網域）。X-Title 只送給它（SPEC §16.1，v1.0.1）：
+ * 自架服務的 CORS 常只准 Authorization、Content-Type，多帶一個標頭瀏覽器的預檢就不通過，請求根本沒送出
+ * （2026-12-02 使用者用自架的 qwen3.8-27b 實測：只看到「Failed to fetch」）。
+ */
+export function isOpenRouterUrl(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
+  } catch {
+    return false;
+  }
+}
+
 function headers(cfg: LlmConfig): Record<string, string> {
   if (!cfg.apiKey && !cfg.keyless) throw new LlmError("尚未設定 API 金鑰：請到「設定」輸入你的 OpenRouter（或相容服務）金鑰。");
   return {
     ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
     "Content-Type": "application/json",
-    ...(cfg.bareHeaders ? {} : { "X-Title": "Study TD Whiteboard" }),
+    ...(!cfg.bareHeaders && isOpenRouterUrl(cfg.baseUrl) ? { "X-Title": "AI-Tutor-Maieutic" } : {}),
   };
 }
 
 const REDIRECT_HINT_PREFIX = "連線失敗：";
-/** 連不上時的說明：網址會轉到別的地方時，App 不跟過去（瀏覽器分不出這兩種情況） */
+/** 連不上時的說明：網址會轉到別的地方時，App 不跟過去（瀏覽器分不出這和連不上） */
 export const REDIRECT_HINT = "如果這個 API 網址會轉到別的網址，App 不會跟過去（你同意的是這個網址）：請在設定填轉過去之後的最終 API 網址，並重新同意。";
+/**
+ * 網址不是 OpenRouter 時再多一句（v1.0.1）：自架的服務沒開、連不到，或 CORS 擋下，瀏覽器一樣只說 Failed to fetch。
+ * App 的來源：桌面版是 http://tauri.localhost（瀏覽器開發模式是 http://localhost:5183）
+ */
+export const SELF_HOSTED_HINT =
+  "自架的服務也可能是沒有開、這台電腦連不到，或 CORS 設定擋下：CORS 要允許 App 的來源（桌面版是 http://tauri.localhost），以及 Authorization、Content-Type 標頭。";
 
 function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.resolve();
@@ -119,7 +139,7 @@ async function postJson(cfg: LlmConfig, path: string, body: unknown, attempt = 0
   } catch (e) {
     if ((e as Error).name === "AbortError") throw e;
     if (attempt < 1) return postJson(cfg, path, body, attempt + 1);
-    throw new LlmError(`${REDIRECT_HINT_PREFIX}${(e as Error).message}。${REDIRECT_HINT}`);
+    throw new LlmError(`${REDIRECT_HINT_PREFIX}${(e as Error).message}。${REDIRECT_HINT}${isOpenRouterUrl(cfg.baseUrl) ? "" : SELF_HOSTED_HINT}`);
   }
   const text = await res.text();
   let json: Record<string, unknown> = {};

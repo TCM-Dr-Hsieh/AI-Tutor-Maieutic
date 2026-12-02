@@ -263,7 +263,7 @@ describe("LLM 校稿", () => {
 
   it("外部的校稿服務沒有同意：不送，用原本的辨識結果並說明", async () => {
     const calls = routes(() => json({ text: "承氣" }), proofReply("不應該"));
-    const r = await voiceAccess(makeAi({ ...LOCAL_ASR, ...PROOF, proofUrl: "http://100.85.255.46:8080/v1" })).transcribe!(WAV, new AbortController().signal, "ctx");
+    const r = await voiceAccess(makeAi({ ...LOCAL_ASR, ...PROOF, proofUrl: "http://100.64.0.10:8080/v1" })).transcribe!(WAV, new AbortController().signal, "ctx");
     expect(r).toMatchObject({ text: "承氣", notice: expect.stringContaining("還沒有同意") });
     expect(calls).toHaveLength(1);
   });

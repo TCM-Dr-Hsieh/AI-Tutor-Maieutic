@@ -6,6 +6,8 @@
 
 沒有學習包也能學：左欄的 **⚡ 快速學習** 可以自己建章節、寫課程簡介、匯入手上的文件，再開學習筆記和 AI 一起學（SPEC §8.4）。
 
+官網（下載、安裝說明、教學影片）：https://tcm-dr-hsieh.github.io/AI-Tutor-Maieutic/ ；隱私權政策：https://tcm-dr-hsieh.github.io/AI-Tutor-Maieutic/privacy/
+
 完整規格見 [SPEC.md](SPEC.md)。
 
 ## 目前進度
@@ -39,6 +41,7 @@ src/
 src-tauri/                 Tauri 2（Rust）外殼
 skills/ai-tutor-skill/     產生學習包的 skill（MIT）
 tests/skill/               skill 腳本的測試（pytest）
+site/                      官網（GitHub Pages）：首頁、隱私權政策；推送時由 .github/workflows/pages.yml 發布（SPEC §17.1）
 playground/                本機試做的學習包（不進版本控制）
 ```
 
@@ -74,7 +77,7 @@ npm install
 
 ### 隨附元件的原始碼
 
-安裝檔裡有幾個元件，npm 套件裡只有轉譯後的程式或預先編譯的 wasm。對應的原始碼與建置方式（v1.0.0 用的版本；和 `scripts/licenses/manifest.json` 的 `sources` 同一份）：
+安裝檔裡有幾個元件，npm 套件裡只有轉譯後的程式或預先編譯的 wasm。對應的原始碼與建置方式（v1.0.0 起用的版本；和 `scripts/licenses/manifest.json` 的 `sources` 同一份）：
 
 | 元件（安裝檔裡的形式） | 對應的原始碼與建置方式 |
 |---|---|

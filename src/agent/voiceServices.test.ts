@@ -150,12 +150,12 @@ describe("自訂的語音辨識服務（/audio/transcriptions，JSON 的 input_a
 });
 
 describe("LLM 校稿（/chat/completions，回傳修正後的整段文字）", () => {
-  const cfg = { baseUrl: "http://100.85.255.46:8080/v1", model: "qwen3.8-27b" };
+  const cfg = { baseUrl: "http://100.64.0.10:8080/v1", model: "qwen3.8-27b" };
 
   it("送校稿的指示、前後文與辨識結果；不送溫度、不設長度上限；不跟隨重新導向", async () => {
     const calls = mockFetch({ choices: [{ message: { content: "足陽明胃經從承泣穴開始" } }] });
     expect(await httpProofread(cfg, "穴位：承泣", "足陽明胃經從承氣穴開始")).toBe("足陽明胃經從承泣穴開始");
-    expect(calls[0].url).toBe("http://100.85.255.46:8080/v1/chat/completions");
+    expect(calls[0].url).toBe("http://100.64.0.10:8080/v1/chat/completions");
     expect(calls[0].body).toEqual({ model: "qwen3.8-27b", messages: proofMessages("穴位：承泣", "足陽明胃經從承氣穴開始") });
     expect(calls[0].init.redirect).toBe("error");
     const [system, user] = proofMessages("穴位：承泣", "足陽明胃經從承氣穴開始");

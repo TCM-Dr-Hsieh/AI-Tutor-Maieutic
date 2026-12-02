@@ -55,6 +55,7 @@
 | `src-tauri/src/` | Rust：金鑰、OAuth、PDF、互動網頁的導覽防護（`frames.rs`）與截螢幕（`capture.rs`）、開本機檔案（`localfiles.rs`）、自我測試 | `lib.rs`（指令註冊）、`secrets.rs` |
 | `skills/ai-tutor-skill/` | 產生學習包的 skill（Python，MIT） | `SKILL.md` |
 | `scripts/` | 用真的模型跑的 smoke 測試；打包時產生第三方授權清單 | `thirdPartyLicenses.ts` |
+| `site/` | 官網（GitHub Pages，SPEC §17.1）：首頁、隱私權政策；推送到 main 時由 `.github/workflows/pages.yml` 發布 | `index.html`、`privacy/index.html`、`assets/site.css` |
 
 測試和程式放在一起（`xxx.test.ts`），用 vitest；要畫面或 DOM 的測試在檔案第一行寫 `// @vitest-environment jsdom`。
 
@@ -155,7 +156,8 @@
 | **介面文字** | 大部分直接寫在元件裡（繁體中文）；共用的在 `i18n/zh-TW.ts`。 |
 | **加一個原始檔** | 開頭兩行照抄別的檔案：`// SPDX-License-Identifier: GPL-3.0-only` 與 `// Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md`（GPL-3.0 §7 的額外許可要在原始檔註明；測試檔不用）。CSS 用 `/* … */`，HTML 用 `<!-- … -->`（寫在 `<!doctype html>` 後面）。沒寫 `src/app/licenseHeaders.test.ts` 會失敗。 |
 | **加一個套件（npm 或 Rust）** | 「ℹ 關於」的第三方授權清單在打包時自動產生，不用手寫。<br>套件沒有附授權檔時，打包會警告「這些套件沒有附授權全文」：在 `scripts/licenses` 補上（說明在那個資料夾的 README.md）。<br>套件另外把授權檔放在子資料夾、而且那些檔案會複製進 dist（像 pdf.js 的字型、wasm）：在 `vite.config.ts` 的 `extraDirs` 登記。<br>新的套件授權要和 GPL-3.0 相容（MIT、BSD、Apache-2.0、ISC、MPL-2.0 等可以；只有 GPL 不相容的授權，例如 EPL-2.0 單獨一個、SSPL，不能用）。也不要加第三方的 GPL 程式碼：本程式的額外許可（`LICENSE-EXCEPTION.md`）只涵蓋版權人自己的程式碼（所以 Mermaid 的 ELK 排版 elkjs 不打包，`src/lib/elkStub.ts`）。 |
-| **改版本號** | 5 個地方一起改：`package.json`、`package-lock.json`（最上面兩處）、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`（`ai-tutor-maieutic` 那一段）、`src-tauri/tauri.conf.json`。「ℹ 關於」顯示 `package.json` 的版本。 |
+| **改官網** | `site/` 是純靜態的 HTML、CSS，加一個小 JS（YouTube 影片按了才載入），不用建置。<br>預覽：`.claude/launch.json` 的 `site`（`python -m http.server`，http://localhost:4400）。<br>載入時不能連第三方（外部的字型、script、圖片、iframe 都不行），下載按鈕連 `/releases/latest`、不寫版本號；`src/app/site.test.ts` 會檢查這些、站內連結與圖片、授權註記。<br>圖片用 ffmpeg 轉成 WebP 放在 `site/assets/img/`，`<img>` 要寫替代文字與寬高。<br>**送出資料的地方改了**（新的服務、預設值），`site/privacy/index.html` 的隱私權政策要一起改、更新「最後更新」日期（SPEC §16.4）。<br>推送後幾分鐘生效（repo 的 Actions 頁看得到「發布官網」）。 |
+| **改版本號** | 5 個地方一起改：`package.json`、`package-lock.json`（最上面兩處）、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`（`ai-tutor-maieutic` 那一段）、`src-tauri/tauri.conf.json`。「ℹ 關於」顯示 `package.json` 的版本。`src/agent/requestHeaders.test.ts` 檢查其他幾處都和 `package.json` 一樣，漏改會失敗。 |
 
 ## 5. 品質流程（每次修改照這個順序）
 
@@ -165,7 +167,7 @@
 4. **更新文件**：SPEC 對應的段落、`docs/user-guide.md`（使用說明；學習總導師回答「怎麼用」時讀它）、`docs/manual-test-checklist.md`（手動檢查清單）。
 5. **審查文件**：`docs/review/xxx.md`，寫問題、原因、修法、測試、突變；之後每一輪複查加一節。
 6. **subagent 檢查，再交給另一個 AI 複查**；使用者說要提交才提交，說要推送才推送。
-7. **打包**：`npm run tauri:build`（幾分鐘；輸出 `src-tauri/target/release/bundle/nsis/`）。打包後把 `dist/third-party-sources.md`、`dist/third-party-licenses.json` 複製到同一個資料夾（Release 要和安裝檔一起上傳，標題寫的提交要和安裝檔同一個），手動檢查清單開頭的安裝檔時間與提交跟著改。發布時從 Release 標籤的那個提交打包（「ℹ 關於」的提交編號才對得上；SPEC §17）。
+7. **打包**：`npm run tauri:build`（幾分鐘；輸出 `src-tauri/target/release/bundle/nsis/`）。打包後把 `dist/third-party-sources.md`、`dist/third-party-licenses.json` 複製到同一個資料夾（Release 要和安裝檔一起上傳，標題寫的提交要和安裝檔同一個），手動檢查清單開頭的安裝檔時間與提交跟著改。發布時從 Release 標籤的那個提交打包（「ℹ 關於」的提交編號才對得上；SPEC §17）。官網的下載按鈕連到最新版，發新版不用改網站；Release 說明要寫安裝檔的 SHA-256（官網教人比對）。
 
 收尾原則：常見的問題要修，罕見但嚴重的要修；罕見的小問題好修就修，不好修就記下來，以免越修衍生越多問題。
 
@@ -178,6 +180,7 @@
   - 開發伺服器會直接提供專案資料夾裡的檔案，例如 `__aiTutorDev.importZipFromUrl("/playground/test-pack/dist/xxx.zip")`。
   - 執行後會開匯入視窗、先檢查格式，還要按確認才會寫入（和手動選檔匯入一樣）。
 - **CodeMirror 量不到 margin**：白板上的區塊（圖、公式、紅筆旁註）間距要用外層的 padding，不能用 margin，不然下面的字會點不準（`editor/livePreview.ts` 的 `outerBlock`、`editor/remeasure.ts`）。
+- **送到服務的請求不要多帶標頭**：自架服務的 CORS 常只准 `Authorization`、`Content-Type`。多帶一個（例如給 OpenRouter 看的 `X-Title`），瀏覽器的預檢就不通過，請求根本沒送出，畫面只看到「Failed to fetch」。Node 或 curl 測不出來，因為它們不做 CORS。`X-Title` 只在網址是 OpenRouter 時帶（`openrouter.ts` 的 `isOpenRouterUrl`）。新加的服務也只帶這兩個；要驗證，在瀏覽器頁面裡用 fetch 實際送一次（SPEC §16.1，v1.0.1）。
 - **金鑰、同意都綁網址**：任何會改網址的地方，都要想到金鑰（`changeServiceUrl`／`withBaseUrl`）和同意（`aiConsent`＋`consentBaseUrl`）。
 - **設定改了要能停**：新增一個會送資料出去的服務，要比照第 3.3 節，給它一個「設定版本」：撤回同意或換了服務時，送到一半的請求要停，晚回來的結果不用。
 - **還沒有真的使用者**：資料格式、設定預設值可以直接改，不做遷移（真的有使用者之後就要改成要做）。
@@ -194,6 +197,7 @@
 | `npm run dev` | 瀏覽器開發模式（http://localhost:5183；`.claude/launch.json` 的 `app-dev`） |
 | `npm run tauri:dev` | 桌面版開發模式 |
 | `npm test` | 全部單元測試（約 3,300 個） |
+| 官網預覽 | `.claude/launch.json` 的 `site`（http://localhost:4400，直接提供 `site/` 的檔案） |
 | `npm run typecheck` | 型別檢查 |
 | `npm run tauri:build` | 打包 Windows 安裝檔（會執行 `cargo metadata`、`cargo tree` 產生第三方授權清單；新電腦第一次可能要連網下載 crate） |
 | `npm run agent:smoke` 等 | 用真的模型跑一次 Agent（`scripts/`，會花錢） |
