@@ -19,6 +19,7 @@ import { resolveColor } from "./palette";
 import { dashArray } from "./dash";
 import { textAdvance } from "./measure";
 import { parseGradients, type GradientMap } from "./gradient";
+import { checkFragment, FRAGMENT_LIMITS, fragmentRuleErrors } from "./svgFragment";
 import { svgPaints, type PaintContext } from "./visible";
 import { FIGURE_FONT } from "./font";
 import { isPaintValue, parseCssColor } from "./cssColor";
@@ -104,6 +105,9 @@ export type FigureElement = (
   | { type: "segment3d"; from: Pt3; to: Pt3; arrow?: "none" | "end" | "start" | "both"; label?: string; style?: Style }
   | { type: "polygon3d"; points: Pt3[]; style?: Style }
   | { type: "image"; href: string; from: Pt; to: Pt; opacity?: number }
+  // SVG 片段（SPEC §11.7）：content 是 <svg> 裡面的內容；有 at 時用自己的像素座標、原點對準 at（rotate 逆時針、scale 以 at 為中心），
+  // 沒有 at 時用整張畫布的像素座標
+  | { type: "svg"; content: string; at?: Pt; rotate?: number; scale?: number; opacity?: number }
   // 科學繪圖（SPEC §11.2）
   | { type: "xfunction"; expr: string; domain?: [number, number]; label?: string; style?: Style }
   | { type: "implicit"; expr: string; label?: string; style?: Style }
@@ -168,6 +172,13 @@ export interface RenderResult {
   visibleElements: number[];
   /** 圖形（data-el 那一組）看得到的元素序號 */
   visibleBodies: number[];
+  /**
+   * 照「當作看得到」的規則算看得到的 SVG 片段序號（用到判斷看不看得到的程式不認得的寫法；SPEC §11.7）：
+   * 動畫判斷透明度比 1 低的時候（show、flash）也照這個規則，不再拿片段的內容重新判斷（外審 P2）
+   */
+  opaqueBodies?: number[];
+  /** 畫出來的 SVG 片段的透明度與縮放（沒寫是 1）：動畫在兩格之間判斷看不看得到用（第二次外審 P3） */
+  fragmentState?: Record<number, { opacity: number; scale: number }>;
   /** 標籤（data-el-label 那一組）看得到的元素序號 */
   visibleLabels: number[];
 }
@@ -357,6 +368,11 @@ export function renderFigure(specIn: FigureSpec, opts: RenderOptions = {}): Rend
   if (!rotated) body.push(...axes3dBody);
 
   // ---- 4. 元素 ----
+  /** 用到判斷看不看得到的程式不認得的寫法的 SVG 片段（濾鏡、遮罩、<use>……）：當作看得到（SPEC §11.7） */
+  const opaqueFragments = new Set<number>();
+  const fragmentState: Record<number, { opacity: number; scale: number }> = {};
+  /** 畫到第幾個 SVG 片段（一張圖最多 10 個；圖檔裡的 spec 被改過時也只畫前 10 個） */
+  let fragmentCount = 0;
   const drawElement = (el: FigureElement, idx: number) => {
     const ctx = `elements[${idx}]（${(el as { type?: string }).type ?? "?"}）`;
     try {
@@ -669,6 +685,28 @@ export function renderFigure(specIn: FigureSpec, opts: RenderOptions = {}): Rend
           body.push(`<image href="${esc(el.href)}" x="${fmt(Math.min(ax, bx))}" y="${fmt(Math.min(ay, by))}" width="${fmt(Math.abs(bx - ax))}" height="${fmt(Math.abs(by - ay))}" preserveAspectRatio="xMidYMid meet"${el.opacity != null ? ` opacity="${fmt(el.opacity)}"` : ""}/>`);
           return;
         }
+        case "svg": {
+          // 和 draw_figure 畫之前同一套檢查（圖檔裡的 spec 被改過時不畫、記警告）；id 加上 svg<序號>_
+          if (++fragmentCount > FRAGMENT_LIMITS.maxFragments) return void warnings.push(`${ctx}：一張圖最多 10 個 SVG 片段，這個不畫`);
+          const f = checkFragment(el.content, `svg${idx}_`);
+          const problems = [...fragmentRuleErrors(el as unknown as Record<string, unknown>, { mode: "frame" }), ...(f.ok ? [] : f.errors)];
+          if (problems.length || !f.ok) return void warnings.push(`${ctx}：${problems.join("；")}`);
+          // 負的 scale 當成 0（動畫還沒出現的格子），什麼都不畫
+          const sc = el.scale == null ? null : Math.max(0, Math.round(Number(el.scale) * 1e4) / 1e4);
+          // scale 是 0 時什麼都不畫：不當作看得到（第二輪複查：用到 style 這類寫法時原本算看得到），由現有的判斷算成看不到
+          if (f.opaque && sc !== 0) opaqueFragments.add(idx);
+          fragmentState[idx] = { opacity: elementOpacity(el) ?? 1, scale: sc ?? 1 };
+          if (el.at == null) return void body.push(`<g>${f.svg}</g>`);
+          const at = resolve(el.at, ctx);
+          if (!at) return;
+          const [px, py] = P(at);
+          let inner = f.svg;
+          // 數學座標的逆時針在畫布（y 朝下）上是 rotate 的負值；縮放取 4 位小數（小圖示縮小時才不會差太多）
+          if (sc != null) inner = `<g transform="scale(${String(sc)})">${inner}</g>`;
+          if (el.rotate != null) inner = `<g transform="rotate(${fmt(-Number(el.rotate))})">${inner}</g>`;
+          body.push(`<g transform="translate(${fmt(px)} ${fmt(py)})">${inner}</g>`);
+          return;
+        }
         default:
           warnings.push(`${ctx}：不支援的元素類型`);
       }
@@ -712,7 +750,8 @@ export function renderFigure(specIn: FigureSpec, opts: RenderOptions = {}): Rend
       gradParsed = gradients.length;
     }
     const grads = gradMap.size ? gradMap : undefined;
-    const bodyShows = drewBody && svgPaints(body.slice(b0).join(""), { width: W, height: H }, { gradients: grads, inherit: BODY_STYLE });
+    // SVG 片段用到不認得的寫法時當作看得到（整個元素透明度是 0 的除外；SPEC §11.7）
+    const bodyShows = drewBody && ((opaqueFragments.has(idx) && op !== 0) || svgPaints(body.slice(b0).join(""), { width: W, height: H }, { gradients: grads, inherit: BODY_STYLE }));
     const labelShows = drewLabel && svgPaints(labels.slice(l0).join(""), { width: W, height: H }, { gradients: grads });
     if (bodyShows) visibleBodies.push(idx);
     if (labelShows) visibleLabels.push(idx);
@@ -746,7 +785,7 @@ export function renderFigure(specIn: FigureSpec, opts: RenderOptions = {}): Rend
     ...labels,
     `</svg>`,
   ].join("\n");
-  return { svg, width: W, height: H, warnings, view: v, drawn: axesDrawn || visibleElements.length > 0, axesDrawn, visibleElements, visibleBodies, visibleLabels };
+  return { svg, width: W, height: H, warnings, view: v, drawn: axesDrawn || visibleElements.length > 0, axesDrawn, visibleElements, visibleBodies, visibleLabels, opaqueBodies: [...opaqueFragments], fragmentState };
 }
 
 // ---------------------------------------------------------------------------
@@ -804,6 +843,9 @@ function autoView(
       case "point":
       case "text":
         add(quiet(el.at));
+        break;
+      case "svg":
+        if (el.at != null) add(quiet(el.at));
         break;
       case "point3d":
         add(quiet3(el.at));
@@ -1082,11 +1124,15 @@ function expandRegular(elements: FigureElement[], warnings: string[], known: Rea
 /** 不等式區域、曲面的 style.opacity 是填色的透明度（各自處理），不套在整個元素上 */
 const OWN_OPACITY_TYPES = new Set(["inequality", "surface"]);
 
-/** 整個元素的透明度（style.opacity）；沒給、不是數字時回傳 null */
+/**
+ * 整個元素的透明度（style.opacity；SVG 片段是 opacity）；沒給、不是數字時回傳 null。
+ * 取到小數第 2 位，和寫進 SVG 的一樣（fmt）：判斷看不看得到也用這個值（第三次外審 P3：0.004 寫成 0，
+ * SVG 片段原本照 0.004 算看得到，存下全透明的圖）
+ */
 function elementOpacity(el: FigureElement): number | null {
-  const o = (el as { style?: Style }).style?.opacity;
+  const o = el.type === "svg" ? el.opacity : (el as { style?: Style }).style?.opacity;
   if (typeof o !== "number" || !Number.isFinite(o) || OWN_OPACITY_TYPES.has(el.type)) return null;
-  return Math.min(1, Math.max(0, o));
+  return Number(fmt(Math.min(1, Math.max(0, o))));
 }
 
 function lineSvg(ax: number, ay: number, bx: number, by: number, style?: Style): string {
@@ -1402,5 +1448,5 @@ export const FIGURE_DSL_GUIDE = `繪圖 spec（JSON）規則：
 - style: {color:"blue-6", width:2, dashed:true（短虛線；"long" 是長虛線）, fill:"yellow-2", fillOpacity:0.5（只有填色透明）, opacity:0.5（整個元素透明）}；color:"none" 不畫框線（只留填色）。
 - 顏色：任何色碼（#2563eb）都可以，也可以用色票：紅 red、橘 orange、黃 yellow、綠 green、青 teal、藍 blue、靛 indigo、紫 purple、粉 pink、灰 gray，各 7 階，寫成 "blue-1"（最淡）～"blue-7"（最深）或 "藍1"～"藍7"；另有 black、white。
 - 文字中 $...$ 會用 LaTeX 渲染，支援 \\ce{} 化學式；一般中文直接寫。
-- 進階功能用之前先呼叫 read_tool_guide(["figure"]) 讀「進階繪圖指引」（沒讀過時 draw_figure 會先回傳指引、這次不畫）：3D（axes3d、view3d、point3d、segment3d、polygon3d、surface、curve3d）、混合曲線（polygon、polyline 的 curve、corners、smooth、arc：細胞、透鏡、愛心、彎的箭頭）、漸層填色與配色原則。指引裡也有力圖、電路、光路、數線、尺規作圖、統計圖、生物輪廓的畫法。
+- 進階功能用之前先呼叫 read_tool_guide(["figure"]) 讀「進階繪圖指引」（沒讀過時 draw_figure 會先回傳指引、這次不畫）：3D（axes3d、view3d、point3d、segment3d、polygon3d、surface、curve3d）、混合曲線（polygon、polyline 的 curve、corners、smooth、arc：細胞、透鏡、愛心、彎的箭頭）、漸層填色與配色原則、SVG 片段（type:"svg"：DSL 畫不出來的發光、陰影、花紋、圖示，用一段 SVG 原始碼補）。指引裡也有力圖、電路、光路、數線、尺規作圖、統計圖、生物輪廓的畫法。
 - 動畫：只在學生明確要求「動畫」「動態演示」，或同一個會動、會變的概念用文字和靜態圖解釋了兩三次學生還是不懂時才用；每一輪最多 {{動畫上限}} 次（含重畫；不算進畫圖類工具的 {{畫圖上限}} 次）。spec 加 animation；要旁白時另外加 narration（和 animation 並列，放在 spec 的最上層）；完整的寫法在「動畫製作技巧指引」：做動畫前先呼叫 read_tool_guide(["animation"])。`;

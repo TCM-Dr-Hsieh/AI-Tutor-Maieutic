@@ -115,7 +115,8 @@
 
 - **AI 畫精確的圖**：`figure/dsl.ts`（JSON spec → SVG）。`FIGURE_DSL_GUIDE` 是給 AI 的寫法說明，放在 `draw_figure` 的工具說明裡。
 - **圖檔**：SVG，裡面藏 metadata（spec、來源、prompt 歷史），格式在 `figure/svgFile.ts`。
-- **動畫**：`figure/animate.ts`；旁白與對話在 `narration/`（合成、對齊、播放）。
+- **SVG 片段**：`figure/svgFragment.ts`（繪圖 DSL 的 `type: "svg"`：檢查、id 前綴；SPEC §11.7）。
+- **動畫**：`figure/animate.ts`；某個時間的靜態樣子照輸出的 SMIL 取樣（`figure/svgAt.ts`、`figure/smil.ts`，含 `<animateTransform>`）；白板上內嵌播放在 `figure/animPlayer.ts`；旁白與對話在 `narration/`（合成、對齊、播放）。
 - **AI 產圖、美化、微調**：`app/figureAi.ts`。寫 prompt 用上面的 AI 服務；產圖走設定的產圖服務。
 - **人用的圖案視窗**：`figure/FigureEditor.tsx`（Fabric.js）。
 

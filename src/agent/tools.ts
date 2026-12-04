@@ -22,6 +22,7 @@ import { narrationReport, systemNarration, type NarrationAudioMeta } from "../na
 import type { NarrationAccess } from "../narration/host";
 import { GUIDES, guideLoaded, guidesForTools, guideText, requiredGuides } from "./guides";
 import { advancedFeatures } from "../figure/advanced";
+import { fragmentSpecErrors } from "../figure/svgFragment";
 import type { ToolDef } from "./openrouter";
 import type { CompoundHit } from "../chem/pubchem";
 import type { AttachmentAccess } from "../attach/agent";
@@ -992,6 +993,9 @@ export async function executeTool(name: string, rawArgs: Record<string, unknown>
       const { errors } = parseNarration(spec, isAnimatedSpec(spec) ? animationSettings(spec, []).duration : 0);
       if (errors.length) return { ok: false, content: `錯誤：旁白（narration）的格式不對，這次沒有畫、不算次數：\n- ${errors.join("\n- ")}`, summary: "畫圖失敗：旁白格式" };
     }
+    // SVG 片段寫錯：不畫、不算次數，寫明哪裡不行（SPEC §11.7）
+    const fragErrors = spec ? fragmentSpecErrors(spec) : [];
+    if (fragErrors.length) return { ok: false, content: `錯誤：SVG 片段（type:"svg"）的寫法不對，這次沒有畫、不算次數：\n- ${fragErrors.join("\n- ")}`, summary: "畫圖失敗：SVG 片段" };
   }
   const modifies =
     !recropThisTurn(name, args, turn) &&

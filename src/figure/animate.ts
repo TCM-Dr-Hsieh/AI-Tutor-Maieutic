@@ -210,7 +210,8 @@ export class Evaluator {
 
 const POINT_KEYS = ["at", "from", "to", "center", "vertex"] as const;
 // 橢圓的 rx、ry、rotate、正多邊形的 side 也可以寫成 t 的式子（混合環、混合線的點在 points 裡，和多邊形一樣）
-const NUMBER_KEYS = ["radius", "side", "start", "end", "size", "opacity", "rx", "ry", "rotate"] as const;
+// SVG 片段的 scale（SPEC §11.7；at、rotate、opacity 已經在裡面）
+const NUMBER_KEYS = ["radius", "side", "start", "end", "size", "opacity", "rx", "ry", "rotate", "scale"] as const;
 const CURVE_TYPES = new Set(["function", "parametric", "curve3d"]);
 
 /** 元素有沒有用到時間（只用來決定曲線預設的取樣點數；多估沒關係） */
@@ -220,7 +221,7 @@ function usesTime(el: Record<string, unknown>): boolean {
   const hit = (v: unknown, r: RegExp): boolean =>
     typeof v === "string" ? r.test(v) : Array.isArray(v) ? v.some((x) => hit(x, r)) : !!v && typeof v === "object" ? Object.values(v).some((x) => hit(x, r)) : false;
   for (const [k, v] of Object.entries(el)) {
-    if (k === "type" || k === "name" || k === "label" || k === "text" || k === "labelPos" || k === "anchor" || k === "arrow" || k === "href" || k === "show" || k === "flash") continue;
+    if (k === "type" || k === "name" || k === "label" || k === "text" || k === "labelPos" || k === "anchor" || k === "arrow" || k === "href" || k === "show" || k === "flash" || k === "content") continue;
     // 參數式、空間曲線的 x、y、z 裡，t 是曲線自己的參數；動畫時間要寫 time
     if (own && (k === "x" || k === "y" || k === "z")) {
       if (hit(v, /\btime\b/)) return true;
@@ -454,7 +455,14 @@ function mergeFrames(frames: Tok[][], times: number[], s: AnimSettings): string 
       const values = frames.map((f) => (f[i] as Extract<Tok, { attrs: unknown }>).attrs[j][1]);
       if (values.every((v) => v === values[0])) continue;
       if (values.some((v) => v.includes(";"))) return null;
-      anims.push(attrAnimation(t0.attrs[j][0], values, times, s));
+      const name = t0.attrs[j][0];
+      if (name === "transform") {
+        // <animate> 改不了 transform（瀏覽器不播）：每一格都是同一種、只有一個變換時換成 <animateTransform>，
+        // 否則這個元素改成逐格播放（SPEC §11.7）
+        const a = transformAnimation(values, times, s);
+        if (!a) return null;
+        anims.push(a);
+      } else anims.push(attrAnimation(name, values, times, s));
     }
     if (!anims.length) out.push(t0.raw);
     else if (t0.kind === "self") out.push(t0.raw.replace(/\s*\/\s*>$/, ">") + anims.join("") + `</${t0.name}>`);
@@ -476,6 +484,20 @@ function attrAnimation(name: string, values: string[], times: number[], s: AnimS
   }
   const keep = values.map((_, k) => k).filter((k) => k === 0 || values[k] !== values[k - 1]);
   return `<animate attributeName="${name}" values="${keep.map((k) => values[k]).join(";")}" keyTimes="${keep.map((k) => fmtNum(times[k] / D, 6)).join(";")}" calcMode="discrete" ${dur}${repeat(s)}/>`;
+}
+
+/** transform 的值只有一個變換（translate、rotate、scale、skewX、skewY）時：[型別, 裡面的數字（空白隔開）] */
+const SINGLE_TRANSFORM = /^\s*(translate|rotate|scale|skewX|skewY)\s*\(([^()]*)\)\s*$/;
+
+/**
+ * transform 的動畫（SVG 片段的 at、rotate、scale；SPEC §11.7）：每一格都是同一種、只有一個變換時，
+ * 照 attrAnimation 的規則（數字的個數一樣線性補間，否則逐格切換）輸出 <animateTransform>；不是的話回傳 null
+ */
+export function transformAnimation(values: string[], times: number[], s: AnimSettings): string | null {
+  const parts = values.map((v) => SINGLE_TRANSFORM.exec(v));
+  if (parts.some((m) => !m || m[1] !== parts[0]![1])) return null;
+  const args = parts.map((m) => m![2].trim().replace(/[\s,]+/g, " "));
+  return attrAnimation("transform", args, times, s).replace(`<animate attributeName="transform"`, `<animateTransform attributeName="transform" type="${parts[0]![1]}"`);
 }
 
 /** 線性補間時可以省略的格子：連續相同的值只留頭尾 */
@@ -521,14 +543,15 @@ function flipbook(frames: string[], times: number[], s: AnimSettings, opt: { max
   const D = s.duration;
   const dur = `dur="${fmtNum(D, 3)}s"`;
   const kt = (k: number) => fmtNum(times[k] / D, 6);
+  // 每一段的 id 和引用加上這一段的序號（suffixIds）：SVG 片段裡的 id 原本每一段都一樣，同一個 id 出現好幾次（外審 P3）
   const svg = runs
     .filter((r) => r.svg.trim())
-    .map((r) => {
+    .map((r, i) => {
       const last = r.from === N;
       const values = r.from === 0 ? "visible;hidden" : last ? "hidden;visible" : "hidden;visible;hidden";
       const keys = r.from === 0 ? `0;${kt(r.to)}` : last ? "0;1" : `0;${kt(r.from)};${kt(r.to)}`;
       const base = r.from === 0 ? "visible" : "hidden";
-      return `<g visibility="${base}"><animate attributeName="visibility" values="${values}" keyTimes="${keys}" calcMode="discrete" ${dur}${repeat(s)}/>${r.svg}</g>`;
+      return `<g visibility="${base}"><animate attributeName="visibility" values="${values}" keyTimes="${keys}" calcMode="discrete" ${dur}${repeat(s)}/>${suffixIds(r.svg, i)}</g>`;
     })
     .join("");
   return { svg, runs: kept };
@@ -552,6 +575,10 @@ interface FrameSet {
   parts: Set<string>[];
   /** 每一格有沒有坐標軸 */
   axes: boolean[];
+  /** 照「當作看得到」的規則算看得到的 SVG 片段（"el:序號"；dsl.ts 的 opaqueBodies） */
+  opaque: Set<string>;
+  /** 每一格畫出來的 SVG 片段的透明度與縮放（"el:序號"；dsl.ts 的 fragmentState）：兩格之間補間時判斷看不看得到用 */
+  frag: Map<string, { opacity: number; scale: number }>[];
 }
 
 /** 每一格都用同一個範圍：spec 給了 view 就用，否則是每一格自動範圍的聯集 */
@@ -593,10 +620,14 @@ function renderFrames(spec: FigureSpec, opt: { budgetMs?: number; frames?: numbe
   // 每一格看得到的部分（播放時看不看得到東西，等合併、逐格取捨之後再算：playbackVisible）
   const parts: Set<string>[] = [];
   const axes: boolean[] = [];
+  const opaque = new Set<string>();
+  const frag: Map<string, { opacity: number; scale: number }>[] = [];
   const render = (t: number) => {
     const r = renderFigure(frameSpec(t), { groupElements: true, scope: animScope(settings, t) });
     for (const w of r.warnings) if (!seen.has(w) && seen.size < 40) (seen.add(w), warnings.push(w));
     parts.push(new Set([...r.visibleBodies.map((i) => `el:${i}`), ...r.visibleLabels.map((i) => `lb:${i}`)]));
+    for (const i of r.opaqueBodies ?? []) opaque.add(`el:${i}`);
+    frag.push(new Map(Object.entries(r.fragmentState ?? {}).map(([i, v]) => [`el:${i}`, v])));
     axes.push(r.axesDrawn);
     return r;
   };
@@ -611,7 +642,7 @@ function renderFrames(spec: FigureSpec, opt: { budgetMs?: number; frames?: numbe
     times = frameTimes(settings.duration, n);
   }
   const svgs = [first.svg, ...times.slice(1).map((t) => render(t).svg)];
-  return { settings, view, width: first.width, height: first.height, times, svgs, timings, warnings, parts, axes };
+  return { settings, view, width: first.width, height: first.height, times, svgs, timings, warnings, parts, axes, opaque, frag };
 }
 
 /** 取樣每一格、合併成動畫（太大時少取幾格重來，最多兩次） */
@@ -636,7 +667,7 @@ export function renderAnimatedFigure(spec: FigureSpec, opt: { budgetMs?: number;
 }
 
 /** playbackVisible 需要的每一格資訊（FrameSet 的一部分；測試可以直接給） */
-export type PlaybackFrames = Pick<FrameSet, "times" | "settings" | "parts" | "axes" | "timings" | "width" | "height"> & {
+export type PlaybackFrames = Pick<FrameSet, "times" | "settings" | "parts" | "axes" | "timings" | "width" | "height"> & Partial<Pick<FrameSet, "opaque" | "frag">> & {
   /** 第 k 格的某一組（el:序號、lb:序號）判斷看不看得到時要的 PaintContext（圖的漸層、包住圖形的線頭設定；第 16 輪） */
   context?: (key: string, k: number) => PaintContext;
   /** 第 k 格某一組的內容（逐格播放的部分，透明度比 1 低時判斷用；第 20 輪）；沒給時當作看得到 */
@@ -926,6 +957,15 @@ export function playbackVisible(fs: PlaybackFrames, out: Pick<Combined, "runs" |
     /** 內容乘上時間 t 輸出的透明度，看不看得到 */
     const seenAt = (content: string, t: number, k: number) => {
       const o = op.at(t);
+      // 照「當作看得到」的規則算看得到的 SVG 片段（第八輪複查：出現的時間比一格還短時在兩格之間取樣，原本拿內容重新判斷）。
+      // 兩格之間透明度、縮放都是線性補間：兩端各有一個大於 0 時，中間就大於 0（第二次外審 P3：一端透明度是 0、
+      // 另一端縮放是 0，兩格都看不到，中間卻看得到）
+      if (fs.opaque?.has(key)) {
+        const a = fs.frag?.[k]?.get(key);
+        const b = fs.frag?.[k + 1]?.get(key);
+        if (a && b) return o > 0 && (a.opacity > 0 || b.opacity > 0) && (a.scale > 0 || b.scale > 0);
+        if (vis[k] || vis[k + 1]) return o > 0;
+      }
       return o > 0 && svgPaints(o >= 1 ? content : `<g opacity="${o}">${content}</g>`, vp, ctx(k));
     };
     /**
@@ -937,6 +977,9 @@ export function playbackVisible(fs: PlaybackFrames, out: Pick<Combined, "runs" |
       const o = op.at(t);
       if (!(o > 0)) return false;
       if (o >= 1) return true;
+      // 照「當作看得到」的規則算看得到的 SVG 片段：透明度大於 0 就看得到（外審 P2：原本拿內容重新判斷，只有 <tspan> 的片段
+      // 在 show、flash 的時候被判成看不到，整張圖畫圖失敗）
+      if (fs.opaque?.has(key)) return true;
       const raw = plan ? plan.raw[k] : fs.raw?.(key, k);
       return raw === undefined || seenAt(raw, t, k);
     };
@@ -1077,13 +1120,30 @@ export function stillFigureSvg(svg: string, opt: { note?: boolean } = {}): strin
  * 幾格放在同一張 SVG 裡（四格預覽、整張逐格播放）時 id 不會重複，引用也不會指到別格的定義（第 2 輪審查：漸層套到別格）
  */
 export function suffixIds(svg: string, k: number): string {
+  // 逐個標籤改，只改屬性：文字、註解照原樣（第二次外審 P2：原本對整段字串比對，SVG 片段的文字裡有 id=" 時一路比對到
+  // 下一個標籤的引號，把那個標籤寫壞，整張圖讀不出來）
+  const toks = tokenize(svg);
   const ids = new Set<string>();
-  for (const m of svg.matchAll(/\sid="([^"]+)"/g)) ids.add(m[1]);
+  for (const t of toks) if (t.kind === "open" || t.kind === "self") for (const [n, v] of t.attrs) if (n === "id") ids.add(v);
   if (!ids.size) return svg;
-  const renamed = svg.replace(/(\sid=")([^"]+)"/g, (all, pre: string, id: string) => (ids.has(id) ? `${pre}${id}-${k}"` : all));
-  return renameUrlRefs(renamed, (id) => (ids.has(id) ? `${id}-${k}` : undefined)).replace(/((?:xlink:)?href=")#([^"]+)"/g, (all, pre: string, id: string) =>
-    ids.has(id) ? `${pre}#${id}-${k}"` : all,
-  );
+  const to = (id: string) => (ids.has(id) ? `${id}-${k}` : undefined);
+  return toks
+    .map((t) => {
+      if (t.kind !== "open" && t.kind !== "self") return t.raw;
+      let changed = false;
+      const attrs = t.attrs.map(([n, v]): [string, string] => {
+        let w: string;
+        if (n === "id") w = to(v) ?? v;
+        else {
+          const ref = (n === "href" || n === "xlink:href") && v.startsWith("#") ? to(v.slice(1)) : undefined;
+          w = renameUrlRefs(ref ? `#${ref}` : v, to);
+        }
+        if (w !== v) changed = true;
+        return [n, w];
+      });
+      return changed ? startTag(t.name, attrs, t.kind === "self") : t.raw;
+    })
+    .join("");
 }
 
 function fmtNum(n: number, digits = 2): string {

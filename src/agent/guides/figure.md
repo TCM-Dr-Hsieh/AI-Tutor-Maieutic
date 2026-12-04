@@ -1,6 +1,6 @@
 【進階繪圖指引 v1】
 
-draw_figure 的基本寫法（點、線段、多邊形、圓、函數、文字、樣式、色票…）在工具說明裡；這篇是進階功能與常見圖的畫法。用到 3D、混合曲線、漸層時一定要先讀這篇。
+draw_figure 的基本寫法（點、線段、多邊形、圓、函數、文字、樣式、色票…）在工具說明裡；這篇是進階功能與常見圖的畫法。用到 3D、混合曲線、漸層、SVG 片段時一定要先讀這篇。
 
 ## 1. 3D
 - 斜投影（簡單）：`axes3d: {length, labels}` 畫 3D 坐標軸；元素用 `{type:"point3d", at:[x,y,z], name}`、`{type:"segment3d", from, to}`、`{type:"polygon3d", points:[...]}`（from、to、points 可以用 point3d 的名稱）。
@@ -18,7 +18,29 @@ draw_figure 的基本寫法（點、線段、多邊形、圓、函數、文字�
 - 一張圖用 2～5 個色系；區域、背景用 1～3 階，線、重點、文字用 5～7 階；同一類東西用同一個色系；一層比一層深（濃度、深度、層次）時沿著同一個色系的階數排，例如 blue-1、blue-3、blue-5。
 - 漸層填色（只用在 polygon、regular、circle、ellipse、rect）：`style.fill` 寫成物件——`{type:"linear", angle:90（度：0 由左到右、90 由下到上）, colors:["blue-1","blue-6"]}` 或 `{type:"radial", colors:["yellow-1","orange-5"], center?:[0.5,0.5]（0～1，圖形範圍內的位置）}`，2～5 個顏色。適合溫度、濃度、光照、深淺的變化。
 
-## 4. 常見圖的畫法（下面的 spec 都實際畫過）
+## 4. SVG 片段（DSL 畫不出來的效果）
+- DSL 畫得出來的就用 DSL（座標、函數圖、會動的點要精準）；片段只補特效、裝飾、複雜的圖示：發光、陰影、模糊、花紋、遮罩、圖示（燈泡、火焰、心臟）。
+- 寫法：`{type:"svg", content:"<svg> 裡面的內容", at?:[x,y] 或點的名稱, rotate?:度（逆時針）, scale?:倍數, opacity?:0～1}`。沒有 style：透明度寫在 opacity。
+  - 有 at：片段用自己的像素座標（y 朝下），(0,0) 對準 at；rotate、scale 以 at 為中心。先畫一個以 (0,0) 為中心的圖示，再用 at 擺到位置上。
+  - 沒有 at：用整張畫布的像素座標（左上角 0,0，寬高是 width、height，預設 480×360），適合當背景；這時不能用 rotate、scale。
+  - 照 elements 的順序疊（後面的蓋前面的）；其他元素的標籤一律在最上面。
+- 動畫：at、rotate、scale、opacity 可以寫成 t 的式子，片段跟著動（例如 `scale:"t"` 從 0 放大出現）；片段裡不能寫 <animate> 這類動畫元素。
+- 可以用：g、defs、path、rect、circle、ellipse、line、polyline、polygon、text、tspan、textPath、linearGradient、radialGradient、stop、pattern、mask、clipPath、marker、filter 與 fe…（不含 feImage）、use、title、desc。
+- 不能用：<svg>（不要包，只放裡面的內容）、script、style、image、foreignObject、a、動畫元素、on… 事件、xmlns。href、url() 只能指片段裡的 id（`href="#a"`、`url(#glow)`），不能連到外面。id 只用英文字母、數字、_ . -。
+- 要是完整的 XML：標籤成對、屬性值有引號；文字裡的 & 寫成 &amp;、< 寫成 &lt;。最多 50,000 字，一張圖最多 10 個片段。
+- 片段裡的 $…$ 不會轉成公式；公式、標籤用 DSL 的 text。
+- 寫錯時工具回錯誤（不畫、不算次數），照說明改好再呼叫。
+
+發光的球放在函數圖上（動畫時把 at 寫成 `["2*t-3", "sin(2*t-3)"]`，球就沿著曲線走）：
+```json
+{"view":{"xMin":-4,"xMax":4,"yMin":-1.5,"yMax":1.5},"axes":{"x":true,"y":true},"elements":[{"type":"function","expr":"sin(x)"},{"type":"svg","at":[1,0.84],"content":"<defs><filter id=\"glow\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feGaussianBlur stdDeviation=\"4\"/></filter></defs><circle r=\"10\" fill=\"#facc15\" filter=\"url(#glow)\"/><circle r=\"6\" fill=\"#f59e0b\"/>"}]}
+```
+有陰影的卡片，上面的字用 DSL 的 text：
+```json
+{"view":{"xMin":0,"xMax":6,"yMin":0,"yMax":4},"elements":[{"type":"svg","at":[3,2],"content":"<defs><filter id=\"shadow\"><feDropShadow dx=\"3\" dy=\"4\" stdDeviation=\"3\" flood-opacity=\"0.35\"/></filter></defs><rect x=\"-60\" y=\"-30\" width=\"120\" height=\"60\" rx=\"10\" fill=\"white\" stroke=\"#1f2937\" filter=\"url(#shadow)\"/>"},{"type":"text","at":[3,2],"text":"細胞膜"}]}
+```
+
+## 5. 常見圖的畫法（下面的 spec 都實際畫過）
 力圖（自由體圖）：物體用 rect，力從作用點畫有箭頭的線段，長度表示大小，標籤寫在箭頭旁。
 ```json
 {"view":{"xMin":-1,"xMax":7,"yMin":-2.5,"yMax":4},"elements":[{"type":"segment","from":[-1,0],"to":[7,0]},{"type":"rect","from":[2,0],"to":[4,1.5],"style":{"fill":"blue-1"}},{"type":"segment","from":[3,0.75],"to":[3,3.2],"arrow":"end","label":"$N$","style":{"color":"green-6","width":2}},{"type":"segment","from":[3,0.75],"to":[3,-1.8],"arrow":"end","label":"$mg$","style":{"color":"red-6","width":2}},{"type":"segment","from":[3,0.75],"to":[5.8,0.75],"arrow":"end","label":"$F$","style":{"color":"blue-6","width":2}},{"type":"segment","from":[3,0.75],"to":[1.2,0.75],"arrow":"end","label":"$f$","style":{"color":"orange-6","width":2}}]}
@@ -64,7 +86,7 @@ draw_figure 的基本寫法（點、線段、多邊形、圓、函數、文字�
 {"axes3d":true,"view3d":{"azimuth":35,"elevation":25},"elements":[{"type":"surface","expr":"x^2-y^2","x":[-2,2],"y":[-2,2],"grid":20}]}
 ```
 
-## 5. 注意
+## 6. 注意
 - 幾何圖用 `aspect:"equal"`（預設），資料圖兩軸尺度差很多時用 `"fit"`。
 - 標籤重疊時用 labelPos 換方向；作圖用的點用 `hidden:true`，只留名稱。
 - 虛線：高、輔助線、3D 被擋住的邊用短虛線（`dashed:true`）；對稱軸、中心線、光軸，以及要和輔助線分開的第二種線用長虛線（`dashed:"long"`）。

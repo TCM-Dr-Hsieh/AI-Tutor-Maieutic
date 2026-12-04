@@ -9,11 +9,11 @@
 import { renameTimingIds } from "./smil";
 import { stripFigureMeta } from "./svgFile";
 import { svgIntrinsicSize } from "./svgSize";
-import { fragmentId, hasNonLocalUrl, localRefId, renameUrlRefs, trimUrl, XLINK_NS } from "./svgTokens";
+import { fragmentId, hasLooseUrl, hasNonLocalUrl, imageFunction, localRefId, renameUrlRefs, trimUrl, XLINK_NS } from "./svgTokens";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-/** 不能內嵌的元素（會執行程式、載入外部內容，或不需要） */
-const DROP = new Set(["script", "foreignobject", "iframe", "object", "embed", "a", "style", "metadata", "handler", "listener", "audio", "video", "use"]);
+/** 不能內嵌的元素（會執行程式、載入外部內容，或不需要）。<use> 另外看：連結是同一張圖裡的 #id 才留著（SPEC §11.7） */
+const DROP = new Set(["script", "foreignobject", "iframe", "object", "embed", "a", "style", "metadata", "handler", "listener", "audio", "video"]);
 const ANIMATIONS = new Set(["animate", "set", "animatetransform", "animatemotion"]);
 /** 圖檔裡允許的連結：同一張圖裡的 #id，或嵌在檔案裡的點陣圖 */
 const SAFE_HREF = /^(#|data:image\/(png|jpe?g|gif|webp);)/i;
@@ -78,7 +78,29 @@ function sanitize(root: Element): void {
       // 網址照瀏覽器的規則整理再看（trimUrl，和找引用一樣）。動畫空的連結留著（目標是所在的元素）
       else if (a.localName.toLowerCase() === "href" && unsafe(a) && !(a === link && a.value === "")) el.removeAttribute(a.name);
       // 指到本機以外的 url()、javascript:、有跳脫字元的函式（CSS 的 u\72 l( 也是 url(）：拿掉
-      else if (hasNonLocalUrl(v) || /javascript:/i.test(v) || /\\[\s\S]*\(/.test(v)) el.removeAttribute(a.name);
+      // 沒有右括號的 url(、任何反斜線（CSS 的跳脫字元：url(#\70 g) 是 url(#pg)）也拿掉：改名對不到，內嵌在頁面裡時
+      // 會用到 App 頁面上同名的漸層（SPEC §11.7 第五輪複查；原本只擋「反斜線後面還有 (」）
+      // 不用 url() 也能載入外面圖片的 image-set("網址" 1x) 這類（第六輪複查 P2：原本會向外連網）
+      else if (hasNonLocalUrl(v) || hasLooseUrl(v) || imageFunction(v) !== undefined || /javascript:/i.test(v) || v.includes("\\")) el.removeAttribute(a.name);
+    }
+  }
+  // <use>：生效的連結指到這張圖裡、拿掉不能內嵌的元素之後還在的 id 才留著（不會載入外面的東西；SVG 片段用得到，SPEC §11.7）。
+  // 第一輪複查：原本只看是不是 # 開頭，指到 App 頁面上別的 SVG 的也留著；第二輪：id 原本在拿掉元素之前收集，
+  // <a id="x">、<foreignObject> 裡的 id 也算，<use href="#x"> 沒有被改名，又指到頁面上的
+  // 第三輪：拿掉的 <use> 自己的 id、裡面的 id 也不算（一層接一層），所以重複做到沒有再拿掉為止
+  for (let removed = true; removed; ) {
+    removed = false;
+    const live = [root, ...Array.from(root.getElementsByTagName("*"))];
+    const ownIds = new Set(live.map((e) => e.getAttribute("id")).filter((id): id is string => !!id));
+    for (const el of live) {
+      if (el.localName !== "use") continue;
+      const links = Array.from(el.attributes).filter((a) => a.localName === "href" && (a.namespaceURI === null || a.namespaceURI === XLINK_NS));
+      const link = links.find((a) => a.namespaceURI === null) ?? links[0];
+      const ref = link ? localRefId(link.value) : undefined;
+      if (!(ref !== undefined && ownIds.has(ref))) {
+        el.remove();
+        removed = true;
+      }
     }
   }
 }
@@ -93,7 +115,11 @@ function prefixIds(root: Element, prefix: string): void {
       el.setAttribute("id", prefix + id);
     }
   }
-  if (!ids.size) return;
+  // 指到這張圖以外的 id（內嵌在頁面裡時會照 App 頁面找：<feImage> 畫進頁面上別的 SVG、動畫改頁面上的元素）：
+  // 改成一定不存在的 id，和單獨打開圖檔時找不到目標一樣（SPEC §11.7）。圖裡沒有 id 時也要做
+  const used = new Set(ids.values());
+  let missing = `${prefix}missing`;
+  while (used.has(missing)) missing += "_";
   for (const el of all) {
     const animation = ANIMATIONS.has(el.localName.toLowerCase());
     for (const a of Array.from(el.attributes)) {
@@ -103,11 +129,10 @@ function prefixIds(root: Element, prefix: string): void {
       // （片段解開 %XX：第 30 輪審查；網址前後的空白照 URL 的規則拿掉：第 31 輪）
       const isHref = a.localName === "href" && (a.namespaceURI === null || a.namespaceURI === XLINK_NS);
       const ref = isHref ? localRefId(v) : undefined;
-      const target = ref === undefined ? undefined : ids.get(ref);
-      if (target) v = `#${target}`;
-      v = renameUrlRefs(v, (id) => ids.get(fragmentId(id))); // 和四格共用的寫法（url( #a )、url('#a')、URL(#a)：第 27 輪審查）
+      if (ref !== undefined) v = `#${ids.get(ref) ?? missing}`;
+      v = renameUrlRefs(v, (id) => ids.get(fragmentId(id)) ?? missing); // 和四格共用的寫法（url( #a )、url('#a')、URL(#a)：第 27 輪審查）
       // 動畫的 begin、end 裡引用的 id（grow.end、btn.click：第 31 輪審查）
-      if (animation && (a.name === "begin" || a.name === "end")) v = renameTimingIds(v, (id) => ids.get(id));
+      if (animation && (a.name === "begin" || a.name === "end")) v = renameTimingIds(v, (id) => ids.get(id) ?? missing);
       if (v !== a.value) el.setAttribute(a.name, v);
     }
   }

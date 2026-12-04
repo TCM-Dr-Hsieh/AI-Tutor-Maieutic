@@ -205,5 +205,23 @@ export function hasNonLocalUrl(value: string): boolean {
   return false;
 }
 
+/**
+ * 拿掉完整的 url(#id) 之後還有 url(：沒有右括號（url(#a）、id 裡有空白這類，改名對不到、瀏覽器照樣讀得到的寫法。
+ * 白板播放器的安全過濾用（SPEC §11.7 第五輪複查：內嵌在頁面裡時會用到 App 頁面上同名的漸層）
+ */
+export function hasLooseUrl(value: string): boolean {
+  return /url\(/i.test(value.replace(new RegExp(URL_REF, "gi"), ""));
+}
+
+/**
+ * 值裡不用 url() 也能載入外面圖片的 CSS 函式（image-set("網址" 1x)、image()、cross-fade()、element()、src()，
+ * 前面有 -webkit-、-moz- 這類前綴的也算：不看前面是什麼字）：有的話回傳函式名稱。SVG 片段的檢查與白板播放器的安全過濾共用
+ * （SPEC §11.7 第六輪複查：白板播放器原本沒擋，內嵌的動畫會向外連網；片段原本沒擋到 -webkit-cross-fade(）。
+ * CSS 的函式名稱和 ( 之間不能有空白，所以只認緊接著的 (
+ */
+export function imageFunction(value: string): string | undefined {
+  return /(image-set|image|cross-fade|element|src)\(/i.exec(value)?.[1];
+}
+
 /** 屬性值裡的數字（補間時逐個換算；數字以外的部分是「骨架」） */
 export const NUM_RE = /-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi;

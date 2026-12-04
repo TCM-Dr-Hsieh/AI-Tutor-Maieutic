@@ -154,10 +154,116 @@ function zeroWithUnit(base: string, to: string): string {
  * （smilValue.ts 的 valueType）、有沒有對應的 CSS 屬性，base 是那個屬性原本的值（不知道時 undefined）
  */
 export function smilAt(tag: "animate" | "set", a: Record<string, string>, attr: { type: ValueType; css: boolean }, base: string | undefined, t: number): string | null {
+  return valueAt(tag, a, (v) => parseValue(attr.type, v, attr.css), valueKind(attr.type), base, t, false);
+}
+
+/**
+ * <animateTransform>（SPEC §11.7）的型別：每個值可以有幾個數字、補成完整的數字
+ * （translate 的 ty 沒寫是 0、scale 的 sy 沒寫等於 sx、rotate 的中心沒寫是 0 0）
+ */
+const TRANSFORM_TYPES: Record<string, { counts: number[]; full: (n: number[]) => number[] }> = {
+  translate: { counts: [1, 2], full: (n) => [n[0], n[1] ?? 0] },
+  scale: { counts: [1, 2], full: (n) => [n[0], n[1] ?? n[0]] },
+  rotate: { counts: [1, 3], full: (n) => [n[0], n[1] ?? 0, n[2] ?? 0] },
+  skewX: { counts: [1], full: (n) => n },
+  skewY: { counts: [1], full: (n) => n },
+};
+/**
+ * 一個數字（SVG 的文法：小數點後面要有數字，「5.」不行；Chrome 實測）、分隔（XML 的空白，最多一個逗號；
+ * 第二輪複查：不換行空格這類不算空白，Chrome 不播）
+ */
+const NUMBER_AT = /[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?/y;
+const SEP_AT = /[ \t\n\r]*(,)?[ \t\n\r]*/y;
+const WS_AT = /[ \t\n\r]*/y;
+const TRANSFORM_NAME_AT = /(translate|scale|rotate|skewX|skewY|matrix)[ \t\n\r]*\(/y;
+/** transform 清單裡每一種變換可以有幾個數字 */
+const LIST_COUNTS: Record<string, number[]> = { translate: [1, 2], scale: [1, 2], rotate: [1, 3], skewX: [1], skewY: [1], matrix: [6] };
+
+function skipWs(s: string, i: number): number {
+  WS_AT.lastIndex = i;
+  WS_AT.exec(s);
+  return WS_AT.lastIndex;
+}
+
+/**
+ * 從 i 開始照 SVG 的文法依序讀數字：數字之間可以沒有空白（10-5 是 10 和 -5、1.5.5 是 1.5 和 .5），
+ * 逗號後面一定要接數字（不能在結尾、不能連續兩個）。讀到不是數字的地方停（停在後面的空白之後）；逗號後面沒有數字時 null
+ */
+function readNumbers(s: string, i: number): { nums: number[]; end: number } | null {
+  const nums: number[] = [];
+  NUMBER_AT.lastIndex = i;
+  let m = NUMBER_AT.exec(s);
+  if (!m) return { nums, end: i };
+  for (;;) {
+    nums.push(Number(m[0]));
+    SEP_AT.lastIndex = NUMBER_AT.lastIndex;
+    const sep = SEP_AT.exec(s)!;
+    const j = SEP_AT.lastIndex;
+    NUMBER_AT.lastIndex = j;
+    m = NUMBER_AT.exec(s);
+    if (!m) return sep[1] ? null : { nums, end: j };
+  }
+}
+
+/**
+ * <animateTransform> 的一個值 → 完整的數字（空白隔開）；數字的個數不對、不是數字時 null（整個動畫沒有作用）。
+ * 第一輪複查 P3：原本照空白切開，10-5、1.5.5 判成不合法
+ */
+function transformArgs(type: string, v: string): string | null {
+  const r = readNumbers(v, skipWs(v, 0));
+  if (!r || r.end !== v.length || !TRANSFORM_TYPES[type].counts.includes(r.nums.length)) return null;
+  return TRANSFORM_TYPES[type].full(r.nums).map((x) => String(Number(x.toPrecision(12)))).join(" ");
+}
+
+/**
+ * transform 屬性照 SVG 的文法合不合法（Chrome 實測：寫錯的整個當成沒有）。變換之間可以沒有分隔，或空白與最多一個逗號；
+ * 開頭、結尾不能有逗號；數字照 readNumbers。第二輪複查 P3：原本用 geometry.parseTransform，比 Chrome 寬
+ * （translate(5.,0)、translate(10,,20) 都算合法），sum 接在寫錯的後面，讀靜態值時整個不合法
+ */
+export function transformListValid(s: string): boolean {
+  let i = skipWs(s, 0);
+  if (i === s.length) return true;
+  for (;;) {
+    TRANSFORM_NAME_AT.lastIndex = i;
+    const m = TRANSFORM_NAME_AT.exec(s);
+    if (!m) return false;
+    const r = readNumbers(s, skipWs(s, TRANSFORM_NAME_AT.lastIndex));
+    if (!r || !LIST_COUNTS[m[1]].includes(r.nums.length) || s[r.end] !== ")") return false;
+    SEP_AT.lastIndex = r.end + 1;
+    const sep = SEP_AT.exec(s)!;
+    i = SEP_AT.lastIndex;
+    if (i === s.length) return !sep[1];
+  }
+}
+
+/**
+ * <animateTransform>（屬性都已經解開 XML 字元參照）在時間 t 的變換，例如 { value: "rotate(45 0 0)", sum: false }；
+ * 沒有作用或不支援時 null（停在原本的樣子）。attributeName 要是 transform（由 svgAt 判斷）。
+ * 支援：type（沒寫是 translate）、values 或 from＋to、linear、discrete、keyTimes、additive 的 replace 與 sum；
+ * 時間（begin、dur、repeatCount、fill）和 <animate> 一樣。不支援：by、只有 to、accumulate、paced、spline
+ */
+export function transformAt(a: Record<string, string>, t: number): { value: string; sum: boolean } | null {
+  const type = a.type == null ? "translate" : a.type.trim();
+  if (!Object.prototype.hasOwnProperty.call(TRANSFORM_TYPES, type)) return null;
+  if (a.values == null && a.from == null) return null;
+  const v = valueAt("animate", a, (x) => transformArgs(type, x), "number", undefined, t, true);
+  return v == null ? null : { value: `${type}(${v})`, sum: a.additive?.trim() === "sum" };
+}
+
+/** smilAt、transformAt 共用：parse 照屬性的型別檢查、整理一個值（不合法 null），kind 決定怎麼補間；sum：additive="sum" 也可以 */
+function valueAt(
+  tag: "animate" | "set",
+  a: Record<string, string>,
+  parseOne: (v: string) => string | null,
+  kind: ValueKind,
+  base: string | undefined,
+  t: number,
+  sum: boolean,
+): string | null {
   // 不支援的寫法
   const notDefault = (k: string, ...ok: string[]) => a[k] != null && !ok.includes(a[k].trim());
   if (a.by != null) return null;
-  if (notDefault("additive", "replace") || notDefault("accumulate", "none") || notDefault("end", "indefinite")) return null;
+  if (notDefault("additive", "replace", ...(sum ? ["sum"] : [])) || notDefault("accumulate", "none") || notDefault("end", "indefinite")) return null;
   if (notDefault("min", "0", "0s") || notDefault("max", "indefinite") || notDefault("repeatDur", "indefinite")) return null;
   const begin = smilBegin(a);
   if (!Number.isFinite(begin)) return null;
@@ -182,11 +288,10 @@ export function smilAt(tag: "animate" | "set", a: Record<string, string>, attr: 
   else f = (tl % dur) / dur;
 
   // 值照屬性的型別解析：有一個不合法，整個動畫沒有作用（Chrome 也是；第 33 輪審查：原本只在補間時檢查路徑）
-  const parse = (v: string | undefined) => (v == null ? null : parseValue(attr.type, v, attr.css));
+  const parse = (v: string | undefined) => (v == null ? null : parseOne(v));
   if (tag === "set") return parse(a.to);
   const mode = a.calcMode?.trim() ?? "linear";
   if (mode !== "linear" && mode !== "discrete") return null;
-  const kind = valueKind(attr.type);
   if (a.values != null) {
     const values = smilList(a.values)?.map(parse);
     return values?.length && values.every((v) => v !== null) ? valuesAt(values as string[], a.keyTimes, mode, kind, f) : null;

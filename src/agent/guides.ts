@@ -7,7 +7,7 @@
  * - 呼叫有指引的工具時，即將送出的上下文裡沒有對應的指引就擋下、改回傳**所有缺的**指引（不算次數）；
  *   用有指引的工具時，上下文裡一定有對應的指引，而且只出現一次。
  * - read_tool_guide(names)：一次可以讀好幾篇；工具清單只在這一輪有用得到指引的工具時才有它。
- * - 基本、常用、簡單的工具不給指引。繪圖分兩層：一般的圖不用讀，用到進階功能（3D、混合曲線、漸層）才要讀。
+ * - 基本、常用、簡單的工具不給指引。繪圖分兩層：一般的圖不用讀，用到進階功能（3D、混合曲線、漸層、SVG 片段）才要讀。
  */
 import animation from "./guides/animation.md?raw";
 import chem from "./guides/chem.md?raw";
@@ -32,7 +32,7 @@ const guide = (text: string, title: string, tools: string[], when: string): Guid
 
 /** 順序就是回傳、列出的順序（進階繪圖在動畫前面：先會畫，再讓它動） */
 export const GUIDES: Record<string, Guide> = {
-  figure: guide(figure, "進階繪圖指引", ["draw_figure"], "用到 3D、混合曲線、漸層之前；也有力圖、電路、光路、數線、尺規作圖、統計圖、生物輪廓的畫法"),
+  figure: guide(figure, "進階繪圖指引", ["draw_figure"], "用到 3D、混合曲線、漸層、SVG 片段之前；也有力圖、電路、光路、數線、尺規作圖、統計圖、生物輪廓的畫法"),
   animation: guide(animation, "動畫製作技巧指引", ["draw_figure"], "做動畫（含旁白與對話）之前"),
   chem: guide(chem, "化學機構圖指引", ["draw_chem"], "每次用 draw_chem 之前"),
   python: guide(python, "Python 資料分析指引", ["run_python"], "每次用 run_python 之前"),

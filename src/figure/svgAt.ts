@@ -9,7 +9,7 @@
  * 純函式、不依賴 DOM。
  */
 import { shorthandValue, styleDecls, winningDecl, withStyleProp } from "./cssStyle";
-import { smilAt, smilBegin, toMicros } from "./smil";
+import { smilAt, smilBegin, toMicros, transformAt, transformListValid } from "./smil";
 import { valueType } from "./smilValue";
 import { fragmentId, localRefId, soleUrlRefId, splitQName, startTag, SVG_NS, tokenize, urlRefIds, XLINK_NS, XML_NS, xmlDecode, xmlEncode } from "./svgTokens";
 
@@ -137,7 +137,19 @@ function applyAnimations(roots: XNode[], t: number): void {
   roots.forEach(visit);
 
   const byTarget = new Map<XNode, { tag: "animate" | "set"; name: string; a: Record<string, string>; begin: number; order: number }[]>();
+  /** <animateTransform>（attributeName="transform"；SPEC §11.7）：照目標分開算，最後寫進 transform 屬性 */
+  const transforms = new Map<XNode, { a: Record<string, string>; begin: number; order: number }[]>();
   anims.forEach(({ el, host }, order) => {
+    if (el.svg === "animateTransform") {
+      const href = linkOf(el);
+      const target = !href ? host : byRef(ids, href);
+      const a = Object.fromEntries(el.attrs.map(([k, v]) => [k, xmlDecode(v)]));
+      const begin = smilBegin(a);
+      // attributeType="CSS" 沒有作用（Chrome 實測；第一輪複查 P3）；前後有空白的不算 CSS（Chrome 當成 auto；第二輪複查，和 <animate> 一樣不 trim）
+      if (target && a.attributeName?.trim() === "transform" && a.attributeType !== "CSS" && Number.isFinite(begin))
+        transforms.set(target, [...(transforms.get(target) ?? []), { a, begin, order }]);
+      return;
+    }
     if (el.svg !== "animate" && el.svg !== "set") return;
     const href = linkOf(el);
     const target = !href ? host : byRef(ids, href);
@@ -160,6 +172,21 @@ function applyAnimations(roots: XNode[], t: number): void {
       if (value != null) values.set(name, value);
     }
     for (const [name, value] of values) writeAnimated(target, name, value, sheet);
+  }
+  // 開始晚的優先（一樣時文件裡後面的優先）：replace 取代原本的 transform 和優先順序低的，sum 接在後面
+  for (const [target, list] of transforms) {
+    list.sort((x, y) => toMicros(x.begin) - toMicros(y.begin) || x.order - y.order);
+    // 原本的 transform 寫錯時當成沒有（Chrome 實測：sum 只剩動畫的；第一輪複查 P3：原本接在寫錯的後面，讀靜態值時多一段平移）
+    const base = attrOf(target, "transform") ?? "";
+    let value = transformListValid(base) ? base : "";
+    let changed = false;
+    for (const { a } of list) {
+      const r = transformAt(a, t);
+      if (!r) continue;
+      value = r.sum && value.trim() ? `${value.trim()} ${r.value}` : r.value;
+      changed = true;
+    }
+    if (changed) setAttr(target, "transform", xmlEncode(value));
   }
 }
 
