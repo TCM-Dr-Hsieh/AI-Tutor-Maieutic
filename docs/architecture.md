@@ -109,7 +109,7 @@
 
 - `agent/vfs.ts`：AI 用 `list`、`read`、`search` 讀東西，路徑像 `/course/...`、`/this/attachments/...`。
 - `session/vfsMounts.ts`：決定掛哪些東西（學習包、這一刷的附件、別刷的內容……）和權限（參考答案不給看）。
-- 語意搜尋：`agent/semantic.ts`（切段、雜湊、向量）、`session/semanticIndex.ts`（索引與查詢）、`agent/rerank.ts`（LLM Rerank）。
+- 語意搜尋：`agent/semantic.ts`（切段、雜湊、向量）、`session/semanticIndex.ts`（索引與查詢；重建索引共用 `buildIndex`、`indexStatusOf`）、`quick/searchIndex.ts`（快速學習整章的段落：家教的 `/chapter` 與總導師的 `/quick/<章節名>` 兩種看法）、`session/indexJobs.ts`（背景工作，key 是專案 id 或 `quickIndexKey`）、`app/IndexPanel.tsx`（專案封面頁、章節主頁共用的區塊）、`agent/rerank.ts`（LLM Rerank）。
 
 ### 3.5 圖與動畫
 

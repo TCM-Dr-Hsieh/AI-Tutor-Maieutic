@@ -108,6 +108,8 @@ export interface RerankResult {
   scores: Array<number | null>;
   /** 失敗的段數 */
   failed: number;
+  /** 送出前發現不用了、沒有送的段數（skip；分數是 null，不算失敗） */
+  skipped: number;
   /** 實際的並行數 */
   concurrency: number;
   ms: number;
@@ -117,10 +119,16 @@ export interface RerankResult {
  * 替每一段打分（並行數 concurrency，結果照原本的順序）。
  * signal 停止時：還沒送出的不送，丟出 AbortError。整個不能做（RerankUnavailable）時：還沒送出的不送，丟出那個錯誤
  */
-export async function rerankPassages(query: string, passages: string[], score: ScoreFn, opts: { concurrency: number; signal?: AbortSignal }): Promise<RerankResult> {
+export async function rerankPassages(
+  query: string,
+  passages: string[],
+  score: ScoreFn,
+  opts: { concurrency: number; signal?: AbortSignal; skip?: (i: number) => boolean },
+): Promise<RerankResult> {
   const t0 = Date.now();
   const scores: Array<number | null> = passages.map(() => null);
   let failed = 0;
+  let skipped = 0;
   let stop: Error | null = null;
   let next = 0;
   const concurrency = Math.max(1, Math.min(Math.round(opts.concurrency) || 1, passages.length || 1));
@@ -133,6 +141,11 @@ export async function rerankPassages(query: string, passages: string[], score: S
       }
       const i = next++;
       if (i >= passages.length) return;
+      // 每一段送出前再確認還要不要（例如那個學習包開始全部重算了）
+      if (opts.skip?.(i)) {
+        skipped++;
+        continue;
+      }
       try {
         const s = await score(query, passages[i], opts.signal);
         scores[i] = s;
@@ -148,7 +161,7 @@ export async function rerankPassages(query: string, passages: string[], score: S
   };
   await Promise.all(Array.from({ length: concurrency }, worker));
   if (stop) throw stop;
-  return { scores, failed, concurrency, ms: Date.now() - t0 };
+  return { scores, failed, skipped, concurrency, ms: Date.now() - t0 };
 }
 
 /** 服務上的模型清單（設定頁用；語音辨識、LLM 校稿、對齊服務也用這個） */

@@ -159,9 +159,14 @@ describe("學習包的索引與查詢", () => {
   it("學習包缺太多段時請使用者重建；缺得不多時當場補算", async () => {
     const { store, pack } = await packStore();
     const vfs = new Vfs([courseMount(store, "p", pack, "/course")], 8000);
+    // 還沒建立過：不搜、不補算，結果裡註明（搜尋這一刻再確認一次；另一個 AI 第一次審查 P2）
+    const none = await semanticSearch(store, vfs, { query: "細胞" }, cfg(), fakeEmbed());
+    expect(none.content).toContain("語意搜尋索引還沒建立或正在重算，沒有搜");
+    // 建立過之後，學習包更新、缺太多段：請使用者重建
+    await buildPackIndex(store, "p", pack, cfg(), fakeEmbed());
     const many = Array.from({ length: MAX_LAZY_PACK_CHUNKS + 20 }, (_, i) => `第 ${i} 段：${"細胞".repeat(30)}${i}`).join("\n\n");
     await writeText(store, "projects/p/pack/overview/lecture.md", `---\ntitle: 總覽\n---\n\n${many}`);
-    const r = await semanticSearch(store, vfs, { query: "細胞" }, cfg(), fakeEmbed());
+    const r = await semanticSearch(store, new Vfs([courseMount(store, "p", pack, "/course")], 8000), { query: "細胞" }, cfg(), fakeEmbed());
     expect(r.ok).toBe(false);
     expect(r.content).toContain("重建索引");
     await buildPackIndex(store, "p", pack, cfg(), fakeEmbed());
@@ -176,7 +181,7 @@ describe("學習包的索引與查詢", () => {
     const { store, pack } = await packStore();
     const vfs = new Vfs([courseMount(store, "p", pack, "/projects/p/course")], 8000);
     const r = await semanticSearch(store, vfs, { query: "細胞" }, cfg(), fakeEmbed(), undefined, new Set(["projects/other"]));
-    expect(r.content).toContain("這些學習包還沒建立語意搜尋索引，沒有搜：/projects/p");
+    expect(r.content).toContain("這些學習包的語意搜尋索引還沒建立或正在重算，沒有搜：/projects/p");
     // 真的沒有搜：沒有列出任何段落，也沒有去算那個學習包的向量
     expect(r.content).not.toMatch(/^\[1\]/m);
     expect((await readVectors(store, projectDir("p"), cacheSignature(cfg()))).vectors.size).toBe(0);

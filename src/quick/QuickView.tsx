@@ -4,6 +4,7 @@
  * 快速學習的主畫面（SPEC §8.4）：首頁、章節主頁，或某個筆記（和教學筆記同一個白板頁，上方是麵包屑）。
  */
 import { lazy, Suspense } from "react";
+import type { SemanticConfig } from "../agent/semantic";
 import { t } from "../i18n";
 import type { AiAccess } from "../app/ai";
 import type { QuickTarget } from "../app/AppSidebar";
@@ -28,6 +29,8 @@ export default function QuickView(props: {
   /** 筆記 id → 最近一次的分數 */
   scores: Map<string, number>;
   ai: AiAccess;
+  /** 語意搜尋的設定（章節主頁的語意搜尋索引；沒有開啟時是 null） */
+  semantic?: SemanticConfig | null;
   locked: boolean;
   onBusyChange(busy: boolean): void;
   onHandle(h: SessionHandle | null): void;
@@ -55,6 +58,7 @@ export default function QuickView(props: {
         notes={props.notes}
         scores={props.scores}
         ai={props.ai}
+        semantic={props.semantic}
         locked={props.locked}
         onRename={(name) => props.onRenameChapter(chapter.id, name)}
         onOpenNote={(id) => props.onOpen({ kind: "note", chapterId: chapter.id, noteId: id })}

@@ -7,6 +7,8 @@
  * 讀不到原本的簡介時不能編輯（免得自動存檔蓋掉原本的內容）。
  * 每一次修改有號碼，比已經寫進去的新才寫；沒存成功的留成待存稿：還開著自己再試，離開了交給新打開的主頁或關窗前重存
  * （introSave.ts；第一輪複查：原本離開後舊頁面照樣重試，蓋掉新頁面存好的內容）。
+ * 開啟語意搜尋時，共用資源下面是整章的語意搜尋索引（IndexPanel；共用資源改了、背景算完向量時重讀狀態；
+ * 課程簡介停止存檔 5 秒後才重讀：重讀要讀整章的文字，邊打字邊重讀會卡（第一輪複查 P3）。筆記清單讀好才顯示，免得一打開就讀兩次）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { attachmentUi, savePending } from "../attach/browser";
@@ -26,8 +28,10 @@ import type { FileStore } from "../storage/fs";
 import { WritesBlockedError } from "../storage/saveQueue";
 import type { AiAccess } from "../app/ai";
 import { nextIntroSeq, rememberIntro, saveIntro, takeIntroDraft } from "./introSave";
+import type { SemanticConfig } from "../agent/semantic";
 import { AttachmentViewer, KIND_ICON, type PendingFile } from "../app/ChatAttachments";
 import ConfirmDialog from "../app/ConfirmDialog";
+import IndexPanel, { type IndexTarget } from "../app/IndexPanel";
 import type { SessionHandle } from "../app/SessionView";
 import { RESOURCES_ROOT } from "./material";
 import {
@@ -61,6 +65,8 @@ export default function ChapterHome(props: {
   /** 筆記 id → 最近一次的分數 */
   scores: Map<string, number>;
   ai: AiAccess;
+  /** 語意搜尋的設定（沒有開啟、沒有同意時是 null：不顯示索引的區塊） */
+  semantic?: SemanticConfig | null;
   /** AI 工作中：不能切換 */
   locked?: boolean;
   onRename(name: string): void;
@@ -83,6 +89,17 @@ export default function ChapterHome(props: {
   const [removing, setRemoving] = useState<Attachment | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  /** 語意搜尋索引要重讀狀態（課程簡介存好、共用資源改了、背景算完向量） */
+  const [indexTick, setIndexTick] = useState(0);
+  /** 課程簡介存好之後，等一下再重讀索引的狀態（一直在打字就一直延後） */
+  const introIndexTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (introIndexTimer.current) clearTimeout(introIndexTimer.current);
+    },
+    [],
+  );
+  const indexTarget = useMemo<IndexTarget>(() => ({ kind: "quick", chapter: { id: chapter.id, name: chapter.name } }), [chapter.id, chapter.name]);
 
   const introRef = useRef("");
   /** 目前這一份簡介的號碼（introSave.ts） */
@@ -166,6 +183,8 @@ export default function ChapterHome(props: {
     const job = saveIntro(store, chapter.id, text, seq).then(
       () => {
         if (!dirty.current) setSaveStatus("saved");
+        if (introIndexTimer.current) clearTimeout(introIndexTimer.current);
+        introIndexTimer.current = setTimeout(() => setIndexTick((n) => n + 1), 5000);
       },
       (e: unknown) => {
         // 正在刪除這一章：不用存
@@ -274,12 +293,13 @@ export default function ChapterHome(props: {
     }
     await reloadResources();
     setImporting(false);
+    if (added) setIndexTick((n) => n + 1);
     if (problems.length) setNotice(problems.join(" "));
     // 語意搜尋開啟時：在背景先算好向量（失敗不影響，查詢時再補算；SPEC §8.4.4）
     const sem = semanticConfig(props.ai.settings);
     if (added && sem) {
       const vfs = new Vfs([chapterMount({ store, chapter, records: () => loadQuickRecords(store, chapter.id) })], readLimit(props.ai.settings));
-      void warmVectors(store, vfs, RESOURCES_ROOT, sem, guardedEmbed(sem));
+      void warmVectors(store, vfs, RESOURCES_ROOT, sem, guardedEmbed(sem)).then(() => setIndexTick((n) => n + 1));
     }
   };
 
@@ -291,6 +311,7 @@ export default function ChapterHome(props: {
     }
     setRemoving(null);
     await reloadResources();
+    setIndexTick((n) => n + 1);
   };
 
   const onDrop = (e: React.DragEvent) => {
@@ -450,6 +471,10 @@ export default function ChapterHome(props: {
           </ul>
         )}
       </section>
+
+      {props.semantic && notes && (
+        <IndexPanel store={store} cfg={props.semantic} target={indexTarget} refresh={`${indexTick}|${notes.map((n) => `${n.id}:${n.name}`).join("|")}`} />
+      )}
 
       <section className="cover-section">
         <h2>{t("quick.notes")}</h2>

@@ -15,7 +15,7 @@ import SettingsDialog, { withOpenRouterKey } from "../components/SettingsDialog"
 import { LlmError } from "../agent/openrouter";
 import { t } from "../i18n";
 import { aiAccessChanged, contextLimit, effectiveApiKey, hasAiConsent, loadDevKey, loadSettings, maxTokens, saveSettings, semanticConfig, type Settings } from "../lib/settings";
-import { cancelPackIndex, restartPackIndex, setCurrentSemantic } from "../session/indexJobs";
+import { cancelPackIndex, cancelQuickIndex, restartPackIndex, setCurrentSemantic } from "../session/indexJobs";
 import { applyAppearance } from "../lib/theme";
 import { keysToStore, loadSettingsWithKey, storeKey } from "../lib/secrets";
 import { setCurrentVoice } from "../attach/voiceGuard";
@@ -852,7 +852,17 @@ export default function App() {
     removingChapters.current.add(id);
     setBusy(true);
     try {
-      noteLeftover(await deleteWithView(h, () => deleteChapter(store, id), true));
+      // 正在建立這一章的語意搜尋索引：先停止（SPEC §8.4.7）
+      noteLeftover(
+        await deleteWithView(
+          h,
+          () => {
+            cancelQuickIndex(id);
+            return deleteChapter(store, id);
+          },
+          true,
+        ),
+      );
       forgetIntroDraft(id);
       setChapters((cs) => cs.filter((c) => c.id !== id));
       if (isCurrent) {
@@ -1166,6 +1176,7 @@ export default function App() {
             notes={quickNotes && quickNotes.chapterId === quickChapterId ? quickNotes.list : null}
             scores={quickScores}
             ai={ai}
+            semantic={semantic}
             locked={aiBusy}
             onBusyChange={sessionSupport.onBusyChange}
             onHandle={sessionSupport.onHandle}

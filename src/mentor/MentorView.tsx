@@ -579,14 +579,16 @@ export default function MentorView(props: MentorViewProps) {
           onOutputs: (paths) => turnOutputs.push(...paths),
           renderPdfPage: (bytes, page) => renderPdfPage(bytes, page, 2000),
         });
-      // 語意搜尋（SPEC §12.8）：至少一個專案的索引建立過才提供；沒建立的專案不搜（結果裡註明）
+      // 語意搜尋（SPEC §12.8）：至少一個專案的索引建立過才提供；沒建立的專案不搜（結果裡註明）。
+      // 哪些學習包建好了，每次搜尋時看當下的狀態（semanticSearch 自己查），不沿用這一輪開始時的清單：
+      // 這一輪開始時還在全部重算、之後才建好的學習包，照樣搜得到（另一個 AI 第三次審查 P3）
       const sem = semanticConfig(conn.settings);
       if (sem) {
         if (saved.length) void warmVectors(store, vfs, "/this/attachments", sem, guardedEmbed(sem));
         const ready = new Set<string>();
         for (const p of projects) if (await packIndexReady(store, p.id, sem)) ready.add(projectDir(p.id));
         // 快速學習沒有要先建的索引（和附件一樣，查詢時補算向量）：有章節就提供
-        if (ready.size || quickChapters.length) host.semanticSearch = (args) => semanticSearch(store, vfs, args, sem, guardedEmbed(sem), conn.llm.signal, ready, guardedRerank(sem));
+        if (ready.size || quickChapters.length) host.semanticSearch = (args) => semanticSearch(store, vfs, args, sem, guardedEmbed(sem), conn.llm.signal, undefined, guardedRerank(sem));
       }
       // AI 塗鴉牆（這個對話專用，SPEC §12.8）：讀不到時這一輪不提供，免得整理時蓋掉原本的內容
       let scratchpad: string | undefined;

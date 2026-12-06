@@ -56,7 +56,7 @@ function CoverBody(props: { store: FileStore; project: ProjectInfo; pack: PackJs
         </div>
       </header>
 
-      {props.semantic && <IndexPanel store={props.store} projectId={props.project.id} pack={pack} cfg={props.semantic} />}
+      {props.semantic && <IndexPanel store={props.store} cfg={props.semantic} target={{ kind: "pack", projectId: props.project.id, pack }} />}
 
       {cover.error && <p className="warn">{cover.error}</p>}
       {cover.data && <div ref={ref} className="md cover-body" dangerouslySetInnerHTML={{ __html: cover.data.html }} />}

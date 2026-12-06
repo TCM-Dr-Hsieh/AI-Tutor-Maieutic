@@ -121,7 +121,12 @@ async function chapterContent(o: ChapterMountOptions): Promise<Mount> {
 
 /** 筆記的家教：/chapter（課程簡介、共用資源、本章的其他筆記） */
 export function chapterMount(o: Omit<ChapterMountOptions, "root">): MountLoader {
-  return () => chapterContent({ ...o, root: "/chapter" });
+  return chapterMountAt(o, "/chapter");
+}
+
+/** 一個章節掛在 root 底下（家教的 /chapter；語意搜尋索引也用總導師的 /quick/<章節名>，quick/searchIndex.ts） */
+export function chapterMountAt(o: Omit<ChapterMountOptions, "root">, root: string): MountLoader {
+  return () => chapterContent({ ...o, root });
 }
 
 /** 章節在 /quick 底下的資料夾名稱：斜線換掉，同名的依先後加「（2）」 */

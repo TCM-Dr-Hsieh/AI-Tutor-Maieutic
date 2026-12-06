@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional permission under GNU GPL version 3 section 7: see LICENSE-EXCEPTION.md
 /**
- * 學習包索引的背景工作（SPEC §12.8）：專案封面頁的「重建索引」，以及開啟語意搜尋時匯入或更新學習包後自動建立。
- * 每個專案同時只跑一個；可以取消；刪除學習包時停止；更新學習包時停止舊的、用新版重建。
+ * 語意搜尋索引的背景工作（SPEC §12.8）：專案封面頁的「重建索引」，以及開啟語意搜尋時匯入或更新學習包後自動建立；
+ * 快速學習章節主頁的「重建索引」（SPEC §8.4.2）。都可以「全部重算」（force）。
+ * 每個專案、每個章節同時只跑一個（key：專案 id；章節是 quickIndexKey）；可以取消；刪除學習包、章節時停止；
+ * 更新學習包時停止舊的、用新版重建。
  *
  * 目前的向量服務設定（setCurrentSemantic）：設定改了（撤回同意、關閉、換服務或模型）時，用舊設定的工作立刻停止；
  * 每一批送出前也再確認一次（semanticAllowed），已經在路上的工作不會再送資料。
@@ -11,8 +13,10 @@ import { useSyncExternalStore } from "react";
 import { cacheSignature, EMBEDDING_REVOKED, EmbeddingError, httpEmbed, type EmbedFn, type SemanticConfig } from "../agent/semantic";
 import { httpRerankScore, RERANK_REVOKED, RerankUnavailable, type ScoreFn } from "../agent/rerank";
 import type { PackJson } from "../pack/types";
+import { buildQuickIndex } from "../quick/searchIndex";
+import type { ChapterRef } from "../quick/vfs";
 import type { FileStore } from "../storage/fs";
-import { buildPackIndex } from "./semanticIndex";
+import { buildPackIndex, type BuildIndexOptions } from "./semanticIndex";
 
 export interface IndexJob {
   running: boolean;
@@ -110,32 +114,43 @@ export function guardedRerank(cfg: SemanticConfig): ScoreFn | undefined {
   };
 }
 
-function set(projectId: string, job: IndexJob): void {
-  jobs.set(projectId, job);
+function set(key: string, job: IndexJob): void {
+  jobs.set(key, job);
   for (const l of listeners) l();
 }
 
-export function indexJob(projectId: string): IndexJob | undefined {
-  return jobs.get(projectId);
+/** 某個工作的狀態（key：專案 id，或快速學習章節的 quickIndexKey） */
+export function indexJob(key: string): IndexJob | undefined {
+  return jobs.get(key);
 }
 
-/** 開始建立（已經在跑就不重複）；回傳完成時的 Promise */
-export function startPackIndex(store: FileStore, projectId: string, pack: PackJson, cfg: SemanticConfig, embed: EmbedFn = guardedEmbed(cfg)): Promise<void> {
-  if (jobs.get(projectId)?.running) return runs.get(projectId) ?? Promise.resolve();
+/** 快速學習章節的工作 key（學習包 id 只有 a-z、0-9、-，不會撞到） */
+export const quickIndexKey = (chapterId: string): string => `quick:${chapterId}`;
+
+type Work = (opts: Pick<BuildIndexOptions, "signal" | "onProgress">) => Promise<unknown>;
+
+/** 開始一個工作（已經在跑就不重複；設定已經不能送資料時不開始）；回傳完成時的 Promise */
+function startJob(key: string, cfg: SemanticConfig, work: Work): Promise<void> {
+  if (jobs.get(key)?.running) return runs.get(key) ?? Promise.resolve();
   if (!semanticAllowed(cfg)) return Promise.resolve();
   const controller = new AbortController();
-  controllers.set(projectId, controller);
-  targets.set(projectId, targetOf(cfg));
-  set(projectId, { running: true, done: 0, total: 0 });
-  const run = buildPackIndex(store, projectId, pack, cfg, embed, {
+  controllers.set(key, controller);
+  targets.set(key, targetOf(cfg));
+  set(key, { running: true, done: 0, total: 0 });
+  const run = work({
     signal: controller.signal,
-    onProgress: (done, total) => set(projectId, { running: true, done, total }),
+    onProgress: (done, total) => set(key, { running: true, done, total }),
   }).then(
-    () => set(projectId, { ...jobs.get(projectId)!, running: false, finishedAt: Date.now() }),
-    (e: unknown) => set(projectId, { ...jobs.get(projectId)!, running: false, finishedAt: Date.now(), error: (e as Error).name === "AbortError" ? "已取消" : (e as Error).message }),
+    () => set(key, { ...jobs.get(key)!, running: false, finishedAt: Date.now() }),
+    (e: unknown) => set(key, { ...jobs.get(key)!, running: false, finishedAt: Date.now(), error: (e as Error).name === "AbortError" ? "已取消" : (e as Error).message }),
   );
-  runs.set(projectId, run);
+  runs.set(key, run);
   return run;
+}
+
+/** 建立學習包的索引（force：全部重算） */
+export function startPackIndex(store: FileStore, projectId: string, pack: PackJson, cfg: SemanticConfig, embed: EmbedFn = guardedEmbed(cfg), opts: { force?: boolean } = {}): Promise<void> {
+  return startJob(projectId, cfg, (o) => buildPackIndex(store, projectId, pack, cfg, embed, { ...o, force: opts.force }));
 }
 
 /** 學習包更新後：停止進行中的（舊版學習包的）工作，等它停下來，再用新版重建 */
@@ -151,12 +166,22 @@ export function cancelPackIndex(projectId: string): void {
   controllers.get(projectId)?.abort();
 }
 
-export function useIndexJob(projectId: string): IndexJob | undefined {
+/** 建立快速學習一整章的索引（SPEC §8.4.2；force：全部重算） */
+export function startQuickIndex(store: FileStore, chapter: ChapterRef, cfg: SemanticConfig, embed: EmbedFn = guardedEmbed(cfg), opts: { force?: boolean } = {}): Promise<void> {
+  return startJob(quickIndexKey(chapter.id), cfg, (o) => buildQuickIndex(store, chapter, cfg, embed, { ...o, force: opts.force }));
+}
+
+/** 停止這一章的索引工作（刪除章節時） */
+export function cancelQuickIndex(chapterId: string): void {
+  controllers.get(quickIndexKey(chapterId))?.abort();
+}
+
+export function useIndexJob(key: string): IndexJob | undefined {
   return useSyncExternalStore(
     (l) => {
       listeners.add(l);
       return () => listeners.delete(l);
     },
-    () => jobs.get(projectId),
+    () => jobs.get(key),
   );
 }
