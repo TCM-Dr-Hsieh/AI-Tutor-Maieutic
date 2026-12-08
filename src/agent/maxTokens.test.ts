@@ -288,7 +288,8 @@ describe("送出請求（chatCompletion）", () => {
     // 用的地方：只有明確 false 才改用 JSON 協定、不附圖
     const loop = readFileSync("src/agent/loop.ts", "utf8");
     expect(loop).toContain('(caps?.tools === false ? "json" : "native")');
-    expect(loop).toContain("const supportsImages = caps?.images ?? true;");
+    // （服務不收白板的圖、重送的那一次另外整輪照不能讀圖：SPEC §12.6）
+    expect(loop).toContain("const supportsImages = (caps?.images ?? true) && !opts.boardImagesOff;");
   });
 
   it("第二次複查 P2：換了金鑰重新查（每把金鑰看得到的模型可能不一樣）；同時送出照金鑰分開等", async () => {

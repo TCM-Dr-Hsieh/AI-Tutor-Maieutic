@@ -88,6 +88,8 @@ export interface FigureMeta {
   canvas?: { width: number; height: number };
   /** 來源與裁切範圍（SPEC §11.5） */
   from?: FigureFrom;
+  /** 「📄 插入 PDF」（AI 的 insert_pdf_pages）轉成文字時從頁面裁下來的圖：和整頁一樣，不自動附給 AI（SPEC §12.6） */
+  pdfPages?: boolean;
   createdBy: "student" | "agent";
   createdAt: string;
 }

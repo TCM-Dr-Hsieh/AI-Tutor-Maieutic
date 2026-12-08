@@ -155,7 +155,7 @@ async function pageMarkdown(o: PageBlocksOptions, page: FigureFrom, img: PageIma
         const cut = await cropDataUrl(img.dataUrl, img, box, 1600);
         const path = newFigurePath("img");
         const from: FigureFrom = { ...page, box };
-        cuts.push({ path, svg: photoFigure(cut.dataUrl, { width: cut.width, height: cut.height }, { origin: "import", caption: part.caption, from, createdBy: o.createdBy }) });
+        cuts.push({ path, svg: photoFigure(cut.dataUrl, { width: cut.width, height: cut.height }, { origin: "import", caption: part.caption, from, createdBy: o.createdBy, pdfPages: true }) });
         parts.push(figureMarkdown(path, part.caption));
       }
       figures.push(...cuts);

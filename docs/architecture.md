@@ -80,6 +80,7 @@
   - 工具清單：`agent/tools.ts` 的 `toolsForMode(mode, opts)`。
   - 每一步：模型回工具呼叫 → `executeTool(name, args, host, turn)` → 結果放回對話。`host` 是 `SessionView` 裡的 `makeHost`（`WhiteboardHost`），工具透過它改白板、存圖、產圖、看影片、跑 Python。
   - 上下文太大時：`agent/context.ts` 修剪舊的工具結果，`agent/summarize.ts` 把舊對話摘要。
+  - 學生剛放上白板的圖：`agent/boardImages.ts`（`lastTurnTime` 找上一輪的時間、`newBoardImages` 挑圖、`renderBoardImages` 轉成圖片），`SessionView`、`MentorView` 交給 `runAgentTurn` 的 `boardImages`，附在這一輪的訊息。
   - 模型支援原生工具呼叫時用原生的，不支援時用 JSON 協定（`runNative`／`runJson`）。
 
 ### 3.3 AI 請求：各服務的送出入口與取消方式

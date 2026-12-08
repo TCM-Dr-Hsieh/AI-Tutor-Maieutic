@@ -132,6 +132,8 @@ export function turnMessageText(opts: {
   coverage?: string;
   quiz?: string;
   attachments?: string;
+  /** 【學生剛放上白板的圖】（SPEC §12.6） */
+  boardImages?: string;
   /** 每一輪會變的背景資料（總導師：日期、學習者畫像、專案概況） */
   turnContext?: string;
   /** 更早的對話沒有附上時的說明 */
@@ -143,6 +145,7 @@ export function turnMessageText(opts: {
     opts.turnContext,
     opts.olderNote,
     opts.attachments,
+    opts.boardImages,
     opts.redPen && `【白板上的紅筆標記（學生看得到；已修改、已略過的不列）】\n${opts.redPen}`,
     opts.coverage && `【涵蓋度檢查結果（剛剛由涵蓋度檢查員檢查；學生在白板上方看得到）】\n${opts.coverage}`,
     opts.quiz && `【這一刷最近一次口試（口試官的判定與摘要）】\n${opts.quiz}`,

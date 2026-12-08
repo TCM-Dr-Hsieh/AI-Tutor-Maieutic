@@ -25,6 +25,7 @@ import type { WhiteboardPdf } from "../pdf/boardPdf";
 import type { PdfSource } from "../pdf/documents";
 import { NoVisionError } from "../pdf/transcribe";
 import { readFigureMeta } from "../figure/svgFile";
+import { newBoardImages } from "./boardImages";
 import { cropDataUrl } from "../pdf/pdfDoc";
 import { buildPageBlocks } from "../pdf/pageBlocks";
 import { checkMarkdownStructure } from "../lib/lineOps";
@@ -346,6 +347,17 @@ describe("做成白板的內容（buildPageBlocks，人用的與家教的共用�
     const out = await buildPageBlocks({ ...base, pages: [1, 2], mode: "text", transcriber: () => async () => replies.shift()! });
     expect(out.blocks[0].endsWith(pages[0])).toBe(true);
     expect(out.blocks[1].endsWith(pages[1])).toBe(true);
+  });
+
+  it("轉成文字時從頁面裁下來的圖記成 pdfPages：和整頁一樣，不自動附給 AI（白板上的圖給 AI 的方式，子 agent 複查 P2）", async () => {
+    vi.mocked(cropDataUrl).mockResolvedValueOnce({ dataUrl: "data:image/jpeg;base64,QQ", width: 10, height: 10 });
+    const NL = String.fromCharCode(10);
+    const out = await buildPageBlocks({ ...base, pages: [1], mode: "text", transcriber: () => async () => ["[[圖 x=0.1 y=0.1 w=0.3 h=0.3 | 甲]]", "", "文字"].join(NL) });
+    expect(out.figures).toHaveLength(1);
+    const meta = readFigureMeta(out.figures[0].svg)!;
+    expect(meta).toMatchObject({ origin: "import", createdBy: "student", pdfPages: true });
+    const board = `![甲](${out.figures[0].path})`;
+    expect(newBoardImages(board, (p) => (p === out.figures[0].path ? out.figures[0].svg : undefined), undefined)).toEqual([]);
   });
 
   it("頁面裡的圖第一張裁好、第二張失敗，這一頁改用文字層：第一張也不留（另一個 AI 複查 P3）", async () => {

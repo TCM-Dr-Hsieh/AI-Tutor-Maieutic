@@ -27,6 +27,7 @@ import type { ToolDef } from "./openrouter";
 import type { CompoundHit } from "../chem/pubchem";
 import type { AttachmentAccess } from "../attach/agent";
 import type { Vfs } from "./vfs";
+import { boardFigurePath } from "./boardImages";
 import type { VideoViewRequest, VideoViewResult } from "../session/videoView";
 import { CHEM_TOOL_DEFS, chemCheck, drawChem, lookupTool } from "./chemTools";
 import { startLineArg } from "./paging";
@@ -727,7 +728,7 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
     type: "function",
     function: {
       name: "view",
-      description: "看一張圖：講義或題目的圖、附件的圖片、PDF 附件的某一頁（page）、Word 附件的內嵌圖片（image）、白板上的圖。",
+      description: "看一張圖：講義或題目的圖、附件的圖片、PDF 附件的某一頁（page）、Word 附件的內嵌圖片（image）、白板上的圖（白板寫的路徑 figures/x.svg，和 view_figure 一樣）。",
       parameters: {
         type: "object",
         properties: {
@@ -1204,6 +1205,10 @@ async function runTool(name: string, args: Record<string, unknown>, host: Whiteb
       case "read":
       case "search":
       case "view": {
+        // 這一刷白板的圖檔（figures/x.svg）不在虛擬檔案系統：view 照 view_figure 看，read 請它用 view_figure（SPEC §12.6）
+        const board = name === "view" || name === "read" ? boardFigurePath(String(args.path ?? "")) : null;
+        if (board && name === "view") return await withGrid(await viewFigure({ ...args, path: board }, host), args, host);
+        if (board) return { ok: false, content: `錯誤：${board} 是白板上的圖，請用 view_figure 看（回傳圖片；用繪圖工具畫的也附上它的繪圖資料）。`, summary: "讀檔失敗" };
         if (!host.vfs) return { ok: false, content: "錯誤：目前不能讀資料", summary: `${name} 失敗` };
         if (name === "list") return await host.vfs.list(args);
         if (name === "read") return await host.vfs.read(args, startLineArg(args.start_line));

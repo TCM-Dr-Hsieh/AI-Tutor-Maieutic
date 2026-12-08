@@ -42,6 +42,15 @@ export async function svgToPngDataUrl(svg: string, scale = 1.5): Promise<string 
   }
 }
 
+/**
+ * 白板上的圖跟著訊息附給 AI（SPEC §12.6）：畫成圖片（白底）再縮到長邊 1600 以內、存 JPEG，和對話附件的圖片差不多大。
+ * 直接用 svgToPngDataUrl（1.5 倍的 PNG）一張照片可能好幾 MB，4 張一起送、每一步重送（子 agent 複查 P3）
+ */
+export async function figureImageForAi(svg: string): Promise<string | null> {
+  const png = await svgToPngDataUrl(svg);
+  return png ? (await prepareRaster(png)).dataUrl : null;
+}
+
 /** 把圖片縮到最長邊 maxSide，轉成 JPEG（檔案小很多，圖檔會內嵌在 SVG 裡）。 */
 export async function compressImage(dataUrl: string, maxSide = 1024, quality = 0.86): Promise<{ dataUrl: string; width: number; height: number }> {
   const img = await loadImage(dataUrl);

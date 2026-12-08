@@ -114,7 +114,7 @@ export function photoSvg(href: string, image: { width: number; height: number },
 export function photoFigure(
   href: string,
   image: { width: number; height: number },
-  opts: { origin: "import" | "lecture"; caption: string; crop?: Rect; source?: string; from?: FigureFrom; parent?: string; createdBy: "student" | "agent" },
+  opts: { origin: "import" | "lecture"; caption: string; crop?: Rect; source?: string; from?: FigureFrom; parent?: string; createdBy: "student" | "agent"; pdfPages?: boolean },
 ): string {
   const meta: FigureMeta = {
     format: "wb-figure",
@@ -126,6 +126,7 @@ export function photoFigure(
     ...(opts.source ? { source: opts.source } : {}),
     ...(opts.from ? { from: opts.from } : {}),
     ...(opts.parent ? { parent: opts.parent } : {}),
+    ...(opts.pdfPages ? { pdfPages: true } : {}),
     createdBy: opts.createdBy,
     createdAt: new Date().toISOString(),
   };

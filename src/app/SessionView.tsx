@@ -25,7 +25,7 @@ import { ensureActive, type LlmConfig } from "../agent/openrouter";
 import { QUICK_PROMPTS } from "../agent/prompt";
 import { buildContext, buildSystemPrompt, type PromptPack, type SessionPromptInput } from "../agent/sessionPrompt";
 import { executeTool, type AgentMode, type WhiteboardHost } from "../agent/tools";
-import { imageNaturalSize, prepareRaster, svgToPngDataUrl } from "../figure/browser";
+import { figureImageForAi, imageNaturalSize, prepareRaster, svgToPngDataUrl } from "../figure/browser";
 import type { FigureAi } from "../figure/FigureEditor";
 // 動畫圖轉成四格並排的靜態圖（SPEC §11.3），其他圖只拿掉 metadata
 import { stillFigureSvg } from "../figure/animate";
@@ -111,6 +111,7 @@ import { SimReports } from "../interactive/reports";
 import { boardInteractive, interactiveMount, interactiveToolAccess } from "../session/boardInteractive";
 import { boardLinks } from "../session/boardLinks";
 import { Vfs } from "../agent/vfs";
+import { lastTurnTime, newBoardImages, renderBoardImages } from "../agent/boardImages";
 import { courseMount, thisMount } from "../session/vfsMounts";
 import { videoCounts } from "../session/videoText";
 import { readScratchpad, scratchpadAccess } from "../session/scratchpad";
@@ -1058,6 +1059,8 @@ export default function SessionView(props: SessionViewProps) {
     const board = boardRef.current!;
     board.flushTyping();
     const history = historyFrom(attRef.current!.chat);
+    // 上一輪和家教對話的時間：之後學生放上白板的圖跟著這一則訊息（SPEC §12.6）
+    const since = lastTurnTime(attRef.current!.chat);
     // 附件先存進這一刷的資料夾（文件轉成文字）；失敗就不送出
     let saved: Awaited<ReturnType<typeof savePending>> = [];
     try {
@@ -1262,6 +1265,8 @@ export default function SessionView(props: SessionViewProps) {
         memory = undefined;
       }
       const lastQuiz = latestDoneQuiz(attRef.current!.quizzes);
+      // 學生上一輪之後放上白板的圖（SPEC §12.6）：前幾張轉成圖片跟著這一則訊息，其他的列出來請 AI 用 view_figure 看
+      const boardImages = await renderBoardImages(newBoardImages(board.getText(), getFigure, since), getFigure, (svg) => figureImageForAi(stillFigureSvg(svg)));
       const redPen = marksForPrompt(attRef.current!.annotations, board.getText());
       const res = await runAgentTurn({
         llm: conn.llm,
@@ -1280,6 +1285,7 @@ export default function SessionView(props: SessionViewProps) {
         quiz: lastQuiz ? quizForPrompt(lastQuiz, m.lecture.objectives) : undefined,
         attachments: att?.text || undefined,
         userImages: att?.images,
+        boardImages,
         scratchpad,
         contextLimit: conn.settings.contextLimit,
         memory,

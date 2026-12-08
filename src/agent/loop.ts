@@ -14,6 +14,7 @@ import { charsWithinTokens, effectiveLimit, estimateMessages, estimateTokens, hi
 import { jsonProtocolAddendum, problemContextText, systemPrompt, turnMessageText, type ProblemContext } from "./prompt";
 import { executeTool, STALE_BOARD_SUMMARY, toolsForMode, type AgentMode, type ToolOptions, type ToolOutcome, type TurnState, type WhiteboardHost } from "./tools";
 import { fillLimits, type RoundLimits } from "./roundLimits";
+import { boardImageLabel, boardImagesNote, type BoardImage } from "./boardImages";
 import { numberLines } from "../lib/lineOps";
 import { scratchpadForPrompt } from "../session/scratchpad";
 import type { AgentTraceItem } from "../session/types";
@@ -87,6 +88,10 @@ export interface RunOptions {
   attachments?: string;
   /** 學生這一則訊息附上的圖片（只在這一輪附上） */
   userImages?: Array<{ label: string; dataUrl: string }>;
+  /** 學生上一輪之後放上白板的圖（SPEC §12.6）：有 dataUrl 的附在這一則訊息，全部列在【學生剛放上白板的圖】 */
+  boardImages?: BoardImage[];
+  /** （內部）服務不收白板的圖、拿掉重送的那一次：整輪照不能讀圖（白板的圖、題目附圖、對話附件、工具結果的圖都不送） */
+  boardImagesOff?: boolean;
   /** 這一輪開始時的 AI 塗鴉牆（host.scratchpad 有提供時才附上，SPEC §12.8） */
   scratchpad?: string;
   /** 上下文壓縮門檻（token，設定）；有效門檻 = min(這個值, 模型上下文長度 × 80%)（SPEC §12.8） */
@@ -171,12 +176,15 @@ function baseMessages(opts: RunOptions, system: string, supportsImages: boolean,
     coverage: opts.coverage,
     quiz: opts.quiz,
     attachments: opts.attachments,
+    boardImages: boardImagesNote(opts.boardImages ?? [], supportsImages) || undefined,
     turnContext: opts.turnContext,
     olderNote: olderNoteOf(opts, plan),
   });
   const userImages = opts.userImages ?? [];
-  if (!userImages.length) msgs.push({ role: "user", content: turnText });
-  else if (supportsImages) msgs.push({ role: "user", content: [{ type: "text", text: turnText }, ...imageParts(userImages)] });
+  // 學生剛放上白板的圖：能讀圖時接在附件的圖片後面（說明在【學生剛放上白板的圖】；不能讀圖時只有說明）
+  const board = supportsImages ? (opts.boardImages ?? []).flatMap((b) => (b.dataUrl ? [{ label: boardImageLabel(b), dataUrl: b.dataUrl }] : [])) : [];
+  if (!userImages.length && !board.length) msgs.push({ role: "user", content: turnText });
+  else if (supportsImages) msgs.push({ role: "user", content: [{ type: "text", text: turnText }, ...imageParts([...userImages, ...board])] });
   else msgs.push({ role: "user", content: `${turnText}\n\n（學生附上 ${userImages.length} 張圖片，但目前的模型無法讀圖。請在 reply 中告訴學生：要讓 AI 看圖，請到「設定」換成能讀圖的模型。）` });
   return msgs;
 }
@@ -458,10 +466,46 @@ class TurnWindow {
   }
 }
 
+/** 服務拒絕這個請求的內容（4xx；金鑰、額度、權限、次數上限除外） */
+function rejectedRequest(e: unknown): boolean {
+  const status = e instanceof LlmError ? e.status ?? 0 : 0;
+  return status >= 400 && status < 500 && ![401, 402, 403, 429].includes(status);
+}
+
+/** 附了白板的圖、這一輪還沒做任何工具就被拒（SPEC §12.6） */
+class BoardImagesRejected extends Error {
+  constructor(
+    readonly cause: Error,
+    readonly trace: AgentTraceItem[],
+    /** 第一次已經做好的對話歷史處理（摘要已經存了）：重送時沿用，不再摘要一次（另一個 AI 第二次審查 P3） */
+    readonly plan: HistoryPlan,
+  ) {
+    super(cause.message);
+  }
+}
+
+const BOARD_IMAGES_REJECTED = "服務不收白板上的圖，這一輪改成不附圖重新送出";
+
 export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
+  try {
+    return await runTurnOnce(opts);
+  } catch (e) {
+    // 查不到模型能力時照舊當成能讀圖；服務其實不收圖時，拿掉白板的圖整輪重送一次（另一個 AI 審查 P2：
+    // 原本只問文字正常，白板一有新圖就每一則都 400，失敗的那一輪不算上一輪，下一則又附同一張）
+    if (!(e instanceof BoardImagesRejected)) throw e;
+    const note: AgentTraceItem = { kind: "error", title: BOARD_IMAGES_REJECTED, detail: e.cause.message };
+    opts.onTrace?.(note);
+    const r = await runTurnOnce({ ...opts, boardImagesOff: true }, e.plan);
+    return { ...r, trace: [...e.trace, note, ...r.trace] };
+  }
+}
+
+async function runTurnOnce(opts: RunOptions, reuse?: HistoryPlan): Promise<RunResult> {
   const caps = await modelCapabilities(opts.llm, opts.model);
   const protocol: "native" | "json" = opts.protocol === "auto" ? (caps?.tools === false ? "json" : "native") : opts.protocol;
-  const supportsImages = caps?.images ?? true;
+  // 服務不收白板的圖、重送的那一次：整輪照不能讀圖（題目附圖、對話附件的圖、工具結果的圖都不送；另一個 AI 第二次審查 P2：
+  // 原本只拿掉白板的圖，重送後模型呼叫 view_figure，工具結果的圖又被拒，整輪照樣 400）
+  const supportsImages = (caps?.images ?? true) && !opts.boardImagesOff;
   const trace: AgentTraceItem[] = [];
   const actions: string[] = [];
   const push = (item: AgentTraceItem) => {
@@ -471,24 +515,29 @@ export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
   const turn: TurnState = { mode: opts.mode, boardEdits: 0, ...toolOptions(opts), modelVideo: caps?.video === true, modelImages: supportsImages };
   const limit = effectiveLimit(opts.contextLimit, caps?.contextLength);
   const startBoard = opts.host.getMarkdown();
-  const plan = await planHistory(opts, limit, fixedTokens(opts, startBoard), push, caps);
+  const plan = reuse ?? (await planHistory(opts, limit, fixedTokens(opts, startBoard), push, caps));
   const ctx: Ctx = { supportsImages, push, actions, limit, cache: needsCacheMarkers(opts.model), startBoard, plan };
-  if (protocol === "json") {
-    const reply = await runJson(opts, turn, ctx);
-    return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
-  }
+  const nothingDone = () => !trace.some((t) => t.kind === "tool");
+  // 這一輪的訊息附了白板的圖（baseMessages 的判斷）
+  const boardSent = supportsImages && !!opts.boardImages?.some((b) => b.dataUrl);
   try {
-    const reply = await runNative(opts, turn, ctx);
-    return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
+    if (protocol === "json") {
+      const reply = await runJson(opts, turn, ctx);
+      return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
+    }
+    try {
+      const reply = await runNative(opts, turn, ctx);
+      return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
+    } catch (e) {
+      // 「自動」模式：服務拒絕原生工具呼叫（多半是 400 類錯誤），而且還沒有執行任何工具時，改用 JSON 協定重來一次。
+      if (opts.protocol !== "auto" || !rejectedRequest(e) || !nothingDone()) throw e;
+      push({ kind: "error", title: "這個服務不接受原生工具呼叫，改用 JSON 協定", detail: (e as Error).message });
+      const reply = await runJson(opts, turn, ctx);
+      return { reply: reply.text, trace, actions, steps: reply.steps, protocol: "json", lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
+    }
   } catch (e) {
-    // 「自動」模式：服務拒絕原生工具呼叫（多半是 400 類錯誤），而且還沒有執行任何工具時，改用 JSON 協定重來一次。
-    const status = e instanceof LlmError ? e.status ?? 0 : 0;
-    const rejected = status >= 400 && status < 500 && ![401, 402, 403, 429].includes(status);
-    const nothingDone = !trace.some((t) => t.kind === "tool");
-    if (opts.protocol !== "auto" || !rejected || !nothingDone) throw e;
-    push({ kind: "error", title: "這個服務不接受原生工具呼叫，改用 JSON 協定", detail: (e as Error).message });
-    const reply = await runJson(opts, turn, ctx);
-    return { reply: reply.text, trace, actions, steps: reply.steps, protocol: "json", lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
+    if (boardSent && rejectedRequest(e) && nothingDone()) throw new BoardImagesRejected(e as Error, trace, plan);
+    throw e;
   }
 }
 
@@ -511,10 +560,10 @@ interface Ctx {
 }
 
 /** 固定部分的大小（估算）：系統提示、講義或題目、這一輪的訊息、最後面的白板與塗鴉牆、附圖 */
-function fixedTokens(opts: RunOptions, startBoard: string): number {
+export function fixedTokens(opts: RunOptions, startBoard: string): number {
   const ctxText = opts.context ? opts.context.text : problemContextText(opts.problem!);
-  const images = (opts.context?.images.length ?? opts.problemImages?.length ?? 0) + (opts.userImages?.length ?? 0);
-  const turn = [opts.userText, opts.timeline, opts.redPen, opts.coverage, opts.quiz, opts.attachments, opts.turnContext].filter(Boolean).join("\n");
+  const images = (opts.context?.images.length ?? opts.problemImages?.length ?? 0) + (opts.userImages?.length ?? 0) + (opts.boardImages?.filter((b) => b.dataUrl).length ?? 0);
+  const turn = [opts.userText, opts.timeline, opts.redPen, opts.coverage, opts.quiz, opts.attachments, boardImagesNote(opts.boardImages ?? [], true), opts.turnContext].filter(Boolean).join("\n");
   return estimateTokens(`${systemFor(opts)}\n${ctxText}\n${turn}\n${startBoard}\n${opts.scratchpad ?? ""}`) + images * 1000;
 }
 

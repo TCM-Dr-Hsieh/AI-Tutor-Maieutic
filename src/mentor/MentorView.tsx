@@ -19,7 +19,7 @@ import { makeSummarizer } from "../agent/summarize";
 import { readSummary, writeSummary, type ConversationSummary } from "../session/summary";
 import { cachedModelCapabilities, ensureActive, modelCapabilities, type LlmConfig } from "../agent/openrouter";
 import type { WhiteboardHost } from "../agent/tools";
-import { prepareRaster, svgToPngDataUrl } from "../figure/browser";
+import { figureImageForAi, prepareRaster, svgToPngDataUrl } from "../figure/browser";
 // 動畫圖轉成四格並排的靜態圖（SPEC §11.3），其他圖只拿掉 metadata
 import { stillFigureSvg } from "../figure/animate";
 import { t } from "../i18n";
@@ -62,6 +62,7 @@ import { boardInteractive, interactiveMount, interactiveToolAccess } from "../se
 import { boardLinks } from "../session/boardLinks";
 import { readScratchpad, scratchpadAccess } from "../session/scratchpad";
 import { Vfs } from "../agent/vfs";
+import { lastTurnTime, newBoardImages, renderBoardImages } from "../agent/boardImages";
 import { projectDir, projectsMount, thisMount } from "../session/vfsMounts";
 import { packImageDataUrl } from "../session/lectureImages";
 import { allAttachments, removeAttachments, retryPendingRemovals } from "../attach/store";
@@ -489,6 +490,8 @@ export default function MentorView(props: MentorViewProps) {
       setBanner(null);
       board.flushTyping();
       const history = historyOf(attRef.current.chat);
+      // 上一輪和總導師對話的時間：之後學生放上白板的圖跟著這一則訊息（SPEC §12.6）
+      const since = lastTurnTime(attRef.current.chat);
       // 附件先存進這個對話的資料夾（文件轉成文字）；失敗就不送出
       let saved: Awaited<ReturnType<typeof savePending>>;
       try {
@@ -608,6 +611,8 @@ export default function MentorView(props: MentorViewProps) {
       } catch {
         memory = undefined;
       }
+      // 學生上一輪之後放上白板的圖（SPEC §12.6）：前幾張轉成圖片跟著這一則訊息，其他的列出來請 AI 用 view_figure 看
+      const boardImages = await renderBoardImages(newBoardImages(board.getText(), getFigure, since), getFigure, (svg) => figureImageForAi(stillFigureSvg(svg)));
       const res = await runAgentTurn({
         llm: conn.llm,
         model: roleModel(conn.settings, "mentor"),
@@ -621,6 +626,7 @@ export default function MentorView(props: MentorViewProps) {
         timeline: formatTimelineForAI(board.checkpoints),
         attachments: att?.text || undefined,
         userImages: att?.images,
+        boardImages,
         scratchpad,
         turnContext,
         contextLimit: conn.settings.contextLimit,
