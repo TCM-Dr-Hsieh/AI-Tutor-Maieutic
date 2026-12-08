@@ -108,7 +108,7 @@ export interface Settings {
   proofConsentUrl?: string;
   /**
    * AI 看影片（SPEC §9.2）：frames = 在本機截圖、附上字幕（所有能讀圖的模型）；
-   * native = 模型支援影片輸入、檔案不大時直接送整支影片
+   * native = 直接看影片：一次最多 60 秒，整支在 60 秒、20 MB 以內送原檔，其他的錄下那一段；模型不能看影片時改用截圖（SPEC §9.2）
    */
   videoInput: "frames" | "native";
   /** AI 看影片時，沒有字幕就用語音辨識模型把那一段的聲音轉成文字 */

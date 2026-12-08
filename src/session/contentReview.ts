@@ -144,7 +144,8 @@ export async function reviewContent(llm: LlmConfig, model: string, req: ReviewRe
     });
     ensureActive(llm);
     try {
-      return parseVerdict(extractJson(res.message.content ?? "", "審查員"), req.canSeeImages && req.figures.some((f) => f.png));
+      // 圖送了被拒、拿掉了（這個模型不能看圖；SPEC §12.6）：照實寫只審了描述
+      return parseVerdict(extractJson(res.message.content ?? "", "審查員"), req.canSeeImages && req.figures.some((f) => f.png) && !res.mediaDropped?.includes("image"));
     } catch (e) {
       lastError = e as Error;
     }

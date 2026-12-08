@@ -144,11 +144,18 @@ export function voiceAccess(ai: AiAccess): VoiceAccess {
 
 /**
  * AI 看影片時把沒有字幕的那一段轉成文字（SPEC §9.2）：設定開著、語音辨識能用時才有。
- * 和語音輸入用同一個語音辨識服務；不附前後文、不校稿。
+ * 和語音輸入用同一個語音辨識服務；不附前後文、不校稿。每一次實際送出前照當下的設定再確認一次
+ * （直接看影片要錄一段，最多一分鐘：錄的時候關掉了，就不送；第三次外部複查 P2）
  */
 export function videoAsr(ai: AiAccess): ((wav: Uint8Array, cancelled: AbortSignal) => Promise<string>) | undefined {
-  return ai.settings.videoAsr !== false && asrUsable(ai) ? (wav, cancelled) => transcribeWav(ai, wav, cancelled, "") : undefined;
+  return ai.settings.videoAsr !== false && asrUsable(ai) ? (wav, cancelled) => transcribeWav(ai, wav, cancelled, "", { videoAsr: true }) : undefined;
 }
+
+/**
+ * 看影片的語音辨識在等待中（例如錄影時）被關掉、或改成免費模式（用上面的 AI 服務時）：不再送出、不再重送。
+ * 說法不寫「沒有送出」：重送前才擋下時，第一次已經送出了（第四次外部複查 P3）
+ */
+export const VIDEO_ASR_OFF = "影片的語音辨識已經關掉（或改成免費模式）：因為設定變更，已停止這一段的語音辨識。";
 
 /** 錄音中改成瀏覽器內建（第一輪複查）：這段錄音不送出 */
 export const VOICE_MODE_CHANGED = "語音輸入已經改成瀏覽器內建，這段錄音沒有送出。";
@@ -170,12 +177,13 @@ function voiceTranscriber(ai: AiAccess): NonNullable<VoiceAccess["transcribe"]> 
  * - context：語音輸入的前後文。每一次實際送出（逾時重送、主 API 的 429／5xx 重試都算）都照當下的「附上前後文」
  *   決定附不附（第一、二輪複查）。
  * - voiceInput：語音輸入；每一次實際送出前確認還是 AI 語音辨識，錄音中改成瀏覽器內建就不送（第一輪複查）。
+ * - videoAsr：看影片；每一次實際送出前確認「沒有字幕時用語音辨識」還開著（用上面的 AI 服務時也不是免費模式），關掉了就不送。
  * - 記下送資料的對象（哪個服務、哪個模型；上面的 AI 服務連網址、金鑰與同意）：換了服務、模型或主 API、撤回同意時，
  *   送到一半的請求立刻中止，不再重送，拿到的結果也不採用（兩種服務都是；第一、二、三輪複查）。
  *   另外的服務一開始就記；上面的 AI 服務在第一次連上（取得同意）之後才記：第一次使用時按了同意視窗，不能被當成
  *   「設定改了」。上面的 AI 服務也記住第一次連線的同意版本（撤回又同意後不重送；第二輪複查）。
  */
-async function transcribeWav(ai: AiAccess, wav: Uint8Array, cancelled: AbortSignal, hint: string, opts: { context?: string; voiceInput?: boolean } = {}): Promise<string> {
+async function transcribeWav(ai: AiAccess, wav: Uint8Array, cancelled: AbortSignal, hint: string, opts: { context?: string; voiceInput?: boolean; videoAsr?: boolean } = {}): Promise<string> {
   const start = currentVoiceSettings() ?? ai.settings;
   const audio = bytesToBase64(wav);
   // 語音辨識網址有填（而且不是上面的 AI 服務）：送到那個服務，用那裡填的金鑰
@@ -189,6 +197,7 @@ async function transcribeWav(ai: AiAccess, wav: Uint8Array, cancelled: AbortSign
   const check = () => {
     const now = currentVoiceSettings() ?? ai.settings;
     if (opts.voiceInput && now.speechMode !== "asr") throw new VoiceServiceError(VOICE_MODE_CHANGED);
+    if (opts.videoAsr && (now.videoAsr === false || (asrUsesAiService(now) && now.freeMode))) throw new VoiceServiceError(VIDEO_ASR_OFF);
     if (guard && !guard.allowed()) throw new VoiceServiceError(VOICE_REVOKED);
     firstConnection?.();
     return now;

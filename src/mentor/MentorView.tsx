@@ -400,11 +400,11 @@ export default function MentorView(props: MentorViewProps) {
         ensureActive(llm);
         return rel;
       },
-      // 看影片的某一段（SPEC §9.2）：本機截圖＋語音辨識，設定選了而且模型支援時直接送整支影片
+      // 看影片的某一段（SPEC §9.2）：本機截圖＋語音辨識，設定選了直接看影片時送影片（一次最多 60 秒，長的錄下那一段）
       viewVideo: async (req) => {
         guard();
         const a = propsRef.current.ai;
-        const r = await videoViewer({ store, native: a.settings.videoInput === "native", transcribe: videoAsr(a), signal: llm.signal })(req);
+        const r = await videoViewer({ store, native: a.settings.videoInput === "native", transcribe: videoAsr(a), signal: llm.signal, progress: (label) => setToolProgress(label) })(req);
         ensureActive(llm);
         return r;
       },

@@ -93,7 +93,7 @@ export interface WhiteboardHost {
    * 別處的（學習包、別刷的附件）複製進 media/。沒有時不提供 insert_video。
    */
   videoFile?(storePath: string): Promise<string>;
-  /** 看影片的某一段（view_video）：截圖、語音辨識，或直接送整支影片 */
+  /** 看影片的某一段（view_video）：截圖、語音辨識，或直接看影片（整支或錄下的一段，一次最多 60 秒） */
   viewVideo?(req: VideoViewRequest): Promise<VideoViewResult>;
   /** 白板上的本機影片路徑（相對於這一刷資料夾，例如 media/x.mp4）→ App 的檔案路徑；不合法時 null */
   boardVideoPath?(rel: string): string | null;
@@ -176,7 +176,7 @@ export interface ToolOutcome {
   content: string;
   /** 額外附給模型看的圖片 */
   images?: Array<{ label: string; dataUrl: string }>;
-  /** 額外附給模型看的影片（模型支援影片輸入時，view_video 直接送整支影片） */
+  /** 額外附給模型看的影片（設定選了直接看影片時，view_video 送整支或錄下的一段） */
   videos?: Array<{ label: string; dataUrl: string }>;
   /** reply：結束本輪 */
   reply?: string;
@@ -1932,7 +1932,7 @@ function onlineVideoInfo(url: string, text: string | null): ToolOutcome {
   };
 }
 
-/** 看影片的某一段（SPEC §9.2）：截圖＋字幕（或語音辨識），模型支援時直接送整支影片 */
+/** 看影片的某一段（SPEC §9.2）：截圖＋字幕（或語音辨識），設定選了直接看影片時送整支或錄下的一段（一次最多 60 秒） */
 async function viewVideo(args: Record<string, unknown>, host: WhiteboardHost, turn: TurnState): Promise<ToolOutcome> {
   const fail = (content: string): ToolOutcome => ({ ok: false, content: `錯誤：${content}`, summary: "看影片失敗" });
   if (!host.viewVideo) return fail("這裡不能看影片。");
@@ -1982,7 +1982,12 @@ async function viewVideo(args: Record<string, unknown>, host: WhiteboardHost, tu
   }
   const range = `${clock(r.start)}–${clock(r.end)}`;
   const parts = [`影片 ${label}：看 ${range}${r.duration ? `（全長 ${clock(r.duration)}）` : ""}。`];
-  if (r.video) parts.push("整支影片附在後面（直接看影片）；請看這一段。");
+  if (r.video)
+    parts.push(
+      r.videoKind === "clip"
+        ? `附上的影片是錄下來的 ${range} 這一段（直接看影片；每秒 2 格、長邊 640 像素，${r.clipAudio === false ? "只錄到畫面、沒有錄到聲音" : "原片有聲音就有錄"}）：影片裡的 0:00 是原片的 ${clock(r.start)}，下面的字幕照原片的時間。`
+        : "整支影片附在後面（直接看影片）；請看這一段。",
+    );
   else parts.push(`附上 ${r.frames.length} 張畫面（${r.frames.map((f) => clock(f.time)).join("、")}），見後面的圖片。`);
   const subs = text ? timedLines(text, r.start, r.end) : null;
   if (subs?.length) parts.push(`【這一段的字幕】\n${subs.join("\n")}`);
@@ -1994,7 +1999,7 @@ async function viewVideo(args: Record<string, unknown>, host: WhiteboardHost, tu
     content: parts.join("\n"),
     images: r.frames.length ? r.frames.map((f) => ({ label: `${label} ${clock(f.time)}`, dataUrl: f.dataUrl })) : undefined,
     videos: r.video ? [{ label: `${label}（請看 ${range}）`, dataUrl: r.video }] : undefined,
-    summary: `看影片 ${label}（${range}，${r.video ? "整支影片" : `${r.frames.length} 張畫面`}）`,
+    summary: `看影片 ${label}（${range}，${r.video ? (r.videoKind === "clip" ? "錄下的影片" : "整支影片") : `${r.frames.length} 張畫面`}）`,
   };
 }
 

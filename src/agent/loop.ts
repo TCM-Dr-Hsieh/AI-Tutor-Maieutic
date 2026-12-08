@@ -9,7 +9,7 @@
  * - native：OpenAI 相容的原生 tool calling（模型支援 tools 時）。
  * - json：TCM 風格，模型每一步輸出 {thinking, action, action_input, next_step}（給不支援 tools 的模型）。
  */
-import { LlmError, chatCompletion, ensureActive, modelCapabilities, type ChatMsg, type CompletionResult, type ContentPart, type LlmConfig, type ModelCaps, type ToolCall } from "./openrouter";
+import { LlmError, chatCompletion, ensureActive, modelCapabilities, type ChatMsg, type CompletionResult, type ContentPart, type LlmConfig, type Media, type ModelCaps, type ToolCall } from "./openrouter";
 import { charsWithinTokens, effectiveLimit, estimateMessages, estimateTokens, historyKeep, needsCacheMarkers, outputTokens, trimToolResults, withCacheMarkers, type StepRecord } from "./context";
 import { jsonProtocolAddendum, problemContextText, systemPrompt, turnMessageText, type ProblemContext } from "./prompt";
 import { executeTool, STALE_BOARD_SUMMARY, toolsForMode, type AgentMode, type ToolOptions, type ToolOutcome, type TurnState, type WhiteboardHost } from "./tools";
@@ -90,8 +90,6 @@ export interface RunOptions {
   userImages?: Array<{ label: string; dataUrl: string }>;
   /** 學生上一輪之後放上白板的圖（SPEC §12.6）：有 dataUrl 的附在這一則訊息，全部列在【學生剛放上白板的圖】 */
   boardImages?: BoardImage[];
-  /** （內部）服務不收白板的圖、拿掉重送的那一次：整輪照不能讀圖（白板的圖、題目附圖、對話附件、工具結果的圖都不送） */
-  boardImagesOff?: boolean;
   /** 這一輪開始時的 AI 塗鴉牆（host.scratchpad 有提供時才附上，SPEC §12.8） */
   scratchpad?: string;
   /** 上下文壓縮門檻（token，設定）；有效門檻 = min(這個值, 模型上下文長度 × 80%)（SPEC §12.8） */
@@ -472,72 +470,74 @@ function rejectedRequest(e: unknown): boolean {
   return status >= 400 && status < 500 && ![401, 402, 403, 429].includes(status);
 }
 
-/** 附了白板的圖、這一輪還沒做任何工具就被拒（SPEC §12.6） */
-class BoardImagesRejected extends Error {
-  constructor(
-    readonly cause: Error,
-    readonly trace: AgentTraceItem[],
-    /** 第一次已經做好的對話歷史處理（摘要已經存了）：重送時沿用，不再摘要一次（另一個 AI 第二次審查 P3） */
-    readonly plan: HistoryPlan,
-  ) {
-    super(cause.message);
-  }
-}
-
-const BOARD_IMAGES_REJECTED = "服務不收白板上的圖，這一輪改成不附圖重新送出";
+/** 這個模型不能看圖、不能直接看影片（送了被拒、錯誤訊息明確說不支援，chatCompletion 拿掉了）：步驟紀錄寫的（SPEC §12.6） */
+export const IMAGES_DROPPED_TRACE = "這個模型不能看圖，圖沒有附上";
+export const VIDEO_DROPPED_TRACE = "這個模型不能直接看影片，影片沒有附上";
+/** 服務沒有收、但不是確定不能看（太大、張數太多、沒說原因，或模型清單寫了能看；外部複查 P2） */
+export const IMAGES_REFUSED_TRACE = "服務沒有收這張圖（可能太大或張數太多），圖沒有附上";
+export const VIDEO_REFUSED_TRACE = "服務沒有收這段影片（可能太大），影片沒有附上";
 
 export async function runAgentTurn(opts: RunOptions): Promise<RunResult> {
-  try {
-    return await runTurnOnce(opts);
-  } catch (e) {
-    // 查不到模型能力時照舊當成能讀圖；服務其實不收圖時，拿掉白板的圖整輪重送一次（另一個 AI 審查 P2：
-    // 原本只問文字正常，白板一有新圖就每一則都 400，失敗的那一輪不算上一輪，下一則又附同一張）
-    if (!(e instanceof BoardImagesRejected)) throw e;
-    const note: AgentTraceItem = { kind: "error", title: BOARD_IMAGES_REJECTED, detail: e.cause.message };
-    opts.onTrace?.(note);
-    const r = await runTurnOnce({ ...opts, boardImagesOff: true }, e.plan);
-    return { ...r, trace: [...e.trace, note, ...r.trace] };
-  }
-}
-
-async function runTurnOnce(opts: RunOptions, reuse?: HistoryPlan): Promise<RunResult> {
   const caps = await modelCapabilities(opts.llm, opts.model);
   const protocol: "native" | "json" = opts.protocol === "auto" ? (caps?.tools === false ? "json" : "native") : opts.protocol;
-  // 服務不收白板的圖、重送的那一次：整輪照不能讀圖（題目附圖、對話附件的圖、工具結果的圖都不送；另一個 AI 第二次審查 P2：
-  // 原本只拿掉白板的圖，重送後模型呼叫 view_figure，工具結果的圖又被拒，整輪照樣 400）
-  const supportsImages = (caps?.images ?? true) && !opts.boardImagesOff;
+  // 模型清單沒寫能不能看圖、直接看影片時當成能（2026-12-09 使用者定案）：送了被拒時 chatCompletion 拿掉重送、記住（SPEC §12.6）
+  const supportsImages = caps?.images !== false;
   const trace: AgentTraceItem[] = [];
   const actions: string[] = [];
   const push = (item: AgentTraceItem) => {
     trace.push(item);
     opts.onTrace?.(item);
   };
-  const turn: TurnState = { mode: opts.mode, boardEdits: 0, ...toolOptions(opts), modelVideo: caps?.video === true, modelImages: supportsImages };
+  const turn: TurnState = { mode: opts.mode, boardEdits: 0, ...toolOptions(opts), modelVideo: caps?.video !== false, modelImages: supportsImages };
   const limit = effectiveLimit(opts.contextLimit, caps?.contextLength);
   const startBoard = opts.host.getMarkdown();
-  const plan = reuse ?? (await planHistory(opts, limit, fixedTokens(opts, startBoard), push, caps));
-  const ctx: Ctx = { supportsImages, push, actions, limit, cache: needsCacheMarkers(opts.model), startBoard, plan };
-  const nothingDone = () => !trace.some((t) => t.kind === "tool");
-  // 這一輪的訊息附了白板的圖（baseMessages 的判斷）
-  const boardSent = supportsImages && !!opts.boardImages?.some((b) => b.dataUrl);
+  const plan = await planHistory(opts, limit, fixedTokens(opts, startBoard), push, caps);
+  const ctx: Ctx = { supportsImages, dropMedia: new Set(), imagesNote: "這個模型不能看圖", push, actions, limit, cache: needsCacheMarkers(opts.model), startBoard, plan };
+  if (protocol === "json") {
+    const reply = await runJson(opts, turn, ctx);
+    return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
+  }
   try {
-    if (protocol === "json") {
-      const reply = await runJson(opts, turn, ctx);
-      return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
-    }
-    try {
-      const reply = await runNative(opts, turn, ctx);
-      return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
-    } catch (e) {
-      // 「自動」模式：服務拒絕原生工具呼叫（多半是 400 類錯誤），而且還沒有執行任何工具時，改用 JSON 協定重來一次。
-      if (opts.protocol !== "auto" || !rejectedRequest(e) || !nothingDone()) throw e;
-      push({ kind: "error", title: "這個服務不接受原生工具呼叫，改用 JSON 協定", detail: (e as Error).message });
-      const reply = await runJson(opts, turn, ctx);
-      return { reply: reply.text, trace, actions, steps: reply.steps, protocol: "json", lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
-    }
+    const reply = await runNative(opts, turn, ctx);
+    return { reply: reply.text, trace, actions, steps: reply.steps, protocol, lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
   } catch (e) {
-    if (boardSent && rejectedRequest(e) && nothingDone()) throw new BoardImagesRejected(e as Error, trace, plan);
-    throw e;
+    // 「自動」模式：服務拒絕原生工具呼叫（多半是 400 類錯誤），而且還沒有執行任何工具時，改用 JSON 協定重來一次。
+    if (opts.protocol !== "auto" || !rejectedRequest(e) || trace.some((t) => t.kind === "tool")) throw e;
+    push({ kind: "error", title: "這個服務不接受原生工具呼叫，改用 JSON 協定", detail: (e as Error).message });
+    const reply = await runJson(opts, turn, ctx);
+    return { reply: reply.text, trace, actions, steps: reply.steps, protocol: "json", lastPromptTokens: ctx.lastPrompt, contextLimit: limit, ...(reply.exhausted ? { exhausted: true } : {}) };
+  }
+}
+
+/** 工具有圖、但這個模型不能看圖（沒有附上）：工具結果後面說明，模型才不會照「請看附上的圖」去猜（子 agent 複查 P3） */
+function noImagesNote(outcome: ToolOutcome, ctx: Ctx): string {
+  return outcome.images?.length && !ctx.supportsImages ? `\n（${ctx.imagesNote}：上面說的 ${outcome.images.length} 張圖沒有附上，不要猜圖的內容）` : "";
+}
+
+/**
+ * 這個請求有圖、影片沒送出（這個模型不能看，或服務沒有收；chatCompletion 拿掉了）：圖沒送出時這一輪接下來不再附工具的圖；
+ * 影片沒送出、或這個模型不能看圖時，不再直接送影片（view_video 改用截圖；圖只是服務沒有收時影片照舊）。步驟紀錄寫一次（SPEC §12.6）
+ */
+function noteDropped(res: CompletionResult, ctx: Ctx, turn: TurnState): void {
+  const dropped = res.mediaDropped ?? [];
+  const refused = res.mediaRefused ?? [];
+  for (const m of dropped) ctx.dropMedia.add(m);
+  if (dropped.includes("image") && ctx.supportsImages) {
+    ctx.supportsImages = false;
+    turn.modelImages = false;
+    if (refused.includes("image")) {
+      // 服務沒有收、但不是確定不能看（多半是太大）：這一輪之後的圖不再附，影片照舊；下一輪照送（不記）
+      ctx.imagesNote = "服務沒有收圖";
+      ctx.push({ kind: "error", title: IMAGES_REFUSED_TRACE });
+    } else {
+      // 不能看圖的也當成不能看影片（不然直接看影片要先錄一段才被拒，學生白等；子 agent 複查 P3）
+      turn.modelVideo = false;
+      ctx.push({ kind: "error", title: IMAGES_DROPPED_TRACE });
+    }
+  }
+  if (dropped.includes("video") && turn.modelVideo) {
+    turn.modelVideo = false;
+    ctx.push({ kind: "error", title: refused.includes("video") ? VIDEO_REFUSED_TRACE : VIDEO_DROPPED_TRACE });
   }
 }
 
@@ -545,6 +545,10 @@ type Push = (item: AgentTraceItem) => void;
 
 interface Ctx {
   supportsImages: boolean;
+  /** 這一輪已經拿掉的媒體：之後的請求先拿掉（不再每一步送一次被拒；子 agent 第二輪複查 P3） */
+  dropMedia: Set<Media>;
+  /** 工具的圖沒有附上時的說明（這個模型不能看圖，或服務沒有收） */
+  imagesNote: string;
   push: Push;
   actions: string[];
   /** 有效的上下文門檻（token） */
@@ -606,9 +610,10 @@ async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<T
       tool_choice: last ? { type: "function", function: { name: "reply" } } : "auto",
       parallel_tool_calls: false,
       temperature: 0.4,
-    });
+    }, { drop: ctx.dropMedia });
     // 撤回同意、換了網址或金鑰、按了 ⏹：這次的回應不採用（SPEC §16.4）
     ensureActive(opts.llm);
+    noteDropped(res, ctx, turn);
     const usage = win.received(res.usage);
     // 這一步沒有回報就不顯示（不留前一步的數字；第二輪複查）
     ctx.lastPrompt = res.usage?.prompt_tokens || undefined;
@@ -647,10 +652,10 @@ async function runNative(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<T
       }
       if (outcome.ok && call.function.name !== "reply") actions.push(outcome.summary);
       push({ kind: outcome.ok ? "observation" : "error", title: outcome.summary, detail: brief(outcome.content, 1500) });
-      messages.push({ role: "tool", tool_call_id: call.id, name: call.function.name, content: outcome.content });
+      messages.push({ role: "tool", tool_call_id: call.id, name: call.function.name, content: outcome.content + noImagesNote(outcome, ctx) });
       if (call.function.name !== "reply") win.record(`第 ${step} 步 ${outcome.summary}`, step, false, !!outcome.guideAttached);
       if (outcome.scratchpad != null) pad = outcome.scratchpad;
-      if (outcome.images && supportsImages) followUpImages.push(...outcome.images);
+      if (outcome.images && ctx.supportsImages) followUpImages.push(...outcome.images);
       if (outcome.videos) followUpVideos.push(...outcome.videos);
       if (outcome.reply) replyText = outcome.reply;
     }
@@ -724,8 +729,9 @@ async function runJson(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<Tur
       messages: prepared.messages,
       response_format: { type: "json_object" },
       temperature: 0.4,
-    });
+    }, { drop: ctx.dropMedia });
     ensureActive(opts.llm);
+    noteDropped(res, ctx, turn);
     const usage = win.received(res.usage);
     // 這一步沒有回報就不顯示（不留前一步的數字；第二輪複查）
     ctx.lastPrompt = res.usage?.prompt_tokens || undefined;
@@ -747,8 +753,8 @@ async function runJson(opts: RunOptions, turn: TurnState, ctx: Ctx): Promise<Tur
     if (outcome.ok && action !== "reply") actions.push(outcome.summary);
     push({ kind: outcome.ok ? "observation" : "error", title: outcome.summary, detail: brief(outcome.content, 1500) });
     if (outcome.reply) return { text: outcome.reply, steps: step };
-    const parts: ContentPart[] = [{ type: "text", text: `【第 ${step} 步的觀察結果】\n${outcome.content}` }];
-    if (outcome.images && supportsImages) parts.push(...imageParts(outcome.images));
+    const parts: ContentPart[] = [{ type: "text", text: `【第 ${step} 步的觀察結果】\n${outcome.content}${noImagesNote(outcome, ctx)}` }];
+    if (outcome.images && ctx.supportsImages) parts.push(...imageParts(outcome.images));
     if (outcome.videos) parts.push(...videoParts(outcome.videos));
     messages.push({ role: "user", content: parts });
     win.record(`第 ${step} 步 ${outcome.summary}`, step, false, !!outcome.guideAttached);

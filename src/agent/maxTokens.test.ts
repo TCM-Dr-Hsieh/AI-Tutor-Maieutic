@@ -267,7 +267,7 @@ describe("送出請求（chatCompletion）", () => {
     expect(Number(bodies[0].max_tokens)).toBe(6554);
   });
 
-  it("第二次複查 P2：vLLM、LM Studio 的清單沒寫能力欄位：工具呼叫當成不知道（先用原生的，服務不收會改用 JSON 重來）；看圖當成不能（subagent P2：猜錯「能」會讓純文字模型畫了圖的下一步直接失敗）", async () => {
+  it("第二次複查 P2：vLLM、LM Studio 的清單沒寫能力欄位：工具呼叫當成不知道（先用原生的，服務不收會改用 JSON 重來）；看圖也當成不知道（2026-12-09 使用者定案：照送，被拒時拿掉、記住；SPEC §12.6）", async () => {
     vi.stubGlobal("fetch", async () =>
       Response.json({
         data: [
@@ -279,17 +279,17 @@ describe("送出請求（chatCompletion）", () => {
     );
     const cfg = { apiKey: "k", baseUrl: "https://x1.example/v1" };
     const vllm = await modelCapabilities(cfg, "vllm");
-    expect([vllm?.tools, vllm?.images, vllm?.video, vllm?.contextLength]).toEqual([undefined, false, undefined, 32768]);
+    expect([vllm?.tools, vllm?.images, vllm?.video, vllm?.contextLength]).toEqual([undefined, undefined, undefined, 32768]);
     // OpenRouter 寫了欄位：照寫的判斷
     const text = await modelCapabilities(cfg, "or-text");
     expect([text?.tools, text?.images]).toEqual([false, false]);
     const vision = await modelCapabilities(cfg, "or-vision");
     expect([vision?.tools, vision?.images]).toEqual([true, true]);
-    // 用的地方：只有明確 false 才改用 JSON 協定、不附圖
+    // 用的地方：只有明確 false 才改用 JSON 協定、不附圖、不直接送影片
     const loop = readFileSync("src/agent/loop.ts", "utf8");
     expect(loop).toContain('(caps?.tools === false ? "json" : "native")');
-    // （服務不收白板的圖、重送的那一次另外整輪照不能讀圖：SPEC §12.6）
-    expect(loop).toContain("const supportsImages = (caps?.images ?? true) && !opts.boardImagesOff;");
+    expect(loop).toContain("const supportsImages = caps?.images !== false;");
+    expect(loop).toContain("modelVideo: caps?.video !== false");
   });
 
   it("第二次複查 P2：換了金鑰重新查（每把金鑰看得到的模型可能不一樣）；同時送出照金鑰分開等", async () => {

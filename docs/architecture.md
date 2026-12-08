@@ -80,6 +80,8 @@
   - 工具清單：`agent/tools.ts` 的 `toolsForMode(mode, opts)`。
   - 每一步：模型回工具呼叫 → `executeTool(name, args, host, turn)` → 結果放回對話。`host` 是 `SessionView` 裡的 `makeHost`（`WhiteboardHost`），工具透過它改白板、存圖、產圖、看影片、跑 Python。
   - 上下文太大時：`agent/context.ts` 修剪舊的工具結果，`agent/summarize.ts` 把舊對話摘要。
+  - 圖、影片被拒時（SPEC §12.6）：`agent/openrouter.ts` 的 `chatCompletion` 拿掉、換成一句說明重送；錯誤訊息明確說不支援（`cannotSee`）、而且回覆正常才記住這個網址＋模型（`rejectedMedia`；太大、太多只拿掉這一次），回傳 `mediaDropped`、`mediaRefused`；`runAgentTurn` 的 `noteDropped` 讓這一輪之後不再附工具的圖、不再直接送影片。沒有圖就沒意義的請求（PDF 轉寫、重新標註、看圖寫 prompt）用 `{ media: "required" }`，被拒時丟出 `MediaRejectedError`。
+  - 直接看影片：`session/videoView.ts` 一次最多 60 秒；比較長的用 `figure/videoClip.ts` 的 `recordClip`（MediaRecorder）錄下那一段：開始播放之後才錄，播放卡住（比那一段慢 2 秒以上）時丟出錯誤、改用截圖。
   - 學生剛放上白板的圖：`agent/boardImages.ts`（`lastTurnTime` 找上一輪的時間、`newBoardImages` 挑圖、`renderBoardImages` 轉成圖片），`SessionView`、`MentorView` 交給 `runAgentTurn` 的 `boardImages`，附在這一輪的訊息。
   - 模型支援原生工具呼叫時用原生的，不支援時用 JSON 協定（`runNative`／`runJson`）。
 

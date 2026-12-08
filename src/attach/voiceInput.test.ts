@@ -3,7 +3,7 @@
  * 外部服務要同意、設定改了結果不採用、AI 看影片不附前後文也不校稿。
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { videoAsr, VOICE_MODE_CHANGED, voiceAccess } from "./browser";
+import { VIDEO_ASR_OFF, videoAsr, VOICE_MODE_CHANGED, voiceAccess } from "./browser";
 import { setCurrentVoice } from "./voiceGuard";
 import { VOICE_REVOKED } from "../agent/voiceServices";
 import { DEFAULT_SETTINGS, type Settings } from "../lib/settings";
@@ -346,6 +346,46 @@ describe("第一輪複查：送出後設定改了", () => {
     setCurrentVoice({ ...s, speechMode: "browser" });
     await expect(access.transcribe!(WAV, new AbortController().signal, "ctx")).rejects.toThrow(VOICE_MODE_CHANGED);
     expect(calls).toHaveLength(0);
+  });
+
+  it("看影片：錄影時關掉「沒有字幕時用語音辨識」→ 聲音不送出，說明原因（第三次外部複查 P2）", async () => {
+    const calls = routes(() => json({ text: "不應該送出" }));
+    const s = { ...AI, ...LOCAL_ASR } as Settings;
+    setCurrentVoice(s);
+    const transcribe = videoAsr(makeAi(s))!; // 開始看影片時開著
+    setCurrentVoice({ ...s, videoAsr: false }); // 錄影時關掉並儲存
+    await expect(transcribe(WAV, new AbortController().signal)).rejects.toThrow(VIDEO_ASR_OFF);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("看影片：第一次送出後（429）才關掉 → 不再重送；說明不寫「沒有送出」（第一次已經送了；第四次外部複查 P3）", async () => {
+    setCurrentVoice(AI);
+    const calls = routes(() => {
+      setCurrentVoice({ ...AI, videoAsr: false }); // 等待中關掉並儲存
+      return json({ error: { message: "rate limited", code: 429 } }, 429);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const settled = videoAsr(makeAi(AI))!(WAV, new AbortController().signal).catch((e: Error) => e);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(((await settled) as Error).message).toBe(VIDEO_ASR_OFF);
+    expect(calls).toHaveLength(1);
+    expect(VIDEO_ASR_OFF).not.toContain("沒有送出");
+    expect(VIDEO_ASR_OFF).toContain("已停止這一段的語音辨識");
+  });
+
+  it("看影片：用上面的 AI 服務時改成免費模式 → 不送出；自訂的服務不受免費模式影響", async () => {
+    const calls = routes(() => json({ text: "影片裡的話" }));
+    setCurrentVoice(AI);
+    const transcribe = videoAsr(makeAi(AI))!;
+    setCurrentVoice({ ...AI, freeMode: true });
+    await expect(transcribe(WAV, new AbortController().signal)).rejects.toThrow(VIDEO_ASR_OFF);
+    expect(calls).toHaveLength(0);
+    const s = { ...AI, ...LOCAL_ASR } as Settings;
+    setCurrentVoice(s);
+    const custom = videoAsr(makeAi(s))!;
+    setCurrentVoice({ ...s, freeMode: true });
+    expect(await custom(WAV, new AbortController().signal)).toBe("影片裡的話");
   });
 
   it("等待中關掉「附上前後文」：逾時重送時不再附上（照當下的設定）", async () => {

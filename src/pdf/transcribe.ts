@@ -9,7 +9,7 @@
  * 數位 PDF 另外用 Python 的 pdfplumber 讀出表格（照字的位置切好格子）與圖片的確切位置（SPEC §11.5）：
  * 表格給模型參考（格子與數字照這份），模型標的圖和 PDF 記錄的圖片重疊時，改用確切的範圍裁。
  */
-import { chatCompletion, ensureActive, modelCapabilities, type LlmConfig } from "../agent/openrouter";
+import { chatCompletion, ensureActive, MediaRejectedError, modelCapabilities, type LlmConfig } from "../agent/openrouter";
 
 /** 文字層能不能給模型參考：要有一定的字數，而且不是亂碼（字型沒有對照表時會變成私用區、替代字元） */
 export function usableTextLayer(text: string | null | undefined): string | null {
@@ -81,7 +81,14 @@ export function transcribeMessages(imageDataUrl: string, ctx: TranscribeContext)
 }
 
 export async function transcribePage(llm: LlmConfig, model: string, imageDataUrl: string, ctx: TranscribeContext): Promise<string> {
-  const res = await chatCompletion(llm, { model, temperature: 0.1, messages: transcribeMessages(imageDataUrl, ctx) });
+  // 沒有圖就沒意義：不拿掉圖重送；這個模型不能看圖時改用文字層（SPEC §12.6）
+  let res: Awaited<ReturnType<typeof chatCompletion>>;
+  try {
+    res = await chatCompletion(llm, { model, temperature: 0.1, messages: transcribeMessages(imageDataUrl, ctx) }, { media: "required" });
+  } catch (e) {
+    if (e instanceof MediaRejectedError) throw new NoVisionError();
+    throw e;
+  }
   ensureActive(llm);
   const out = cleanTranscript(res.message.content ?? "");
   if (!out) throw new Error("AI 沒有轉出文字");

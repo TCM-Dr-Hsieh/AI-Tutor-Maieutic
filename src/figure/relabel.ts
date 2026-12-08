@@ -4,7 +4,7 @@
  * 🏷 請 AI 重新標註（SPEC §11）：AI 微調或裁切之後，標籤文字不變，請能看圖的模型把每個標籤重新放到正確的位置。
  * 一次專用的 AI 呼叫，輸出 JSON；標籤文字對不上、格式錯就重試一次，再失敗就不改圖（fail-closed）。
  */
-import { chatCompletion, ensureActive, type LlmConfig } from "../agent/openrouter";
+import { chatCompletion, ensureActive, MediaRejectedError, type LlmConfig } from "../agent/openrouter";
 import { extractJson } from "../session/assess";
 import { cleanLabels, type Label } from "./imageFigure";
 
@@ -35,20 +35,24 @@ export async function relabelImage(llm: LlmConfig, model: string, imageDataUrl: 
   const list = labels.map((l, i) => `${i + 1}. 「${l.text}」（原本：文字 [${l.at.join(", ")}]${l.pointTo ? `，指向 [${l.pointTo.join(", ")}]` : ""}）`).join("\n");
   let lastError: Error | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await chatCompletion(llm, {
-      model,
-      temperature: 0.2,
-      messages: [
-        { role: "system", content: SYSTEM },
-        {
-          role: "user",
-          content: [
-            { type: "text", text: `要重新放置的標籤：\n${list}${lastError ? `\n\n上一次的輸出無法使用（${lastError.message}）。請只輸出符合格式的 JSON，標籤文字要和上面完全一樣。` : ""}` },
-            { type: "image_url", image_url: { url: imageDataUrl } },
-          ],
-        },
-      ],
-    });
+    const messages = [
+      { role: "system" as const, content: SYSTEM },
+      {
+        role: "user" as const,
+        content: [
+          { type: "text" as const, text: `要重新放置的標籤：\n${list}${lastError ? `\n\n上一次的輸出無法使用（${lastError.message}）。請只輸出符合格式的 JSON，標籤文字要和上面完全一樣。` : ""}` },
+          { type: "image_url" as const, image_url: { url: imageDataUrl } },
+        ],
+      },
+    ];
+    let res: Awaited<ReturnType<typeof chatCompletion>>;
+    try {
+      res = await chatCompletion(llm, { model, temperature: 0.2, messages }, { media: "required" });
+    } catch (e) {
+      // 沒有圖就沒意義：不拿掉圖重送（SPEC §12.6）
+      if (e instanceof MediaRejectedError) throw new Error("重新標註失敗：這個模型看不到圖，沒辦法重新放標籤。可以到「設定」換成能讀圖的模型。圖沒有改變。");
+      throw e;
+    }
     ensureActive(llm);
     try {
       return parseRelabel(extractJson(res.message.content ?? "", "標註員"), labels);

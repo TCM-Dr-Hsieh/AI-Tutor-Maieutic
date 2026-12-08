@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BOARD_IMAGE_MAX, boardFigurePath, boardImagesNote, lastTurnTime, newBoardImages, renderBoardImages, type BoardImage } from "./boardImages";
-import { fixedTokens, runAgentTurn, type RunOptions } from "./loop";
+import { fixedTokens, IMAGES_DROPPED_TRACE, runAgentTurn, type RunOptions } from "./loop";
 import { TOOL_DEFS, executeTool, type WhiteboardHost } from "./tools";
 import { LlmError, type ChatMsg } from "./openrouter";
 import { Vfs } from "./vfs";
@@ -243,7 +243,7 @@ describe("一輪實際跑起來：學生剛放上白板的圖跟著這一則訊�
   });
 });
 
-describe("查不到模型能力、服務其實不收圖：拿掉白板的圖重送一次（另一個 AI 審查 P2）", () => {
+describe("查不到模型能力、服務其實不收圖：拿掉圖重送（2026-12-09 起由 chatCompletion 統一處理，SPEC §12.6）", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   /** /models 回 404；請求有 image_url 就回 400（或 status）；failAt：第幾次請求（不管有沒有圖）回 400 */
@@ -288,28 +288,26 @@ describe("查不到模型能力、服務其實不收圖：拿掉白板的圖重�
   }
   const img = [{ path: "figures/img-a.svg", caption: "IMG_1234", dataUrl: "data:image/jpeg;base64,A" }];
 
-  it("原生協定：第一次帶圖被拒，拿掉白板的圖重送；說明改成不能讀圖；步驟紀錄寫明", async () => {
+  it("原生協定：第一次帶圖被拒，拿掉圖換成說明重送；步驟紀錄寫明", async () => {
     const { res, bodies, trace, turnOf } = await run({ protocol: "native", boardImages: img });
     expect(res.reply).toBe("好");
     expect(bodies).toHaveLength(2);
     expect(turnOf(bodies[0])).toContain("image_url");
     expect(turnOf(bodies[1])).not.toContain("image_url");
-    expect(turnOf(bodies[1])).toContain("目前的模型無法讀圖");
-    expect(trace).toContain("服務不收白板上的圖，這一輪改成不附圖重新送出");
-    expect(res.trace.map((t) => t.title)).toContain("服務不收白板上的圖，這一輪改成不附圖重新送出");
+    expect(turnOf(bodies[1])).toContain("這個模型不能看圖，沒有附上");
+    expect(trace).toContain(IMAGES_DROPPED_TRACE);
+    expect(res.trace.map((t) => t.title)).toContain(IMAGES_DROPPED_TRACE);
   });
 
-  it("自動協定：先改用 JSON 協定（保留附圖），JSON 也被拒才拿掉白板的圖重送", async () => {
+  it("自動協定：服務不收圖時，同一個請求拿掉圖重送就好，不改用 JSON 協定", async () => {
     const { res, bodies, trace, turnOf } = await run({ protocol: "auto", boardImages: img });
     expect(res.reply).toBe("好");
-    expect(bodies).toHaveLength(3);
     expect(bodies.map((b) => [b.tools !== undefined, turnOf(b).includes("image_url")])).toEqual([
       [true, true],
-      [false, true],
       [true, false],
     ]);
-    expect(trace.some((t) => t.includes("改用 JSON 協定"))).toBe(true);
-    expect(trace).toContain("服務不收白板上的圖，這一輪改成不附圖重新送出");
+    expect(trace.some((t) => t.includes("改用 JSON 協定"))).toBe(false);
+    expect(trace).toContain(IMAGES_DROPPED_TRACE);
   });
 
   /** 照順序回應：每次請求呼叫 answer(body, 第幾次)；/models 回 404 */
@@ -345,15 +343,15 @@ describe("查不到模型能力、服務其實不收圖：拿掉白板的圖重�
     ...extra,
   });
 
-  it("服務只拒絕原生工具（圖可以）：自動協定改用 JSON 協定、保留附圖，不重送（另一個 AI 第二次審查 P2）", async () => {
+  it("服務只拒絕原生工具（圖可以）：先試拿掉圖（照樣被拒、不記），再改用 JSON 協定、保留附圖（另一個 AI 第二次審查 P2）", async () => {
     const bodies = serve((b) => (b.tools ? reject("tools are not supported") : jsonCall("reply", { message: "看到了" })));
     const titles: string[] = [];
     const res = await runAgentTurn(turnOpts({ boardImages: img, onTrace: (t) => titles.push(t.title) }));
     expect(res.reply).toBe("看到了");
-    expect(bodies).toHaveLength(2);
-    expect(bodies[1].tools).toBeUndefined();
-    expect(JSON.stringify(bodies[1].messages)).toContain("data:image/jpeg;base64,A");
-    expect(titles).not.toContain("服務不收白板上的圖，這一輪改成不附圖重新送出");
+    expect(bodies).toHaveLength(3);
+    expect(bodies[2].tools).toBeUndefined();
+    expect(JSON.stringify(bodies[2].messages)).toContain("data:image/jpeg;base64,A");
+    expect(titles).not.toContain(IMAGES_DROPPED_TRACE);
   });
 
   it("重送的那一次整輪照不能讀圖：view_figure 的圖、對話附件的圖都不送（另一個 AI 第二次審查 P2）", async () => {
@@ -400,17 +398,21 @@ describe("查不到模型能力、服務其實不收圖：拿掉白板的圖重�
   });
 
   it("JSON 協定：一樣拿掉白板的圖重送", async () => {
-    const { res, bodies, turnOf } = await run({ protocol: "json", boardImages: img });
+    const { res, bodies, trace, turnOf } = await run({ protocol: "json", boardImages: img });
     expect(res.reply).toBe("好");
+    expect(trace).toContain(IMAGES_DROPPED_TRACE);
     expect(bodies).toHaveLength(2);
     expect(bodies.every((b) => b.tools === undefined)).toBe(true);
     expect(turnOf(bodies[1])).not.toContain("image_url");
   });
 
-  it("不重送：只有對話附件的圖（學生自己附的照舊出錯）、401 這類不是內容的錯誤、已經做過工具之後才被拒", async () => {
-    await expect(run({ protocol: "native", userImages: [{ label: "附件", dataUrl: "data:image/jpeg;base64,U" }] })).rejects.toThrow();
+  it("對話附件的圖、做過工具之後才被拒：一樣拿掉圖重送（2026-12-09 起所有的圖都照這個規則）；401 不重送", async () => {
+    const att = await run({ protocol: "native", userImages: [{ label: "附件", dataUrl: "data:image/jpeg;base64,U" }] });
+    expect(att.res.reply).toBe("好");
+    expect(att.bodies).toHaveLength(2);
+    const later = await run({ protocol: "native", boardImages: img, firstCall: { name: "calculate", args: { expression: "1+1" } } });
+    expect(later.res.reply).toBe("好");
     await expect(run({ protocol: "native", boardImages: img, status: 401 })).rejects.toThrow();
-    await expect(run({ protocol: "native", boardImages: img, firstCall: { name: "calculate", args: { expression: "1+1" } } })).rejects.toThrow();
   });
 
   it("不能讀圖的模型（白板的圖本來就沒附）：被拒照舊出錯，不重送", async () => {

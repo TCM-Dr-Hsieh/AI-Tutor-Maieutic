@@ -546,7 +546,7 @@ export default function SettingsDialog(props: { settings: Settings; hasDevKey?: 
                 <input type="radio" checked={s.videoInput !== "native"} onChange={() => up("videoInput", "frames")} /> 截圖＋字幕：在這台電腦上截圖（一段最多 12 張）並附上字幕，能讀圖的模型都能用（預設）
               </label>
               <label className="inline-check">
-                <input type="radio" checked={s.videoInput === "native"} onChange={() => up("videoInput", "native")} /> 直接看影片：模型支援影片輸入時，把整支影片送給模型（20 MB 以內；比較貴，其他情況仍用截圖）
+                <input type="radio" checked={s.videoInput === "native"} onChange={() => up("videoInput", "native")} /> 直接看影片：把要看的那一段送給模型（一次最多 60 秒；比較長的影片要邊播邊錄，等和那一段一樣長的時間；模型不能看影片時改用截圖）
               </label>
               <label className="inline-check">
                 <input type="checkbox" checked={s.videoAsr !== false} onChange={(e) => up("videoAsr", e.target.checked)} /> 沒有字幕時，用語音辨識把那一段的聲音轉成文字（聲音會送到上面的「語音辨識服務」；不附前後文、不校稿）

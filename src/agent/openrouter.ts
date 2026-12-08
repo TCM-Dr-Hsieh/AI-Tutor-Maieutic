@@ -65,6 +65,13 @@ export interface CompletionResult {
   message: { content: string | null; tool_calls?: ToolCall[]; reasoning?: string | null };
   finishReason: string | null;
   usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number; prompt_tokens_details?: { cached_tokens?: number } };
+  /** 這次請求裡有、但沒有送出的媒體（這個模型不能看圖、不能直接看影片，或服務沒有收；SPEC §12.6） */
+  mediaDropped?: Media[];
+  /**
+   * 其中不是「確定不能看」的（服務沒有收：錯誤訊息沒有明確說不支援，例如太大、張數太多、超過上下文，
+   * 或模型清單明確寫了能看；外部複查 P2）：只這次拿掉、不記
+   */
+  mediaRefused?: Media[];
 }
 
 export class LlmError extends Error {
@@ -223,7 +230,7 @@ async function capsOnce(cfg: LlmConfig, model: string): Promise<ModelCaps | unde
   if (capsCache.has(key) || capsMissing.has(key)) return capsCache.get(key);
   let pending = capsPending.get(key);
   if (!pending) {
-    pending = modelCapabilities(cfg, model).finally(() => capsPending.delete(key));
+    pending = listedCapabilities(cfg, model).finally(() => capsPending.delete(key));
     capsPending.set(key, pending);
   }
   return pending;
@@ -235,7 +242,7 @@ async function capsOnce(cfg: LlmConfig, model: string): Promise<ModelCaps | unde
  * 白板一改，同一步會附改前、改後兩份白板，輸入可能超過壓縮門檻；複查 P2）。這樣送出的回應寫到上限被截斷（finish_reason: length）時
  * 丟出說明。指定了 max_tokens 的（測試連線的 1）照指定、不查、不檢查截斷
  */
-export async function chatCompletion(cfg: LlmConfig, body: Record<string, unknown>): Promise<CompletionResult> {
+export async function chatCompletion(cfg: LlmConfig, body: Record<string, unknown>, opts: { media?: "strip" | "required"; drop?: Iterable<Media> } = {}): Promise<CompletionResult> {
   const auto = body.max_tokens === undefined;
   const caps = auto ? await capsOnce(cfg, String(body.model ?? "")) : undefined;
   let max = auto ? outputTokens(cfg.maxTokens, cfg.contextLimit, caps?.contextLength, caps?.maxOutput) : Number(body.max_tokens);
@@ -243,26 +250,217 @@ export async function chatCompletion(cfg: LlmConfig, body: Record<string, unknow
   const full = auto ? { ...body, max_tokens: max } : body;
   // 選用參數被拒時拿掉重送，並記住這個網址＋模型（SPEC §16.1，v1.0.2）
   const key = rejectedKey(cfg, String(body.model ?? ""));
+  // 圖、影片被拒時拿掉重送（SPEC §12.6）：這次請求裡有的媒體；這一次被拒後拿掉的
+  const present = mediaIn(full);
+  const stripped = new Set<Media>();
+  // 其中錯誤訊息明確說不能看的（cannotSee）：回覆正常才記住。其他的（太大、張數太多、超過上下文、沒說原因）只這次拿掉、不記
+  // （外部複查 P2：原本拿掉重送成功就記成不能看，一張太大的圖讓自架模型在重開 App 之前都收不到圖、也不能直接看影片）
+  const confirmed = new Set<Media>();
+  // 呼叫端這一輪已經拿掉的（家教迴圈：服務沒有收的圖，之後的步驟先拿掉，不再每一步送一次被拒；子 agent 第二輪複查 P3）
+  const turnDrop = new Set(opts.drop ?? []);
+  const model = String(body.model ?? "");
   let json: Record<string, unknown>;
+  let dropped: Media[] = [];
+  let refusedKinds: Media[] = [];
+  let lastStripped: Media | undefined;
+  let lastMsg = "";
   for (let tries = 0; ; tries++) {
     const rejected = rejectedParams.get(key) ?? new Set<OptionalParam>();
-    const req = withoutRejected(full, rejected);
+    const known = rejectedMedia.get(key);
+    const drop = new Set([...present].filter((m) => stripped.has(m) || known?.has(m) || turnDrop.has(m)));
+    // 沒有圖就沒意義的請求（PDF 轉寫、重新標註、看圖寫 prompt）：已經知道不能看就不送
+    if (opts.media === "required" && drop.size) throw new MediaRejectedError(mediaMessage(drop));
+    // 說明文字：確定不能看的（記住的、這次錯誤訊息明確說的）寫「這個模型不能看」；其他寫「服務沒有收」（可能太大、張數太多）。
+    // 模型清單明確寫了能看的一律是後者（這種不會記成不能看，見 rememberMedia）
+    const listed = drop.size ? await capsOnce(cfg, model).catch(() => undefined) : undefined;
+    const refused = (k: Media) => supports(listed, k) || !(known?.has(k) || confirmed.has(k));
+    const req = withoutMedia(withoutRejected(full, rejected), drop, refused);
     try {
       json = await postJson(cfg, "/chat/completions", req);
-      break;
     } catch (e) {
       const p = rejectedParam(e, req);
-      if (!p || rejected.has(p) || tries >= 4) throw e;
-      // 和當下記住的合併：同時送出的請求（家教、總導師）各自學到的不互相蓋掉（子 agent 複查 P3）
-      rejectedParams.set(key, new Set([...(rejectedParams.get(key) ?? []), p]));
+      if (p && !rejected.has(p) && tries < 8) {
+        // 和當下記住的合併：同時送出的請求（家教、總導師）各自學到的不互相蓋掉（子 agent 複查 P3）
+        rejectedParams.set(key, new Set([...(rejectedParams.get(key) ?? []), p]));
+        continue;
+      }
+      // 錯誤訊息拿掉模型名稱再判斷（名稱裡有 vision、context、token 這類字時不誤判；子 agent 第三輪複查 P3）
+      const msg = errorText(e, model);
+      const media = mediaRejected(e, msg);
+      // 上一次拿掉的那一種沒有讓請求通過、錯誤也一樣：不是確定不能看（被拒的其實是另一種；子 agent 第三輪複查 P3）。
+      // 錯誤變了表示上一次拿對了（兩種各有原因被拒，例如影片沒裝 FFmpeg、圖太大），照樣記住（子 agent 第四輪複查 P3）
+      if (media && lastStripped && msg === lastMsg) confirmed.delete(lastStripped);
+      // 先拿掉錯誤訊息明確說不收的那一種；再來是錯誤只提到的那一種（例如圖太大時不先拿掉影片）；都沒有就先拿掉影片、
+      // 還是被拒再拿掉圖。都拿掉了還是被拒：照服務的錯誤（不記，多半不是圖的問題）
+      const left = (["video", "image"] as Media[]).filter((k) => present.has(k) && !drop.has(k));
+      const next = media ? (left.find((k) => cannotSee(msg, k)) ?? left.find((k) => mentionsOnly(msg, k)) ?? left[0]) : undefined;
+      if (!next || tries >= 8) throw e;
+      if (opts.media === "required") {
+        // 不拿掉重送（沒有圖就沒意義）：錯誤訊息明確說不能看圖、影片才當成不能看、記住，丟出 MediaRejectedError（呼叫端照不能看圖的做法）；
+        // 其他的（上下文太長、模型名稱錯、這張太大）照服務的錯誤，不記（子 agent 複查 P2；外部複查 P2）。
+        // 清單明確寫了能看的也照服務的錯誤（子 agent 第二輪複查 P3）。
+        // 只認「提到這一種＋說不支援」：沒有重送成功把關，列出內容類型那一條不算（Content-Type 這類錯誤會誤判；子 agent 第三輪複查 P3）
+        const listedNow = await capsOnce(cfg, model).catch(() => undefined);
+        const cannot = new Set([...present].filter((k) => cannotSee(msg, k, true) && !supports(listedNow, k)));
+        if (!cannot.size) throw e;
+        await rememberMedia(cfg, model, cannot);
+        throw new MediaRejectedError(`${mediaMessage(cannot)}（${(e as Error).message}）`, (e as LlmError).status);
+      }
+      stripped.add(next);
+      lastStripped = next;
+      lastMsg = msg;
+      if (cannotSee(msg, next)) confirmed.add(next);
+      continue;
     }
+    dropped = [...drop];
+    refusedKinds = dropped.filter(refused);
+    break;
   }
   const choice = (json.choices as Array<Record<string, unknown>> | undefined)?.[0];
   if (!choice) throw new LlmError("API 回傳沒有任何結果");
+  // 回覆正常才記住這個網址＋模型不能看（和當下記住的合併；清單明確寫了能看的不記）。
+  // 重送回了空的結果、整輪報錯時不記（外部複查 P2）
+  if (confirmed.size) await rememberMedia(cfg, model, confirmed);
   const message = (choice.message ?? {}) as CompletionResult["message"];
   const finishReason = (choice.finish_reason as string) ?? null;
   if (auto && finishReason === "length") throw new LlmError(truncatedMessage(max, clampMaxTokens(cfg.maxTokens), caps?.maxOutput));
-  return { message, finishReason, usage: json.usage as CompletionResult["usage"] };
+  return { message, finishReason, usage: json.usage as CompletionResult["usage"], ...(dropped.length ? { mediaDropped: dropped } : {}), ...(refusedKinds.length ? { mediaRefused: refusedKinds } : {}) };
+}
+
+/** 圖、影片（SPEC §12.6） */
+export type Media = "image" | "video";
+/** 這個網址＋模型確定不能看的媒體（錯誤訊息明確說不支援）：記在記憶體裡（重開 App 會再試一次），之後的請求先拿掉 */
+const rejectedMedia = new Map<string, Set<Media>>();
+
+/** 模型清單明確寫了能看這種媒體 */
+function supports(listed: ModelCaps | undefined, k: Media): boolean {
+  return k === "image" ? listed?.images === true : listed?.video === true;
+}
+
+/** 服務沒有收（不是確定不能看：太大、張數太多、沒說原因，或模型清單寫了能看）的圖換成這一句 */
+export const IMAGE_REFUSED_TEXT = "（這裡原本附了一張圖，但服務沒有收（可能太大或張數太多），沒有附上；不要猜圖的內容。）";
+/** 服務沒有收的影片換成這一句 */
+export const VIDEO_REFUSED_TEXT = "（這裡原本附了影片，但服務沒有收（可能太大），沒有附上；要看這一段，請再用一次 view_video（會改用截圖與字幕）。）";
+
+/** 確定不能看圖、拿掉的圖換成這一句 */
+export const IMAGE_DROPPED_TEXT = "（這裡原本附了一張圖，但這個模型不能看圖，沒有附上。學生問到這張圖時，請告訴學生：要讓 AI 看圖，請到「設定」換成能讀圖的模型。）";
+/** 確定不能直接看影片、拿掉的影片換成這一句 */
+export const VIDEO_DROPPED_TEXT = "（這裡原本附了影片，但這個模型不能直接看影片，沒有附上；要看這一段，請再用一次 view_video（會改用截圖與字幕；模型也不能看圖時只有字幕）。）";
+
+/** 沒有圖就沒意義的請求，這個模型不能看圖（或不能直接看影片） */
+export class MediaRejectedError extends LlmError {
+  constructor(message: string, status?: number) {
+    super(message, status);
+    this.name = "MediaRejectedError";
+  }
+}
+
+const mediaMessage = (kinds: Set<Media>) => (kinds.has("image") ? "這個模型不能看圖" : "這個模型不能直接看影片");
+
+/** 請求裡有哪些媒體 */
+function mediaIn(body: Record<string, unknown>): Set<Media> {
+  const out = new Set<Media>();
+  for (const m of (body.messages ?? []) as ChatMsg[])
+    if (Array.isArray(m.content))
+      for (const p of m.content) {
+        if (p.type === "image_url") out.add("image");
+        if (p.type === "video_url") out.add("video");
+      }
+  return out;
+}
+
+/** 拿掉這些媒體，換成一句說明（不改原本的 body） */
+function withoutMedia(body: Record<string, unknown>, drop: Set<Media>, refused: (k: Media) => boolean): Record<string, unknown> {
+  if (!drop.size) return body;
+  const image = refused("image") ? IMAGE_REFUSED_TEXT : IMAGE_DROPPED_TEXT;
+  const video = refused("video") ? VIDEO_REFUSED_TEXT : VIDEO_DROPPED_TEXT;
+  const messages = ((body.messages ?? []) as ChatMsg[]).map((m) =>
+    Array.isArray(m.content)
+      ? {
+          ...m,
+          content: m.content.map((p): ContentPart =>
+            p.type === "image_url" && drop.has("image") ? { type: "text", text: image } : p.type === "video_url" && drop.has("video") ? { type: "text", text: video } : p,
+          ),
+        }
+      : m,
+  );
+  return { ...body, messages };
+}
+
+/**
+ * 服務拒絕這次的內容（可能是不收圖、影片）：4xx（金鑰、額度、權限、次數上限的 401、402、403、429 除外），
+ * 或 5xx 而且錯誤訊息提到圖、影片或內容的類型（有些自架服務用 500 回，例如舊版 llama.cpp 的 unsupported content[].type；
+ * 一般的 5xx 照原本先重試、還是失敗就報錯）。msg：拿掉模型名稱的錯誤訊息（errorText）
+ */
+function mediaRejected(e: unknown, msg: string): boolean {
+  if (!(e instanceof LlmError) || !e.status) return false;
+  // 隱私設定擋下（404，OpenRouter）不是內容的問題（子 agent 複查 P2）
+  if (e.message === DATA_POLICY_MESSAGE) return false;
+  if (e.status >= 400 && e.status < 500) return ![401, 402, 403, 429].includes(e.status);
+  return e.status >= 500 && (MEDIA_WORDS.test(msg) || PART_TYPE_WORDS.test(msg));
+}
+
+/**
+ * 錯誤訊息拿掉模型名稱（名稱裡的 vision、context、token 這類字不算；子 agent 第三輪複查 P3）。
+ * 只拿掉完整的名稱（前後不接英數字、連字號；後面接句點可以）
+ */
+function errorText(e: unknown, model: string): string {
+  const m = e instanceof Error ? e.message : String(e);
+  return model ? m.replace(new RegExp(`(?<![\\w-])${model.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "gi"), " ") : m;
+}
+
+/** 錯誤訊息提到圖、影片 */
+const MEDIA_WORDS = /image|vision|multimodal|multi-modal|mmproj|video|media|ffmpeg|ffprobe/i;
+
+/**
+ * 錯誤訊息說的是哪一種（multimodal 兩種都算；media 不算：415 Unsupported Media Type 是請求格式的問題；
+ * ffmpeg、ffprobe 是影片：解影片要用，錯誤可能只說找不到 ffmpeg；子 agent 第四輪複查 P3）
+ */
+const KIND_WORDS: Record<Media, RegExp> = { image: /image|vision|multi-?modal|mmproj/i, video: /video|multi-?modal|ffmpeg|ffprobe/i };
+/**
+ * 明確說不支援的說法（llama.cpp 沒載 mmproj：image input is not supported；vLLM：is not a multimodal model、The model is not multimodal、
+ * Unknown part type；LM Studio 的純文字模型：does not support image inputs；OpenAI：image_url is only supported by certain models；
+ * Unsloth Studio 那台電腦沒裝 FFmpeg：ffmpeg and ffprobe were not found，2026-12-09 實測：裝好之前每次都不收，不記的話每一輪都要先錄一段才被拒。
+ * ffmpeg 只認「找不到、沒裝、不能用」：ffmpeg 處理失敗是這一段的問題；子 agent 第三、四輪複查 P3）
+ */
+const CANNOT_WORDS =
+  /n[o']t support|unsupported|not (a )?multi-?modal|only supported|mmproj|not enabled|text[- ]only|no vision|(ffmpeg|ffprobe)[^.]{0,80}not (found|installed|available)|(not (found|installed|available)|could not find|cannot find|can't find)[^.]{0,40}(ffmpeg|ffprobe)|unknown (part|content) type/i;
+/**
+ * 太大、張數太多、超過上下文、格式讀不出來、編碼或 MIME 類型不收這類：這一張、這一段的問題，不是不能看（外部複查 P2；
+ * 編碼與 MIME：第二次外部複查 P2，「Unsupported video codec: VP8」原本記成不能看影片，之後連相容的 MP4 都不送）
+ */
+const NOT_CAPABILITY_WORDS = /too (large|big|many|long)|exceed|maximum|at most|limit|size|dimension|resolution|pixel|bytes|context|token|format|decod|corrupt|codec|mime/i;
+/**
+ * vLLM 只看圖的模型不收影片：At most 0 video(s) may be provided（「at most」平常是張數太多，0 是完全不收；子 agent 第三輪複查 P3）。
+ * 0 後面接小數（at most 0.5 MB）不算（子 agent 第四輪複查 P3）
+ */
+const NONE_ALLOWED = /\bat most 0(?![.,]?\d)/i;
+
+/**
+ * 錯誤在說內容的類型（LM Studio：'content' objects must have a 'type' field that is either 'text' or 'image_url'；
+ * OpenAI：Supported values are: 'text', 'image_url', …）。Content-Type 標頭的錯誤不算（子 agent 第三輪複查 P3）
+ */
+const PART_TYPE_WORDS = /\b(content|part)s?\b(?!-type).{0,80}\btype\b|supported values/i;
+/** 列出可以用的類型的那一段（OpenAI 的訊息前面寫了被拒的 video_url，只看後面列的；子 agent 第三輪複查 P3） */
+const ALLOWED_LIST = /(?:supported values|either|one of)([\s\S]*)$/i;
+
+/**
+ * 錯誤訊息（拿掉模型名稱的）明確說這個模型不能看這一種（圖、影片）：才記住（記到重開 App）。
+ * 沒說原因、說太大或太多的只拿掉這一次（2026-12-09 外部複查 P2）。
+ * 錯誤列出可以用的內容類型、裡面沒有這一種（沒有 video_url）也算：LM Studio 的看圖模型不收影片時這樣回
+ * （2026-12-09 實測；不記的話每一輪都要先錄一段才被拒）。strict：只認「提到這一種＋說不支援」（沒有重送成功把關的 required 用）
+ */
+function cannotSee(m: string, k: Media, strict = false): boolean {
+  if (KIND_WORDS[k].test(m) && NONE_ALLOWED.test(m)) return true;
+  if (NOT_CAPABILITY_WORDS.test(m)) return false;
+  if (KIND_WORDS[k].test(m) && CANNOT_WORDS.test(m)) return true;
+  if (strict || !PART_TYPE_WORDS.test(m)) return false;
+  return !(ALLOWED_LIST.exec(m)?.[1] ?? m).toLowerCase().includes(`${k}_url`);
+}
+
+/** 錯誤只提到這一種（另一種沒提到） */
+function mentionsOnly(m: string, k: Media): boolean {
+  return KIND_WORDS[k].test(m) && !KIND_WORDS[k === "image" ? "video" : "image"].test(m);
 }
 
 /**
@@ -422,8 +620,9 @@ export interface ModelCaps {
    */
   tools?: boolean;
   /**
-   * 能不能看圖。模型列在清單上、但清單沒寫輸入類型時當成不能（不附圖）：猜錯「不能」只是 AI 看不到圖，
-   * 猜錯「能」會讓純文字模型的請求直接失敗（畫了圖的下一步、學生附了圖），而且沒有退路（subagent P2）
+   * 能不能看圖。清單沒寫輸入類型時是 undefined（不知道），用的地方當成能、照送（2026-12-09 使用者定案；SPEC §12.6）：
+   * 送了被拒時 chatCompletion 拿掉重送；錯誤訊息明確說不支援的才記住（rejectedMedia），之後這裡回傳 false。
+   * 原本沒寫就當成不能，自架的視覺模型什麼圖都看不到
    */
   images?: boolean;
   /** 能直接看影片（模型清單的 input_modalities 有 video） */
@@ -453,6 +652,31 @@ export function cachedModelCapabilities(baseUrl: string, model: string, apiKey: 
 
 /** 查詢模型能力（是否支援 tools、是否能讀圖、上下文長度）。查不到時回傳 undefined。 */
 export async function modelCapabilities(cfg: LlmConfig, model: string): Promise<ModelCaps | undefined> {
+  return withRejectedMedia(cfg, model, await listedCapabilities(cfg, model));
+}
+
+/** 送了被拒過的（這個網址＋模型不能看圖、不能直接看影片）蓋過清單寫的；不能看圖的也當成不能看影片（子 agent 複查 P3） */
+function withRejectedMedia(cfg: LlmConfig, model: string, caps: ModelCaps | undefined): ModelCaps | undefined {
+  const r = rejectedMedia.get(rejectedKey(cfg, model));
+  if (!r?.size) return caps;
+  return { ...(caps ?? {}), ...(r.has("image") ? { images: false, video: false } : {}), ...(r.has("video") ? { video: false } : {}) };
+}
+
+/**
+ * 記住這個網址＋模型不能看這些媒體（和當下記住的合併；只有錯誤訊息明確說不支援的才會走到這裡，見 cannotSee）。
+ * 模型清單明確寫了能看的不記：多半是這一張太大、張數太多這類，不是不能看
+ * （子 agent 複查 P3：原本 Claude 收到 5 MB 以上的圖被拒一次，整個 App 開著期間都不送圖）
+ */
+async function rememberMedia(cfg: LlmConfig, model: string, kinds: Set<Media>): Promise<void> {
+  const listed = await capsOnce(cfg, model).catch(() => undefined);
+  const add = [...kinds].filter((k) => !supports(listed, k));
+  if (!add.length) return;
+  const key = rejectedKey(cfg, model);
+  rejectedMedia.set(key, new Set([...(rejectedMedia.get(key) ?? []), ...add]));
+}
+
+/** 模型清單寫的能力（查過的記在記憶體裡） */
+async function listedCapabilities(cfg: LlmConfig, model: string): Promise<ModelCaps | undefined> {
   const key = capsKey(cfg, model);
   if (capsCache.has(key)) return capsCache.get(key);
   // 清單裡沒有的模型（例如自己架的服務）：不再每一輪重抓整份清單（subagent P3；原本是 vfs-list-depth 記下的已知取捨）
@@ -481,7 +705,7 @@ export async function modelCapabilities(cfg: LlmConfig, model: string): Promise<
     const inputs = m.architecture?.input_modalities;
     const caps: ModelCaps = {
       tools: Array.isArray(params) ? params.includes("tools") : undefined,
-      images: Array.isArray(inputs) ? inputs.includes("image") : false,
+      images: Array.isArray(inputs) ? inputs.includes("image") : undefined,
       video: Array.isArray(inputs) ? inputs.includes("video") : undefined,
       contextLength: typeof ctx === "number" && ctx > 0 ? ctx : undefined,
       maxOutput: typeof out === "number" && out > 0 ? out : undefined,

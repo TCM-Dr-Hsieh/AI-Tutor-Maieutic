@@ -62,7 +62,7 @@ export async function refinePromptFromImage(llm: LlmConfig, model: string, image
         ],
       },
     ],
-  });
+  }, { media: "required" });
   ensureActive(llm);
   const text = (res.message.content ?? "").trim();
   return text ? withTextRule(text, keepText) : directEditPrompt(request, keepText);
