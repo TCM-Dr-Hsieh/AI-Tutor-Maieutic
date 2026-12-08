@@ -1,7 +1,7 @@
 {
   "name": "ai-tutor-maieutic",
   "private": true,
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "AI-Tutor-Maieutic：通用的 AI 個別指導學習 App（Tauri 2 + React）",
   "author": "TCM-Dr-Hsieh (Hong-Wen Hsieh)",
   "type": "module",
